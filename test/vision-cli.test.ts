@@ -3,6 +3,10 @@
 // Roda o binário COMPILADO (com fallback para tsx) e confere: payload no
 // stdout, exit codes distintos, recusa de orçamento fora de TTY e do modelo
 // inexistente — sem gastar nada (tudo com --dry-run ou dataset offline).
+//
+// O dry-run lê o catálogo AO VIVO: o VLM daqui precisa existir nele. O
+// `google/gemini-2.5-flash` saiu do catálogo em 2026-12 (o grid passou a
+// estimar US$ 0); o `google/gemini-3.8-flash` é o juiz default do projeto.
 
 import { describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -69,7 +73,7 @@ describe('prompt-builder vision', () => {
   });
 
   it('run real sem --budget (agente) recusa exit 2 antes de gastar', () => {
-    const r = run(['vision', 'run', '--models', 'google/gemini-2.5-flash', '--json']);
+    const r = run(['vision', 'run', '--models', 'google/gemini-3.8-flash', '--json']);
     expect(r.code).toBe(2);
     const env = JSON.parse(r.stdout) as { ok: boolean; error: { code: string } };
     expect(env.error.code).toBe('usage.budget_required');
@@ -77,7 +81,7 @@ describe('prompt-builder vision', () => {
 
   it('--dry-run com orçamento planeja sem key e devolve contagem de células', () => {
     const r = run([
-      'vision', 'run', '--models', 'google/gemini-2.5-flash', '--tasks', 'map', '--limit', '2',
+      'vision', 'run', '--models', 'google/gemini-3.8-flash', '--tasks', 'map', '--limit', '2',
       '--budget', '0.5', '--dry-run', '--json',
     ]);
     expect(r.code).toBe(0);
@@ -89,7 +93,7 @@ describe('prompt-builder vision', () => {
 
   it('run real sem key sai 4 (auth) e não gasta', async () => {
     const dir = await dataDir();
-    const r = run(['vision', 'run', '--models', 'google/gemini-2.5-flash', '--limit', '1', '--budget', '0.5', '--data-dir', dir, '--json']);
+    const r = run(['vision', 'run', '--models', 'google/gemini-3.8-flash', '--limit', '1', '--budget', '0.5', '--data-dir', dir, '--json']);
     expect(r.code).toBe(4);
     const env = JSON.parse(r.stdout) as { ok: boolean; error: { code: string; kind: string } };
     expect(env.error.kind).toBe('auth');
@@ -106,7 +110,7 @@ describe('prompt-builder vision', () => {
 describe('prompt-builder vision — bancos de probe', () => {
   it('--benchmark resolution planeja cenário × escalas e recusa action', () => {
     const r = run([
-      'vision', 'run', '--models', 'google/gemini-2.5-flash', '--benchmark', 'resolution',
+      'vision', 'run', '--models', 'google/gemini-3.8-flash', '--benchmark', 'resolution',
       '--limit', '2', '--budget', '0.5', '--dry-run', '--json',
     ]);
     expect(r.code).toBe(0);
@@ -121,7 +125,7 @@ describe('prompt-builder vision — bancos de probe', () => {
     expect(env.data.cells).toBe(8);
 
     const invalido = run([
-      'vision', 'run', '--models', 'google/gemini-2.5-flash', '--benchmark', 'resolution',
+      'vision', 'run', '--models', 'google/gemini-3.8-flash', '--benchmark', 'resolution',
       '--tasks', 'action', '--budget', '0.5', '--dry-run', '--json',
     ]);
     expect(invalido.code).toBe(2);
@@ -129,7 +133,7 @@ describe('prompt-builder vision — bancos de probe', () => {
 
   it('--benchmark grid planeja tarefa × variantes e cobra a 2ª rodada no teto', () => {
     const r = run([
-      'vision', 'run', '--models', 'google/gemini-2.5-flash', '--benchmark', 'grid',
+      'vision', 'run', '--models', 'google/gemini-3.8-flash', '--benchmark', 'grid',
       '--scenes', 'bootstrap-login', '--grid-variants', 'plain,mark-grid',
       '--budget', '0.5', '--dry-run', '--json',
     ]);
@@ -150,7 +154,7 @@ describe('prompt-builder vision — bancos de probe', () => {
 describe('prompt-builder vision — matriz resolução × grade', () => {
   it('planeja resolução × grade sem overlay e aceita sidecar', () => {
     const r = run([
-      'vision', 'run', '--models', 'google/gemini-2.5-flash', '--benchmark', 'matrix',
+      'vision', 'run', '--models', 'google/gemini-3.8-flash', '--benchmark', 'matrix',
       '--scenes', 'bootstrap-login', '--resolutions', '1920x1080,640x360',
       '--matrix-grids', 'plain,frame-axis,sidecar-grid',
       '--budget', '1', '--dry-run', '--json',
@@ -176,7 +180,7 @@ describe('prompt-builder vision — matriz resolução × grade', () => {
 
   it('recusa grade de matriz desconhecida', () => {
     const r = run([
-      'vision', 'run', '--models', 'google/gemini-2.5-flash', '--benchmark', 'matrix',
+      'vision', 'run', '--models', 'google/gemini-3.8-flash', '--benchmark', 'matrix',
       '--matrix-grids', 'overlay', '--budget', '1', '--dry-run', '--json',
     ]);
     expect(r.code).toBe(2);
