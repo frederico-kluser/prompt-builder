@@ -25,6 +25,8 @@ import {
   testsDirProblem,
 } from './agent/taskSchema.js';
 import { promptContractsSchema } from './engine/contracts.js';
+// Motor do juiz (nomes + recusa do `jev` removido): fonte única em src/engine/judgeEngine.ts.
+import { JUDGE_ENGINES, judgeEngineValueMessage } from './engine/judgeEngine.js';
 import type { PromptContracts } from './engine/contracts.js';
 
 /** Valor do campo `format` — versão do contrato do arquivo de configuração. */
@@ -186,13 +188,13 @@ export interface ArenaConfigFile {
     passes?: 1 | 2;
     auditable?: boolean;
     /**
-     * Motor de julgamento: `jev` (DEFAULT — modelo de decisão tipada, com
-     * cascata para os `models.judges`) ou `llm` (painel puro). Ver
-     * `src/jevJudge.ts`.
+     * Motor de julgamento: `decision` (DEFAULT — modelo de decisão tipada,
+     * default `liquid/d1.3-ultra`, com cascata para os `models.judges`) ou
+     * `llm` (painel puro). Ver `src/decisionJudge.ts`.
      */
-    engine?: 'jev' | 'llm';
-    /** Config do juiz JEV (modelo de decisão + bandas de ação). */
-    jev?: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean };
+    engine?: 'decision' | 'llm';
+    /** Config do juiz de decisão (modelo de decisão + bandas de ação). */
+    decision?: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean };
   };
   limits?: { maxOutputTokens?: number; timeoutMs?: number; concurrency?: number }; // int positivos
   compliance?: { area: string; includeRessalvas: boolean };
@@ -313,10 +315,10 @@ export interface ArenaAgentConfigFile {
     reference?: boolean;
     passes?: 1 | 2;
     dossierTokens?: number;
-    /** Motor de julgamento das etapas de CHAT: `jev` (DEFAULT) ou `llm`. */
-    engine?: 'jev' | 'llm';
-    /** Config do juiz JEV (modelo de decisão + bandas de ação). */
-    jev?: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean };
+    /** Motor de julgamento das etapas de CHAT: `decision` (DEFAULT) ou `llm`. */
+    engine?: 'decision' | 'llm';
+    /** Config do juiz de decisão (modelo de decisão + bandas de ação). */
+    decision?: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean };
   };
   duels?: boolean;
   finalists?: number; // int 0..12
@@ -567,9 +569,11 @@ export const arenaConfigSchema = z
             passes: z.union([z.literal(1), z.literal(2)], 'deve ser 1 ou 2').optional(),
             // IMPL-075: modo auditável (juiz + duelo + gabarito com provedor travado).
             auditable: z.boolean('deve ser boolean').optional(),
-            // Juiz JEV (default): motor de julgamento + config do modelo de decisão.
-            engine: z.enum(['jev', 'llm'], "deve ser 'jev' ou 'llm'").optional(),
-            jev: z
+            // Juiz de decisão (default): motor de julgamento + config do modelo de
+            // decisão (default liquid/d1.3-ultra). `jev`/`judging.jev` saíram: o
+            // valor falha com solução e a chave cai na recusa de chave removida.
+            engine: z.enum(JUDGE_ENGINES, { error: (iss) => judgeEngineValueMessage(iss.input) }).optional(),
+            decision: z
               .object(
                 {
                   model: z.string('deve ser texto').min(1, 'não pode ser vazio').optional(),
@@ -577,7 +581,7 @@ export const arenaConfigSchema = z
                   hitlBand: z.number('deve ser número').min(0, 'mínimo 0').max(1, 'máximo 1').optional(),
                   rubricQuestions: z.boolean('deve ser boolean').optional(),
                 },
-                'judging.jev deve ser um objeto',
+                'judging.decision deve ser um objeto',
               )
               .optional(),
           },
@@ -1066,9 +1070,9 @@ const arenaAgentConfigSchema = z
               .min(1000, 'mínimo 1000')
               .max(200000, 'máximo 200000')
               .optional(),
-            // Juiz JEV (default): motor de julgamento das etapas de chat.
-            engine: z.enum(['jev', 'llm'], "deve ser 'jev' ou 'llm'").optional(),
-            jev: z
+            // Juiz de decisão (default): motor de julgamento das etapas de chat.
+            engine: z.enum(JUDGE_ENGINES, { error: (iss) => judgeEngineValueMessage(iss.input) }).optional(),
+            decision: z
               .object(
                 {
                   model: z.string('deve ser texto').min(1, 'não pode ser vazio').optional(),
@@ -1076,7 +1080,7 @@ const arenaAgentConfigSchema = z
                   hitlBand: z.number('deve ser número').min(0, 'mínimo 0').max(1, 'máximo 1').optional(),
                   rubricQuestions: z.boolean('deve ser boolean').optional(),
                 },
-                'judging.jev deve ser um objeto',
+                'judging.decision deve ser um objeto',
               )
               .optional(),
           },

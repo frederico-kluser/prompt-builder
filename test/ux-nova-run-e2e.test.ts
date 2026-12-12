@@ -984,10 +984,10 @@ describe.skipIf(!alvo)('left#16 — 390 px: sem rolagem horizontal escondida', (
     const { contexto, page } = await paginaNova(VP, 'guided');
     try {
       await page.goto(`${url}new?tipo=jev`);
-      await page.waitForSelector('[aria-label="Passos da configuração JEV"]', { timeout: 30_000 });
+      await page.waitForSelector('[aria-label="Passos da configuração de decisões"]', { timeout: 30_000 });
       await page.waitForTimeout(250);
-      expect(await page.locator('[data-bench="jev"]').isVisible(), 'o seletor não abriu o JEV').toBe(true);
-      await trilhoSemRolar(page, 'Passos da configuração JEV');
+      expect(await page.locator('[data-bench="jev"]').isVisible(), 'o seletor não abriu o modo de decisões').toBe(true);
+      await trilhoSemRolar(page, 'Passos da configuração de decisões');
     } finally {
       await contexto.close();
     }

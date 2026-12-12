@@ -45,7 +45,7 @@ código do próprio prompt-builder é outro trabalho, com as regras do repositó
    | Qual **modelo** responde melhor a este tema? | `compare` |
    | Qual **variação do meu prompt** funciona melhor neste modelo? (1 medição) | `vary` |
    | Evolua meu prompt com holdout e significância | `train` |
-   | Classificação/roteamento/triagem em alto volume (decisão tipada) | `jev` (docs `jev`) |
+   | Classificação/roteamento/triagem em alto volume (decisão tipada) | `decisions` (docs `decisions`) |
    | Agente que mexe em arquivos (diff + trajetória) | `agents run` (docs `agents`) |
 
 2. **Config com os defaults** (§2): `prompt-builder config example --mode <compare|vary|train> -o arena.json`
@@ -72,7 +72,7 @@ usuário pedir — e diga o que mudou.
 | Opção | Recomendado | Fonte |
 |---|---|---|
 | Modelos por papel | as listas de `models.md` (juízes = 2 primeiros; compare = os 3 competidores; vary/train = o 1º sob teste + gabarito `z-ai/glm-5.3-flash`) | `config example` |
-| Motor do juiz | JEV (`typesafe/jev-1.13`, default); a lista de juízes vira a escalada | não passe `--judge-engine llm` |
+| Motor do juiz | decisão (`liquid/d1.3-ultra`, default); a lista de juízes vira a escalada | não passe `--judge-engine llm`; outro modelo de decisão: `--judge-decision-model` |
 | Esforço | juiz `high`, gerador de cenários `low`; o resto no default do modelo | `effort` do config |
 | Think level | só o que `models show <id> --json` lista em `thinkLevels.accepted` | nunca chute |
 | Cenários | 8 no exemplo (6–12); `train` por flags = 10; ≤ 5 = modo econômico | `stages` |
@@ -86,7 +86,7 @@ modelo sob teste e **obrigatório** em `vary`/`train`; no `compare`, o gerador (
 
 ## 3. A pergunta obrigatória: outro modelo
 
-**Sempre** antes de gastar (toda run nova: `compare`, `vary`, `train`, `jev run`, `agents run`), mesmo
+**Sempre** antes de gastar (toda run nova: `compare`, `vary`, `train`, `decisions run`, `agents run`), mesmo
 que o usuário já tenha dado os modelos. Uma pergunta por run — não a repita a cada passo.
 
 1. Mostre o plano: modelos por papel e a estimativa do `--dry-run`.
@@ -103,7 +103,7 @@ que o usuário já tenha dado os modelos. Uma pergunta por run — não a repita
    |---|---|
    | `compare` | competidor a mais (`models.competitors` no config, ou `--models a,b,c,<id>`) |
    | `vary`/`train` | um modelo sob teste por run: **troca** o `contestant` ou vira uma **2ª run** igual com `--model <id>` (pergunte qual); colidiu com o gabarito? o gabarito passa ao próximo livre de `models.md` |
-   | `jev` | `models.decision` (modelo de decisão) ou `models.llm` (LLM na mesma decisão) |
+   | `decisions` | `models.decision` (modelo de decisão; valide com `decisions models`) ou `models.llm` (LLM na mesma decisão) |
    | `agents run` | mais um contestant no config do agente (docs `agent-task`) |
    | juiz/gabarito/gerador | só se o usuário disser que é para esse papel |
 
@@ -205,18 +205,20 @@ prompt-builder runs export <id> -o run.json
 - Relatório para quem decide: o Markdown de `sessions report <id>` vira o brief da skill
   **plannotator-visual-explainer** (os números já vêm prontos; não recalcule — docs `report`).
 
-### 4.7 Jev (decisões tipadas) e modo agente
+### 4.7 Decisões tipadas (liquid/d1.3-ultra) e modo agente
 
 ```bash
-prompt-builder jev example --kind triagem --mode eval -o jev.json
-prompt-builder jev validate jev.json
-prompt-builder jev run -c jev.json --dry-run --budget 0.05
-prompt-builder jev report <runId> --markdown relatorio.md
+prompt-builder decisions example --kind triagem --mode eval -o decisoes.json
+prompt-builder decisions validate decisoes.json
+prompt-builder decisions run -c decisoes.json --dry-run --budget 0.05
+prompt-builder decisions report <runId> --markdown relatorio.md
 prompt-builder agents doctor
 prompt-builder agents run --config agente.json --budget 5 --dry-run
 ```
 
-O Jev não é ZDR: em área LGPD sensível fica indisponível. No modo agente, `setup[]`/`verify[]`
+O modelo de decisão default é o `liquid/d1.3-ultra` (o JEV saiu do produto: o comando `jev` falha
+apontando o `decisions`). A allowlist ZDR não cobre modelos de decisão: em área LGPD sensível o
+modo fica indisponível. No modo agente, `setup[]`/`verify[]`
 EXECUTAM na máquina: mostre-os ao usuário antes do `--allow-exec-config` (docs `agents`).
 
 ### 4.8 MCP (mesmo binário, por stdio)

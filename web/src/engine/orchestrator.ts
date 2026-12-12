@@ -28,7 +28,7 @@ import { lowConfidenceReviewItems, stageCountsInJudgeScore, VERDICT_AGGREGATION 
 import { humanReviewQueueFromStages } from '../../../src/engine/groundTruth.js';
 import { fairnessWarningsForModels } from './llmVariants';
 import { JUDGE_CONTRACT_TEXT } from './refJudge';
-import { judgeStageListwiseJev, judgeStageReferenceJev, JEV_JUDGE_CONTRACT_TEXT } from './jevJudge';
+import { judgeStageListwiseDecision, judgeStageReferenceDecision, decisionJudgeContractText } from './decisionJudge';
 import {
   contractDrift,
   judgeContractAudit,
@@ -725,22 +725,23 @@ async function runLoop(
   // IMPL-115: modo ECONÔMICO do julgamento — 2 juízes baratos em paralelo e o
   // forte só nos vereditos em dúvida. Ausente = o painel de `judgeModelIds`.
   const cascata = record.config.judgeCascade;
-  // JUÍZ JEV (default em todos os modos, espelho de src/orchestrator.ts): o
-  // modelo de decisão julga com perguntas tipadas e as bandas auto/hitl/abstain
-  // escalam o RESTO para o painel LLM (`judgeModelIds`). `judgeEngine: 'llm'`
-  // volta ao painel puro; LGPD/indisponibilidade do Jev caem no painel
-  // automaticamente (`jevFallback` no record).
-  const judgeEngine = record.config.judgeEngine ?? 'jev';
-  const jevJudgeCfg = record.config.jevJudge;
+  // JUIZ DE DECISÃO (default em todos os modos, espelho de src/orchestrator.ts):
+  // o modelo de decisão (`liquid/d1.3-ultra` por padrão) julga com perguntas
+  // tipadas e as bandas auto/hitl/abstain escalam o RESTO para o painel LLM
+  // (`judgeModelIds`). `judgeEngine: 'llm'` volta ao painel puro;
+  // LGPD/indisponibilidade do modelo de decisão caem no painel automaticamente
+  // (`decisionFallback` no record).
+  const judgeEngine = record.config.judgeEngine === 'llm' ? 'llm' : 'decision';
+  const decisionJudgeCfg = record.config.decisionJudge;
   const julgarPorReferencia = (p: Omit<JudgeStageReferenceParams, 'judgeModelIds'>) =>
-    judgeEngine === 'jev'
-      ? judgeStageReferenceJev({ ...p, judgeModelIds: record.config.judgeModelIds, jevJudge: jevJudgeCfg })
+    judgeEngine === 'decision'
+      ? judgeStageReferenceDecision({ ...p, judgeModelIds: record.config.judgeModelIds, decisionJudge: decisionJudgeCfg })
       : cascata
         ? judgeStageReferenceCascade({ ...p, cheapJudgeIds: cascata.cheap, strongJudgeId: cascata.strong })
         : judgeStageReference({ ...p, judgeModelIds: record.config.judgeModelIds });
   const julgarListwise = (p: Omit<JudgeStageParams, 'judgeModelIds'>) =>
-    judgeEngine === 'jev'
-      ? judgeStageListwiseJev({ ...p, judgeModelIds: record.config.judgeModelIds, jevJudge: jevJudgeCfg })
+    judgeEngine === 'decision'
+      ? judgeStageListwiseDecision({ ...p, judgeModelIds: record.config.judgeModelIds, decisionJudge: decisionJudgeCfg })
       : cascata
         ? judgeStageCascade({ ...p, cheapJudgeIds: cascata.cheap, strongJudgeId: cascata.strong })
         : judgeStage({ ...p, judgeModelIds: record.config.judgeModelIds });
@@ -1370,9 +1371,9 @@ async function runLoop(
               responses: st.responses,
               contestants: record.contestants,
               judgeModelId: record.config.judgeModelIds[0],
-              // Juiz JEV do duelo (default em todos os modos).
-              judgeEngine: record.config.judgeEngine ?? 'jev',
-              jevJudge: record.config.jevJudge,
+              // Juiz de decisão do duelo (default em todos os modos).
+              judgeEngine: record.config.judgeEngine === 'llm' ? 'llm' : 'decision',
+              decisionJudge: record.config.decisionJudge,
               duelists: finalistas,
               topK: finalistas.length,
               verdictByContestant: st.referenceJudge?.verdictByContestant,
@@ -1597,11 +1598,12 @@ async function runLoop(
       : record.config.judgeModelIds;
     // IMPL-070: o pin carrega o fingerprint dos meta-prompts do pipeline e o
     // hash de contrato DA RUN (juiz + meta-prompts) — o hash do juiz não muda.
-    // Juiz JEV: o contrato é a escala tipada de src/jevJudge.ts (trocar o motor
-    // do juiz muda o hash e sinaliza drift — espelho de src/orchestrator.ts).
+    // Juiz de decisão: o contrato é a escala tipada de src/decisionJudge.ts + o
+    // modelo de decisão e as bandas (trocar o motor, o modelo ou as bandas muda
+    // o hash e sinaliza drift — espelho de src/orchestrator.ts).
     const contract = pinJudgeContract(
       juizesDoContrato,
-      (record.config.judgeEngine ?? 'jev') === 'jev' ? JEV_JUDGE_CONTRACT_TEXT : JUDGE_CONTRACT_TEXT,
+      record.config.judgeEngine === 'llm' ? JUDGE_CONTRACT_TEXT : decisionJudgeContractText(record.config.decisionJudge),
       undefined,
       components,
       { metaPromptsFingerprint: pipelineMetaPromptsFingerprint() },

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { contentHash } from './engine/hash.js';
 import { journalEntryId, parseJournalEntry, type JournalEntry, type JournalStore } from './engine/callJournal.js';
-import { normalizeRunRecord } from './normalize.js';
+import { migrateLegacyJudgeConfig, normalizeRunRecord } from './normalize.js';
 import {
   assertValidRecordId,
   chmodPrivate,
@@ -817,7 +817,10 @@ export async function loadSession(id: string): Promise<SessionRecord | null> {
   if (!isValidRecordId(id)) return null; // ver loadRun
   try {
     const data = await readFileInside(sessionsDir(), `${id}.json`);
-    return JSON.parse(data) as SessionRecord;
+    const s = JSON.parse(data) as SessionRecord;
+    // Sessão gravada quando o juiz se chamava JEV: motor/config com o nome novo.
+    migrateLegacyJudgeConfig(s?.config);
+    return s;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;

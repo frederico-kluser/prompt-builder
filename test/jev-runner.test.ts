@@ -187,7 +187,7 @@ describe('runJev — orçamento, cancelamento e falhas', () => {
     const rec = await runJev(r, { apiKey: KEY, client: 'node' });
     expect(rec.inconclusiveReasons ?? []).toEqual([]);
     expect(rec.status).toBe('finished');
-    expect(Object.keys(rec.rejected ?? {})).toEqual([`d:${variante}@typesafe/jev-1.13`]);
+    expect(Object.keys(rec.rejected ?? {})).toEqual([`d:${variante}@liquid/d1.3-ultra`]);
     // Os pedidos já em voo quando a recusa chegou podem ter saído; nenhum depois.
     expect(postsVariante).toBeLessThan(40);
     expect(rec.cells.filter((c) => c.skippedBy === 'spec-rejected').length).toBeGreaterThan(0);
@@ -211,9 +211,9 @@ describe('runJev — orçamento, cancelamento e falhas', () => {
   });
 
   it('deriva de snapshot vira aviso na run', async () => {
-    setup({ decisions: (req, i) => ({ ...oracleJev({ goldOf })(req), model: i % 2 ? 'typesafe/jev-1.13-20260917' : 'typesafe/jev-1.13-20261001' }) });
+    setup({ decisions: (req, i) => ({ ...oracleJev({ goldOf })(req), model: i % 2 ? 'liquid/d1.3-ultra-20261130' : 'liquid/d1.3-ultra-20261215' }) });
     const rec = await runJev(resolved(jevExample('triagem', 'eval')), { apiKey: KEY, client: 'node' });
-    expect(rec.resolvedModels['typesafe/jev-1.13'].length).toBe(2);
+    expect(rec.resolvedModels['liquid/d1.3-ultra'].length).toBe(2);
     expect(rec.warnings.join(' ')).toMatch(/snapshot-drift/);
   });
 

@@ -311,16 +311,16 @@ export function runConfigToArenaConfig(config: RunConfig): ArenaConfigFile {
   const judging: NonNullable<ArenaConfigFile['judging']> = {};
   if (config.referenceJudging !== undefined) judging.reference = config.referenceJudging;
   if (config.judgePasses !== undefined) judging.passes = config.judgePasses;
-  // Juiz JEV: sem isto a vista arena perdia o motor/modelo do juiz no
-  // round-trip (`runs reproduce` → re-rodar). Ausente no config = default `jev`.
+  // Juiz de decisão: sem isto a vista arena perdia o motor/modelo do juiz no
+  // round-trip (`runs reproduce` → re-rodar). Ausente no config = default `decision`.
   if (config.judgeEngine !== undefined) judging.engine = config.judgeEngine;
-  if (config.jevJudge) {
-    const jev: NonNullable<NonNullable<ArenaConfigFile['judging']>['jev']> = {};
-    if (config.jevJudge.decisionModelId) jev.model = config.jevJudge.decisionModelId;
-    if (config.jevJudge.autoBand !== undefined) jev.autoBand = config.jevJudge.autoBand;
-    if (config.jevJudge.hitlBand !== undefined) jev.hitlBand = config.jevJudge.hitlBand;
-    if (config.jevJudge.rubricQuestions !== undefined) jev.rubricQuestions = config.jevJudge.rubricQuestions;
-    if (Object.keys(jev).length) judging.jev = jev;
+  if (config.decisionJudge) {
+    const d: NonNullable<NonNullable<ArenaConfigFile['judging']>['decision']> = {};
+    if (config.decisionJudge.decisionModelId) d.model = config.decisionJudge.decisionModelId;
+    if (config.decisionJudge.autoBand !== undefined) d.autoBand = config.decisionJudge.autoBand;
+    if (config.decisionJudge.hitlBand !== undefined) d.hitlBand = config.decisionJudge.hitlBand;
+    if (config.decisionJudge.rubricQuestions !== undefined) d.rubricQuestions = config.decisionJudge.rubricQuestions;
+    if (Object.keys(d).length) judging.decision = d;
   }
   if (Object.keys(judging).length) arena.judging = judging;
 

@@ -62,7 +62,7 @@ campeão não está validado contra sobreajuste**.
 ## Onde ficam os dados
 
 `~/.prompt-builder/` — `runs/`, `sessions/`, `cache/` e `key` (modo 0600), mais
-`library/` (dataset estável), `jev-runs/`/`jev-sessions/` (modo JEV, `docs jev`),
+`library/` (dataset estável), `jev-runs/`/`jev-sessions/` (modo de decisões, `docs decisions`),
 `agent-runs/` (modo agente) e `handoffs.jsonl` (auditoria do `sessions winner
 --apply`). Mude com `--data-dir` ou `$PROMPT_BUILDER_HOME`. Retenção: TTL de 90
 dias por default (`runs prune`, `docs results`).

@@ -11,7 +11,7 @@ import { labelDistribution, splitPreview, statePreview } from '../../jev/form';
  * Casos ROTULADOS do modo JEV (D-14: na v1 o caso chega por importação — o
  * modo MEDE contra o rótulo-ouro; rótulo gerado por IA criaria eco).
  *
- * Aceita os formatos do `jev import` do CLI (o MESMO parser, fonte única):
+ * Aceita os formatos do `decisions import` do CLI (o MESMO parser, fonte única):
  * JSONL, CSV (`state` / `state.<campo>`, `expected.<pergunta>`, `a|b` =
  * alternativas), `jev-dataset@1` e o `evals.json` da jev-agent-skill (que traz
  * as próprias perguntas). Erros com linha e coluna; nada é importado se houver

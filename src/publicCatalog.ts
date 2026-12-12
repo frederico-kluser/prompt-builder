@@ -42,7 +42,7 @@ export interface PublicCatalogOptions {
   /**
    * Query string do `GET /models`. Default: `/models` puro (só modelos de
    * chat). `?output_modalities=all` devolve o universo COMPLETO — inclui os
-   * modelos de DECISÃO do modo JEV (`typesafe/jev-1.13` e afins), que não
+   * modelos de DECISÃO (`liquid/d1.3-ultra` e afins), que não
    * aparecem no `/models` puro: quem confere ids citados nas docs precisa
    * deste escopo, senão reprova id real como "não está no catálogo".
    */

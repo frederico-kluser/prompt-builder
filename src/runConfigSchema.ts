@@ -13,6 +13,7 @@ import { checkRunPii, runPiiMessage, runPiiRefusal } from './engine/pii.js';
 import { stageLabelIssues } from './engine/groundTruth.js';
 import { roleConflictField, roleConflictMessage, roleSeparationIssues } from './engine/roleSeparation.js';
 import { testsDirProblem } from './agent/taskSchema.js';
+import { JUDGE_ENGINES, judgeEngineValueMessage } from './engine/judgeEngine.js';
 import type { RunConfig } from './types.js';
 
 // Nivel de esforco de raciocinio (ReasoningLevel de types.ts / REASONING_LEVELS
@@ -330,10 +331,11 @@ const baseFields = {
       message: 'judgeCascade: os 2 baratos e o forte precisam ser modelos distintos',
     })
     .optional(),
-  // Juiz JEV (default em todos os modos): `jev` = modelo de decisão tipada com
-  // cascata para `judgeModelIds`; `llm` = painel puro. Ausente = `jev`.
-  judgeEngine: z.enum(['jev', 'llm']).optional(),
-  jevJudge: z
+  // Juiz de decisão (default em todos os modos): `decision` = modelo de decisão
+  // tipada (default liquid/d1.3-ultra) com cascata para `judgeModelIds`; `llm` =
+  // painel puro. Ausente = `decision`. O valor antigo `jev` falha com solução.
+  judgeEngine: z.enum(JUDGE_ENGINES, { error: (iss) => judgeEngineValueMessage(iss.input) }).optional(),
+  decisionJudge: z
     .object({
       decisionModelId: z.string().min(1).optional(),
       autoBand: z.number().min(0).max(1).optional(),

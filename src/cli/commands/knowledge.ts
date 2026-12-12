@@ -66,6 +66,11 @@ async function readIndex(): Promise<DocIndexEntry[]> {
 /** Formato de tópico: slug minúsculo. Serve também para decidir se é seguro ecoar. */
 export const DOC_TOPIC_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
+/** Tópicos renomeados: o antigo falha dizendo qual ler (o JEV saiu do produto). */
+const TOPICOS_REMOVIDOS: Readonly<Record<string, { topic: string; why: string }>> = {
+  jev: { topic: 'decisions', why: 'o JEV saiu do produto; o modo de decisões usa liquid/d1.3-ultra' },
+};
+
 /** Mapa tópico → arquivo, só com o que o pacote embarca. */
 export async function docTopicFiles(): Promise<Map<string, string>> {
   const mapa = new Map<string, string>();
@@ -94,6 +99,15 @@ export async function readDocTopic(topic: unknown): Promise<DocTopicRead> {
   const mapa = await docTopicFiles();
   const file = mapa.get(topic);
   if (!file) {
+    // Tópico REMOVIDO (renomeado): diz a troca em vez do "não existe" genérico.
+    const novo = TOPICOS_REMOVIDOS[topic];
+    if (novo && mapa.has(novo.topic)) {
+      return {
+        ok: false,
+        reason: 'unknown',
+        message: `Tópico "${topic}" foi removido (${novo.why}) — Solução: leia o tópico "${novo.topic}" (prompt-builder docs ${novo.topic}).`,
+      };
+    }
     return {
       ok: false,
       reason: 'unknown',

@@ -67,7 +67,7 @@ const VEREDITO_CLASSE: Record<string, string> = { melhorou: 'ok', piorou: 'bad',
 /** Relatório de ciclos (treino) em HTML autocontido. */
 export function renderJevSessionReportHtml(r: JevSessionReport): string {
   const B: string[] = [];
-  B.push(`<h1>Relatório de ciclos JEV — ${escapeHtml(r.session.theme)}</h1>`);
+  B.push(`<h1>Relatório de ciclos (decisões) — ${escapeHtml(r.session.theme)}</h1>`);
   B.push(
     `<p class="muted">Sessão <code>${escapeHtml(r.session.id)}</code> · ${escapeHtml(r.session.modelId)}${r.session.resolvedModels.length ? ` (${escapeHtml(r.session.resolvedModels.join(', '))})` : ''} · ${r.session.cyclesRun}/${r.session.iterationsPlanned} ciclos · ${r.session.promotions} promoção(ões) · gerado em ${escapeHtml(r.generatedAt)}</p>`,
   );
@@ -131,13 +131,13 @@ export function renderJevSessionReportHtml(r: JevSessionReport): string {
     B.push('<h2>Avisos</h2>');
     B.push(`<div class="card"><ul>${r.warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul></div>`);
   }
-  return page(`Relatório JEV — ${r.session.theme}`, B.join('\n'));
+  return page(`Relatório de decisões — ${r.session.theme}`, B.join('\n'));
 }
 
 /** Relatório de run (eval/compare) em HTML autocontido. */
 export function renderJevRunReportHtml(r: JevRunReport): string {
   const B: string[] = [];
-  B.push(`<h1>Relatório JEV — ${escapeHtml(r.run.theme)}</h1>`);
+  B.push(`<h1>Relatório de decisões — ${escapeHtml(r.run.theme)}</h1>`);
   B.push(`<p class="muted">Run <code>${escapeHtml(r.run.id)}</code> · modo ${escapeHtml(r.run.mode)} · status ${escapeHtml(r.run.status)} · ${r.run.cases} casos × ${r.run.repeats} rep. · cliente ${escapeHtml(r.run.client)}</p>`);
   B.push('<h2>Competidores</h2>');
   B.push(
@@ -178,7 +178,7 @@ export function renderJevRunReportHtml(r: JevRunReport): string {
     );
   }
   if (r.cascade.length) {
-    B.push('<h2>Cascata Jev → LLM</h2>');
+    B.push('<h2>Cascata decisão → LLM</h2>');
     for (const k of r.cascade) {
       B.push(
         `<div class="card"><p>${escapeHtml(k.decisionId)} → ${escapeHtml(k.llmId)} (${k.n} decisões): na política, acurácia ${fmtPct(k.atDefault.accuracy)} com ${fmtPct(k.atDefault.escalatedRate)} escalado (${fmtUsd(k.atDefault.costPer1kDecisions)}/1k); LLM sozinho ${fmtPct(k.llmOnly.accuracy)} (${fmtUsd(k.llmOnly.costPer1kDecisions)}/1k)${k.escalationToMatchLlm !== null ? `; empata com o LLM escalando ${fmtPct(k.escalationToMatchLlm)}` : ''}.</p></div>`,
@@ -191,5 +191,5 @@ export function renderJevRunReportHtml(r: JevRunReport): string {
     B.push('<h2>Avisos</h2>');
     B.push(`<div class="card"><ul>${r.warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul></div>`);
   }
-  return page(`Relatório JEV — ${r.run.theme}`, B.join('\n'));
+  return page(`Relatório de decisões — ${r.run.theme}`, B.join('\n'));
 }

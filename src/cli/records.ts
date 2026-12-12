@@ -139,7 +139,7 @@ async function exigirApagavel(kind: RecordKind, id: string): Promise<{ status: s
     if (jev) {
       if (jev.status === 'running') {
         throw new CliError(
-          `A ${NOME[kind]} JEV "${id}" ainda está rodando — nada foi apagado.`,
+          `A ${NOME[kind]} de decisões "${id}" ainda está rodando — nada foi apagado.`,
           EXIT.USAGE,
           { id, status: jev.status },
           { code: `${DIR_DO_TIPO[kind]}.delete_running`, hint: 'Pare o processo dono (Ctrl-C/SIGTERM) e repita o delete.' },

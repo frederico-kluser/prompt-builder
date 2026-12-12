@@ -1,36 +1,44 @@
-# Modo JEV — decisões tipadas (noul/choice/score)
+# Modo de decisões — decisões tipadas (noul/choice/score)
 
-O modo JEV **mede e evolui definições de decisão** para o Jev (TypeSafe, via
-OpenRouter) e outros modelos de decisão (Solar Decide, Kev-4b, Span-01). Ele
-não gera texto: recebe um **estado** (texto/JSON) e **perguntas tipadas**, e
-devolve distribuições:
+O modo de decisões **mede e evolui definições de decisão** para os modelos de
+decisão do OpenRouter (`/api/alpha/decisions`). O default é o
+**`liquid/d1.3-ultra`** (LiquidAI d1.3-ultra: omnimodal texto+imagem, contexto
+65 536, US$ 0,042/Mtok de entrada, saída grátis); qualquer modelo de
+`prompt-builder decisions models` entra em `models.decision`. Ele não gera
+texto: recebe um **estado** (texto/JSON) e **perguntas tipadas**, e devolve
+distribuições:
 
 - `noul` — sim/não → `P(sim)` (sem `confidence`);
 - `choice` — 1 de N opções (≤ 255) → probabilidades + `confidence`;
 - `score` — régua ordenada (≤ 10 níveis, índice 0 = mais baixo) → E[nível] + probabilidades + `confidence`.
 
-**Quando usar JEV × LLM.** JEV para classificação, roteamento, triagem,
-guardrail e scoring em ALTO volume: ~US$ 0,00002 por request, 0,3 s. LLM para
-gerar texto, raciocinar em várias etapas, contas e datas. O JEV **mede**; ele
-não "melhora" a acurácia de um LLM. Espere acurácia igual ou menor que LLMs
-médios, custo e latência muito menores. O ganho aparece na **cascata**: o Jev
+**Quando usar decisão × LLM.** Modelo de decisão para classificação,
+roteamento, triagem, guardrail e scoring em ALTO volume: ~US$ 0,00002 por
+request, 0,3 s. LLM para gerar texto, raciocinar em várias etapas, contas e
+datas. O modo **mede**; ele não "melhora" a acurácia de um LLM. Espere custo e
+latência muito menores. O ganho aparece na **cascata**: o modelo de decisão
 decide o que cai na banda de confiança e escala o resto para o LLM.
+
+> O antigo comando `jev` (e o tópico `docs jev`) foi **removido** com o JEV:
+> falha com exit 2 e a troca. Os identificadores de máquina ficaram: formatos
+> `jev-*@1`, eventos NDJSON `jev.*`, códigos de erro `jev.*` e as pastas
+> `jev-runs/`/`jev-sessions/` (records antigos continuam legíveis).
 
 ## Começo rápido
 
 ```bash
-prompt-builder jev example --kind triagem --mode eval -o jev.json
-prompt-builder jev validate jev.json
-prompt-builder jev run -c jev.json --dry-run --budget 0.05
-prompt-builder jev run -c jev.json --budget 0.05 --json
-prompt-builder jev report <runId> --markdown relatorio.md
+prompt-builder decisions example --kind triagem --mode eval -o decisoes.json
+prompt-builder decisions validate decisoes.json
+prompt-builder decisions run -c decisoes.json --dry-run --budget 0.05
+prompt-builder decisions run -c decisoes.json --budget 0.05 --json
+prompt-builder decisions report <runId> --markdown relatorio.md
 ```
 
-`jev validate` e `--dry-run` não gastam nada, e o `--dry-run` não precisa de key.
+`decisions validate` e `--dry-run` não gastam nada, e o `--dry-run` não precisa de key.
 O catálogo de modelos de decisão é público:
 
 ```bash
-prompt-builder jev models --json
+prompt-builder decisions models --json
 ```
 
 ## `jev-config@1`
@@ -70,7 +78,7 @@ exit 3. Os casos vão **inline** ou em `cases: {"path": "casos.jsonl"}`
     { "id": "a4", "state": { "ticket": "Fui cobrado duas vezes este mês." }, "expected": { "team": "pagamentos", "is_bug": true } },
     { "id": "a5", "state": { "ticket": "Queria um modo escuro no app." }, "expected": { "team": "frontend", "is_bug": false } }
   ],
-  "models": { "decision": ["typesafe/jev-1.13"] },
+  "models": { "decision": ["liquid/d1.3-ultra"] },
   "repeats": 1,
   "budgetUsd": 0.05
 }
@@ -80,12 +88,12 @@ Campos da raiz:
 
 | campo | o que faz |
 |---|---|
-| `mode` | `eval` (1 competidor), `compare` (≥ 2; o 1º é o controle), `train` (evolui a definição). O verbo do CLI (`jev eval/compare/train`) sobrescreve. |
+| `mode` | `eval` (1 competidor), `compare` (≥ 2; o 1º é o controle), `train` (evolui a definição). O verbo do CLI (`decisions eval/compare/train`) sobrescreve. |
 | `spec` | a definição: `questions` (mapa id → pergunta), `stateView` (projeção do estado: `{fields:[{from, as, maxChars}]}`) e `policy` (bandas por pergunta). |
 | `variants` | `[{label, spec:{questions:{…}}}]`: reescreve perguntas existentes (compare). |
-| `models.decision` | modelos de decisão (default `typesafe/jev-1.13`). |
+| `models.decision` | modelos de decisão (default `liquid/d1.3-ultra`). |
 | `models.llm` | LLMs na MESMA decisão: `{modelId, reasoning, temperature, batching:"per-question"\|"per-case"}`. |
-| `repeats` | repetições por caso (1–5). O Jev não é determinístico; com 2+ sai o `flipRate`. |
+| `repeats` | repetições por caso (1–5). Modelo de decisão não é garantidamente determinístico; com 2+ sai o `flipRate`. |
 | `bands` | limiares por TIPO. Default choice/score `auto 0,90 / hitl 0,50` sobre `confidence`; noul `auto 0,90 / hitl 0,60` sobre `max(p,1−p)`. |
 | `fit` | ajusta temperatura + limiares no split `calib` (default ligado no eval). |
 | `compare.primary` | `accuracy` (default com LLM) ou `brierScore`. |
@@ -121,13 +129,14 @@ O modo aceita **mídia tipada** no `state` — é assim que se compara SOMs de i
 - **Data URL obrigatório** (`data:image/png;base64,`). URL `http(s)` não é
   descarregado; base64 nu não é aceito como mídia (e não deve ser enviado como
   texto). O lint devolve `state.media_invalid`.
-- **Limites por ADAPTADOR, não por nome** (`mediaProfileFor`): TypeSafe/Jev —
-  PNG/JPEG, 280..1568 px por eixo, 16 MiB por imagem, até 64, imagem em qualquer
-  nível do estado; Cloudflare Clef Omni — PNG/JPEG/WebP, 4 MiB, até 4, só no topo
-  do `state[]` (+ vídeo nativo); demais famílias com imagem no catálogo — perfil
-  genérico (só topo, 32 MiB, sem limite de eixo conferido). Erros:
-  `state.media_axis`, `state.media_size`, `state.media_mime`, `state.media_count`,
-  `state.media_position`, `state.media_unsupported` (ex.: vídeo no Jev).
+- **Limites por ADAPTADOR, não por nome** (`mediaProfileFor`): Liquid (`liquid/d1*`,
+  o default) — PNG/JPEG/WebP, até 8 imagens, só no topo do `state[]`, corpo do
+  pedido ≤ 4,5 MB; Cloudflare Clef Omni — PNG/JPEG/WebP, 4 MiB, até 4, só no topo
+  (+ vídeo nativo); TypeSafe — PNG/JPEG, 280..1568 px por eixo, 16 MiB, até 64,
+  qualquer nível; demais famílias com imagem — perfil genérico (só topo, 32 MiB).
+  Erros: `state.media_axis`, `state.media_size`, `state.media_mime`,
+  `state.media_count`, `state.media_position`, `state.media_unsupported` (ex.:
+  vídeo num modelo só de imagem).
 - **Presença ≠ localização.** Uma pergunta `noul`/`choice` sobre "o controle está
   visível?" não prova coordenada; `box` tampouco prova presença (devolve arestas
   mesmo sem alvo). Meça presença e posição em perguntas separadas.
@@ -143,14 +152,14 @@ O modo aceita **mídia tipada** no `state` — é assim que se compara SOMs de i
 | JSONL | um caso por linha: `{id?, state, expected:{qid: valor\|[alternativas]}, split?, tags?}` |
 | CSV | colunas `id`, `state` ou `state.<caminho>`, `expected.<qid>` (`a\|b` = alternativas), `split`, `tags` (`;`) |
 | `jev-dataset@1` | `{format, cases:[…]}` |
-| `evals.json` da jev-agent-skill | `[{name, state, questions, expected}]`: a definição sai do próprio arquivo |
+| `evals.json` (`[{name, state, questions, expected}]`) | a definição sai do próprio arquivo |
 
 O ouro é normalizado por tipo. Em `noul` valem `true/false/sim/não/1/0`. Em
 `choice` vale o rótulo (ou a chave do fio, traduzida pelo `keyMap`). Em `score`
 vale o índice do nível ou o texto exato dele. Erros saem com linha e coluna.
 
 ```bash
-prompt-builder jev import --from tickets.csv --spec jev.json -o casos.jsonl
+prompt-builder decisions import --from tickets.csv --spec decisoes.json -o casos.jsonl
 ```
 
 Sem id, o caso recebe o hash do estado. Ids duplicados são descartados com aviso.
@@ -158,15 +167,15 @@ Sem id, o caso recebe o hash do estado. Ids duplicados são descartados com avis
 ## Subcomandos
 
 ```bash
-prompt-builder jev validate jev.json --strict
-prompt-builder jev eval -c jev.json --budget 0.05
-prompt-builder jev compare -c jev.json --budget 0.10 --repeats 2 --output-format ndjson
-prompt-builder jev train -c jev.json --budget 0.50
-prompt-builder jev list --kind session
-prompt-builder jev show <id> --json
-prompt-builder jev report <id> --json
-prompt-builder jev export <sessionId> --request -o req.json
-prompt-builder jev techniques
+prompt-builder decisions validate decisoes.json --strict
+prompt-builder decisions eval -c decisoes.json --budget 0.05
+prompt-builder decisions compare -c decisoes.json --budget 0.10 --repeats 2 --output-format ndjson
+prompt-builder decisions train -c decisoes.json --budget 0.50
+prompt-builder decisions list --kind session
+prompt-builder decisions show <id> --json
+prompt-builder decisions report <id> --json
+prompt-builder decisions export <sessionId> --request -o req.json
+prompt-builder decisions techniques
 ```
 
 Sem `--budget` e fora de um terminal, `run`/`eval`/`compare`/`train`
@@ -184,7 +193,7 @@ infraestrutura fica **sem nota** e sai dos dois lados do pareamento. Resposta
 fora do contrato conta **errada** e no **pior caso** (Brier 1, log-loss
 `−ln 0,001`) — a mesma regra no placar, na comparação pareada e no gate do
 treino. O **previsto** é a resposta **declarada**: o `choice` da API, o
-`answer`/`level` do LLM (noul do Jev: `p ≥ 0,5`); as probabilidades servem às
+`answer`/`level` do LLM (noul do modelo de decisão: `p ≥ 0,5`); as probabilidades servem às
 métricas. Sem nada pontuado, acurácia/ECE/log-loss/AURC saem `null` ("—").
 
 | métrica | definição |
@@ -202,8 +211,8 @@ métricas. Sem nada pontuado, acurácia/ECE/log-loss/AURC saem `null` ("—").
 
 A comparação contra o controle é **pareada por caso**. O Brier usa sign-flip
 com IC95%, e a acurácia usa McNemar exato, ambos com p **bilateral**. A
-cascata vem de `jev compare` com decisão + LLM: o Jev decide na banda auto e o
-resto escala. Ela reporta acurácia × % escalado × US$/1k e quanto é preciso
+cascata vem de `decisions compare` com decisão + LLM: o modelo de decisão
+decide na banda auto e o resto escala. Ela reporta acurácia × % escalado × US$/1k e quanto é preciso
 escalar para empatar com o LLM.
 
 Calibração pós-hoc (`fit`): a temperatura por pergunta é ajustada no split
@@ -231,22 +240,23 @@ nº/ordem de níveis, pergunta de guarda, pergunta congelada ou projeção.
 
 No fim vêm a política (T + limiares) ajustada no `calib` e o **holdout
 intocado**: original × campeã, todas as perguntas. O relatório de ciclos
-(`jev report <sessionId>`) responde três perguntas: quanto melhorou, quanto a
+(`decisions report <sessionId>`) responde três perguntas: quanto melhorou, quanto a
 mudança mexe no custo de USAR (só tokens de ENTRADA, porque a saída é grátis)
 e quanto custou otimizar.
 
-`jev techniques` mostra o mapa das 19 técnicas de prompt LLM no Jev:
+`decisions techniques` mostra o mapa das 19 técnicas de prompt LLM no modo:
 
 - 2 transferem direto (specificity, rubric);
 - 9 mudam de lugar: few-shot vira exemplo dentro da rubrica, contrastive vira
   `not_for`, uncertainty vira opção de saída + bandas + temperatura, concise vira
   estado enxuto;
-- 8 não se aplicam, porque o Jev não gera texto (persona, CoT, formato,
+- 8 não se aplicam, porque o modelo de decisão não gera texto (persona, CoT, formato,
   autocrítica…).
 
 ## Custo
 
-O Jev cobra US$ 0,042 por milhão de tokens de **entrada**; a saída é grátis. O
+O `liquid/d1.3-ultra` cobra US$ 0,042 por milhão de tokens de **entrada**; a
+saída é grátis (o preço exato de cada modelo vem de `decisions models`). O
 piso é de ~270–400 tokens por request mesmo com estado vazio, então o número
 de requests pesa mais que o tamanho do estado. Uma run de 200 casos × 2
 definições × 2 reps sai por cerca de US$ 0,03. O custo vem sempre de
@@ -259,15 +269,15 @@ O estado e as perguntas passam pela cascata de pseudonimização antes do envio,
 em qualquer profundidade. O pré-voo varre os **estados** inteiros, e uma chave
 como `clienteId` não esconde um CPF. Com dado de aparência real a run recusa
 (exit 3): revise e confirme com `--allow-pii`, ou use `piiMode: "synthetic"`.
-Em área sensível (`compliance.area`), o modo JEV fica **indisponível na v1**:
-nenhum modelo de decisão está na allowlist ZDR, e a recusa é fail-closed antes
-de qualquer request.
+Em área sensível (`compliance.area`), o modo de decisões fica **indisponível
+na v1**: a allowlist ZDR do produto não cobre modelos de decisão, e a recusa é
+fail-closed antes de qualquer request.
 
 ## Armadilhas
 
-- **Alias**: `~typesafe/jev-latest` muda de snapshot. Fixe `typesafe/jev-1.13` para calibrar limiares. A run grava `resolvedModels`, e a deriva interrompe o treino.
+- **Alias**: um id `~…-latest` muda de snapshot. Fixe a versão (ex.: `liquid/d1.3-ultra`) para calibrar limiares. A run grava `resolvedModels`, e a deriva interrompe o treino.
 - **Rótulo sintético**: o modo MEDE contra ouro. Rótulo gerado por IA cria circularidade (a v1 só aceita casos importados).
-- **pt-BR**: o Jev não tem avaliação oficial fora do inglês. Os números do seu dataset SÃO a avaliação.
+- **pt-BR**: não há avaliação oficial publicada em pt-BR para os modelos de decisão. Os números do seu dataset SÃO a avaliação.
 - **Contas, datas e contagens**: são falhas documentadas (jaggedness). Calcule em código e envie o resultado no estado.
 - **`confidence` ≠ probabilidade**: ele decide a banda e nunca entra no ECE.
 
@@ -282,7 +292,7 @@ de qualquer request.
 | 6 | inconclusiva: > 10% das células sem nota, ou < 5 casos pontuados numa pergunta |
 | 7 | parcial por orçamento (`ok:true`, `stoppedReason:"budget"`) |
 | 8 | rede |
-| 10 | `jev export` com holdout regredido (use `--override "<motivo>"` só por decisão humana) |
+| 10 | `decisions export` com holdout regredido (use `--override "<motivo>"` só por decisão humana) |
 | 130 | Ctrl-C/SIGTERM (parcial salvo) |
 
 Com `--output-format ndjson` saem, uma por linha, as linhas `jev.started`,
@@ -291,22 +301,22 @@ Com `--output-format ndjson` saem, uma por linha, as linhas `jev.started`,
 `jev.cell` sai só com `--emit-cells`. Nenhuma linha traz estado de caso nem
 texto de rubrica.
 
-## Interop com a jev-agent-skill
+## Interop
 
-- `jev import --from evals.json` lê o formato de eval da skill: a definição sai das próprias perguntas.
-- `jev export <sessionId> --request -o req.json` produz o `DecisionsRequest` da definição campeã (troque `"<<STATE>>"` pelo estado) e é a entrada de `jev.mjs ask --file` / `batch`.
-- O handoff completo (`jev export` sem `--request`) leva a política POR PERGUNTA. O `jev.mjs` aplica UM par de limiares a todas e não aplica temperatura.
+- `decisions import --from evals.json` lê o formato de eval `[{name, state, questions, expected}]`: a definição sai das próprias perguntas.
+- `decisions export <sessionId> --request -o req.json` produz o `DecisionsRequest` da definição campeã (troque `"<<STATE>>"` pelo estado) para qualquer cliente de `/api/alpha/decisions`.
+- O handoff completo (`decisions export` sem `--request`) leva a política POR PERGUNTA (temperatura + limiares); aplique-a no seu cliente.
 
 ## MCP
 
 `start_run`/`estimate_cost` aceitam `jev-config@1` (casos inline). `get_result`
-lê runs e sessões JEV. `list_models {"modality":"decisions"}` lista os modelos
+lê runs e sessões do modo de decisões. `list_models {"modality":"decisions"}` lista os modelos
 de decisão.
 
 ## Interface web (SPA)
 
-- Em `/new`, o seletor **LLM | JEV** fica no topo (`/new?tipo=jev` abre direto no JEV). O formulário tem as mesmas duas superfícies do LLM, guiado em 5 passos e completo. «Importar/Exportar JSON» troca o **mesmo** `jev-config@1` do CLI, sem conversão.
+- Em `/new`, o seletor **LLM | Decisões** fica no topo (`/new?tipo=jev` abre direto em Decisões). O formulário tem as mesmas duas superfícies do LLM, guiado em 5 passos e completo. «Importar/Exportar JSON» troca o **mesmo** `jev-config@1` do CLI, sem conversão.
 - O motor roda **na aba**, sem servidor. O `/api/alpha/decisions` tem CORS aberto: o preflight responde 204 com `Access-Control-Allow-Origin: *`, e `X-Generation-Id`/`X-Provider-Name` vêm expostos. As chamadas saem pelo mesmo gateway, com o mesmo limitador, a mesma reserva e o mesmo `usage.cost`. Os records ficam no IndexedDB do navegador (stores `jevRuns`/`jevSessions`/`jevSummaries`). O `Retry-After` de um 429 **não** é exposto pelo CORS: na aba, a proteção é só o limitador AIMD.
 - Com LLM na run (competidor ou proponente), a SPA **exige** o teto de gasto; LLM sem preço no catálogo exige o "sim" do custo mesmo com a faixa baixa (a parte dele sai 0 na estimativa).
-- Quando a aba não alcança o endpoint (rede corporativa, bloqueador, VPN), a run mostra o diagnóstico e o caminho reserva: rodar o mesmo JSON no terminal (`jev run -c`) e trazer o record com «Histórico → JEV → Importar do terminal». Esse botão aceita o arquivo de `~/.prompt-builder/jev-runs/` ou `jev-sessions/` e a saída de `jev show <id> --full --json`. O resumo sem `--full` e records ainda `running` são recusados.
+- Quando a aba não alcança o endpoint (rede corporativa, bloqueador, VPN), a run mostra o diagnóstico e o caminho reserva: rodar o mesmo JSON no terminal (`decisions run -c`) e trazer o record com «Histórico → Decisões → Importar do terminal». Esse botão aceita o arquivo de `~/.prompt-builder/jev-runs/` ou `jev-sessions/` e a saída de `decisions show <id> --full --json`. O resumo sem `--full` e records ainda `running` são recusados.
 - Telas: `/jev/runs/<id>` (métricas, calibração, bandas, matriz de confusão, caso a caso, cascata, handoff/cURL), `/jev/training/<id>` (ciclos, gate, diff, política, holdout) e `/jev/training/<id>/report` (relatório de ciclos em Markdown/HTML/JSON).

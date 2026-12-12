@@ -269,11 +269,12 @@ export function NewRun() {
   const [manualVariants, setManualVariants] = useState<ManualVariant[]>(INIT.manualVariants);
   const [iterations, setIterations] = useState(INIT.iterations);
   const [twoPassJudge, setTwoPassJudge] = useState(INIT.twoPassJudge);
-  // Juiz JEV (Juízes › Motor do juiz): `jev` (DEFAULT — decisão tipada com
-  // cascata para o painel) ou `llm` (painel puro). A config do modelo/bandas
-  // (`jevJudge`) é só-JSON: entra pelo arquivo importado e vai para a run.
+  // Juiz de decisão (Juízes › Motor do juiz): `decision` (DEFAULT — decisão
+  // tipada, liquid/d1.3-ultra, com cascata para o painel) ou `llm` (painel
+  // puro). A config do modelo/bandas (`decisionJudge`) é só-JSON: entra pelo
+  // arquivo importado e vai para a run.
   const [judgeEngine, setJudgeEngine] = useState<ArenaFormState['judgeEngine']>(INIT.judgeEngine);
-  const [jevJudge, setJevJudge] = useState<ArenaFormState['jevJudge']>(INIT.jevJudge);
+  const [decisionJudge, setDecisionJudge] = useState<ArenaFormState['decisionJudge']>(INIT.decisionJudge);
 
   // Cenários prontos: pacote importado (seed do datagen) OU etapas cruas (array
   // JSON), que substituem o gerador por completo.
@@ -608,7 +609,7 @@ export function NewRun() {
       mode, theme, scenarioBrief, languages, stages, pack, customStages, basePrompt, taskDescription, promptImported,
       datagen, judge, referenceModel, contestantModel, competitors, compareAxis, competitorConfigs,
       rewriterModel, tuning, optimize, techniques, manualVariants, iterations, minGain, holdoutRatio,
-      feedbackDriven, duelsOn, finalists, twoPassJudge, judgeEngine, jevJudge,
+      feedbackDriven, duelsOn, finalists, twoPassJudge, judgeEngine, decisionJudge,
       maxOutputTokens, timeoutMs, concurrency,
       complianceArea, includeRessalvas, piiMode, refJudgingChoice, promptContracts, promptGroup, promptId,
       repeats, reflection, paretoPool,
@@ -648,7 +649,7 @@ export function NewRun() {
     setFinalists(f.finalists);
     setTwoPassJudge(f.twoPassJudge);
     setJudgeEngine(f.judgeEngine);
-    setJevJudge(f.jevJudge);
+    setDecisionJudge(f.decisionJudge);
     setMaxOutputTokens(f.maxOutputTokens);
     setTimeoutMs(f.timeoutMs);
     setConcurrency(f.concurrency);
@@ -951,16 +952,17 @@ export function NewRun() {
       // Vale nos TRÊS modos: no compare clássico o julgamento é o listwise, que é
       // justamente quem usa `judgePasses` (antes só ia em variation/training).
       judgePasses: (twoPassJudge ? 2 : 1) as 1 | 2,
-      // Juiz JEV (DEFAULT em todos os modos): o motor vai SEMPRE explícito —
-      // `jev` = decisão tipada com cascata para o painel; `llm` = painel puro.
+      // Juiz de decisão (DEFAULT em todos os modos): o motor vai SEMPRE
+      // explícito — `decision` = decisão tipada com cascata para o painel;
+      // `llm` = painel puro.
       judgeEngine,
-      ...(jevJudge
+      ...(decisionJudge
         ? {
-            jevJudge: {
-              ...(jevJudge.model ? { decisionModelId: jevJudge.model } : {}),
-              ...(jevJudge.autoBand !== undefined ? { autoBand: jevJudge.autoBand } : {}),
-              ...(jevJudge.hitlBand !== undefined ? { hitlBand: jevJudge.hitlBand } : {}),
-              ...(jevJudge.rubricQuestions !== undefined ? { rubricQuestions: jevJudge.rubricQuestions } : {}),
+            decisionJudge: {
+              ...(decisionJudge.model ? { decisionModelId: decisionJudge.model } : {}),
+              ...(decisionJudge.autoBand !== undefined ? { autoBand: decisionJudge.autoBand } : {}),
+              ...(decisionJudge.hitlBand !== undefined ? { hitlBand: decisionJudge.hitlBand } : {}),
+              ...(decisionJudge.rubricQuestions !== undefined ? { rubricQuestions: decisionJudge.rubricQuestions } : {}),
             },
           }
         : {}),
@@ -1699,9 +1701,9 @@ export function NewRun() {
                 <span className="mb-1 block">
                   Motor do juiz:{' '}
                   <span className="font-mono text-[12px] text-foreground">
-                    {judgeEngine === 'jev' ? 'Jev (decisão tipada)' : 'LLM (painel)'}
+                    {judgeEngine === 'decision' ? 'Decisão (liquid/d1.3-ultra)' : 'LLM (painel)'}
                   </span>{' '}
-                  — {judgeEngine === 'jev'
+                  — {judgeEngine === 'decision'
                     ? 'o modelo de decisão julga cada resposta e o que ficar em dúvida escala para os juízes acima'
                     : 'os juízes acima julgam tudo (comportamento clássico)'}. Troque em Avançado › Motor do juiz.
                 </span>
@@ -1874,8 +1876,8 @@ export function NewRun() {
                 <SettingRow
                   label="Motor do juiz"
                   sub={
-                    judgeEngine === 'jev'
-                      ? 'Jev (decisão tipada, default): o modelo de decisão julga cada resposta e o que ficar na banda de baixa confiança escala para os juízes da seção Juízes. Modelo de decisão e bandas ajustam-se pelo arquivo JSON.'
+                    judgeEngine === 'decision'
+                      ? 'Decisão (default, liquid/d1.3-ultra): o modelo de decisão julga cada resposta e o que ficar na banda de baixa confiança escala para os juízes da seção Juízes. Modelo de decisão e bandas ajustam-se pelo arquivo JSON (judging.decision).'
                       : 'LLM (painel): os juízes da seção Juízes julgam tudo (comportamento clássico).'
                   }
                 >
@@ -1885,7 +1887,7 @@ export function NewRun() {
                     ariaLabel="Motor do juiz"
                     className="w-[260px]"
                   >
-                    <SegmentedToggleOption value="jev">Jev (decisão)</SegmentedToggleOption>
+                    <SegmentedToggleOption value="decision">Decisão</SegmentedToggleOption>
                     <SegmentedToggleOption value="llm">LLM (painel)</SegmentedToggleOption>
                   </SegmentedToggle>
                 </SettingRow>

@@ -101,7 +101,7 @@ export function JevTrainingView() {
   if (s === null) {
     return (
       <Screen wide>
-        <EmptyState>Treino JEV não encontrado neste navegador.</EmptyState>
+        <EmptyState>Treino de decisões não encontrado neste navegador.</EmptyState>
       </Screen>
     );
   }
@@ -118,7 +118,7 @@ export function JevTrainingView() {
         subtitle={
           <span className="flex flex-wrap items-center gap-2">
             <StatusPill status={s.status} />
-            <Tag>JEV · treino</Tag>
+            <Tag>Decisões · treino</Tag>
             <span className="font-mono text-[12px]">{s.modelId}</span>
           </span>
         }

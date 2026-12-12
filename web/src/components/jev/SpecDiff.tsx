@@ -5,7 +5,7 @@ import type { JevSpec } from '../../engine/jev';
 /**
  * Diff da definição original × campeã, POR PERGUNTA (o treino muda uma
  * pergunta por variante; as irmãs ficam congeladas). Texto = JSON da pergunta
- * como vai ao fio — o mesmo que o `jev export` entrega.
+ * como vai ao fio — o mesmo que o `decisions export` entrega.
  */
 
 function texto(q: unknown): string {

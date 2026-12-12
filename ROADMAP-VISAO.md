@@ -293,7 +293,7 @@ imagem no relatório.
 
 - **Leaderboard** por família/tipo/tamanho de alvo, com custo por acerto.
 - **`vision techniques`**: catálogo de variantes implementadas vs roadmap
-  (como `jev techniques`), puxado do registry de técnicas.
+  (como `decisions techniques`), puxado do registry de técnicas.
 - **Integração com `vary`/`train`:** evoluir o *prompt* de visão (contrato de
   saída) com holdout — o mesmo dataset vira tarefa de treino de prompt.
 - **SPA:** ✅ tela de setup/run (prévia da verdade no hover) e resultado

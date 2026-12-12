@@ -162,8 +162,8 @@ export function ContestantPicker(p: ContestantPickerProps) {
     <div className="flex flex-col gap-4">
       {bloqueados.length > 0 && (
         <Banner tone="warn">
-          Área LGPD sensível: o modo JEV fica indisponível na v1 — o Jev não tem retenção zero (ZDR) e a allowlist
-          ainda não cobre os outros modelos de decisão. Escolha a área "Livre"/"Geral" (dados sintéticos) no passo
+          Área LGPD sensível: o modo de decisões fica indisponível na v1 — a allowlist ZDR do produto ainda não
+          cobre os modelos de decisão. Escolha a área "Livre"/"Geral" (dados sintéticos) no passo
           Limites, ou use o benchmark LLM.
         </Banner>
       )}

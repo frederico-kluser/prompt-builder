@@ -118,8 +118,8 @@ prompt-builder vision som --out disc.json --task discovery \
   --models perplexity/pplx-decider-v1.2,cloudflare/clef-omni
 # elementos: candidatos com rótulos do DOM
 prompt-builder vision som --out elem.json --task elements --slots 12 \
-  --models perplexity/pplx-decider-v1.2,typesafe/jev-1.14
-prompt-builder jev run -c disc.json --budget none --output-format ndjson
+  --models perplexity/pplx-decider-v1.2,liquid/d1.3-ultra
+prompt-builder decisions run -c disc.json --budget none --output-format ndjson
 ```
 
 > **Teto de 16 perguntas por pedido**: o Drex Max devolve
@@ -141,7 +141,7 @@ Flags do `vision som`:
 | `--decoy-ratio <n>` | negativos por positivo (1..3; padrão 1) |
 | `--scenes a,b` | subconjunto de cenários |
 | `--models a,b` | competidores (máx. 8: limite do `jev-config@1`) |
-| `--repeats <n>` / `--budget <usd\|none>` | como no `jev run` |
+| `--repeats <n>` / `--budget <usd\|none>` | como no `decisions run` |
 
 
 Flags da run:

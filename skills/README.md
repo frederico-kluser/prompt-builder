@@ -10,7 +10,7 @@ instale por symlink ou use o `init` abaixo.
 |---|---|
 | [`SKILL.md`](./prompt-builder/SKILL.md) | o fluxo: onde está → opções recomendadas → pergunta sobre outro modelo → `--dry-run` → run |
 | [`where.sh`](./prompt-builder/where.sh) | **onde o projeto está de verdade**: chamado pelo symlink de qualquer agente, segue o link até a pasta real e diz a raiz (checkout, pacote npm ou cópia), o comando do CLI para usar de qualquer diretório, build, key (só a presença), dados, worktree efêmero e o comando exato que corrige o que faltar. Só lê |
-| [`terminal.md`](./prompt-builder/terminal.md) | guia completo pelo terminal: os modos, as opções recomendadas, a pergunta obrigatória, o mapa de comandos, MCP, Jev, agente e os códigos de saída (`prompt-builder skill terminal`) |
+| [`terminal.md`](./prompt-builder/terminal.md) | guia completo pelo terminal: os modos, as opções recomendadas, a pergunta obrigatória, o mapa de comandos, MCP, decisões (liquid/d1.3-ultra), agente e os códigos de saída (`prompt-builder skill terminal`) |
 | [`models.md`](./prompt-builder/models.md) | os modelos sugeridos por papel (os defaults do `config example`) |
 
 Duas regras de comportamento vivem na skill, não no CLI: o agente **mantém as opções recomendadas**

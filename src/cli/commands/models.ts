@@ -37,6 +37,7 @@ import {
 } from '../context.js';
 import { daysUntil, describeSuccessor, lifecycleAlertFor } from '../../engine/modelLifecycle.js';
 import type { OpenRouterModel, ReasoningLevel } from '../../types.js';
+import { getGateway } from '../../openrouter.js';
 
 const OPTIONS = {
   search: { type: 'string' },
@@ -349,16 +350,37 @@ export async function cmdModels(argv: string[]): Promise<number> {
   if (sub === 'show') {
     const id = parsed.positionals[0];
     if (!id) throw new CliError('Uso: prompt-builder models show <id>', EXIT.USAGE);
-    const model = ctx.models.find((m) => m.id === id);
+    let model = ctx.models.find((m) => m.id === id);
+    // Modelos de DECISÃO (ex.: `liquid/d1.3-ultra`, o juiz default) não saem no
+    // `/models` de chat: o `show` também procura no catálogo público de
+    // decisões, para o agente validar o juiz/`models.decision` pelo MESMO comando.
+    let kind: 'chat' | 'decision' = 'chat';
+    let universo = ctx.models;
+    if (!model) {
+      const decisoes = await getGateway()
+        .listDecisionModels(ctx.apiKey ?? '')
+        .catch(() => [] as OpenRouterModel[]);
+      const achado = decisoes.find((m) => m.id === id);
+      if (achado) {
+        model = achado;
+        kind = 'decision';
+        universo = decisoes;
+      }
+    }
     if (!model) {
       throw new CliError(
-        `Modelo "${id}" não está no catálogo. Use \`models list --search ${id.split('/').pop()}\`.`,
+        `Modelo "${id}" não está no catálogo. Use \`models list --search ${id.split('/').pop()}\` ` +
+          '(modelos de decisão: `decisions models`).',
         EXIT.USAGE,
       );
     }
     const row = toExportRow(model);
     if (out.isText) {
       out.line(`${row.id}  —  ${row.name}`);
+      if (kind === 'decision') {
+        out.line('  tipo            modelo de DECISÃO (endpoint de decisões; saída tipada noul/choice/score)');
+        out.line('  onde usar       juiz de decisão (--judge-decision-model / judging.decision.model) ou models.decision');
+      }
       out.line(`  contexto        ${row.contextLength ?? '?'} tokens`);
       out.line(
         `  preço           in ${fmtRowPrice(row.pricing.prompt)} / out ${fmtRowPrice(row.pricing.completion)} por 1M tokens`,
@@ -384,7 +406,7 @@ export async function cmdModels(argv: string[]): Promise<number> {
       out.line(`  expira          ${row.lifecycle.expirationDate ?? 'sem data anunciada'}`);
     }
     // Alerta 30/14/7 dias (stderr) com sucedâneo — o agente vê antes de treinar.
-    const alerta = lifecycleAlertFor(model.id, [], model, ctx.models, new Date());
+    const alerta = lifecycleAlertFor(model.id, [], model, universo, new Date());
     if (alerta) {
       const quando =
         alerta.kind === 'expired'
@@ -395,7 +417,7 @@ export async function cmdModels(argv: string[]): Promise<number> {
           'run-ponte com o sucessor antes da data e declare a re-baseline (`docs lifecycle`).',
       );
     }
-    out.result(true, 'models.show', { model: row, lifecycleAlert: alerta });
+    out.result(true, 'models.show', { model: row, kind, lifecycleAlert: alerta });
     return EXIT.OK;
   }
 

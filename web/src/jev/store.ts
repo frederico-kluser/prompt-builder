@@ -96,7 +96,7 @@ export async function saveJevRun(rec: JevRunRecord): Promise<boolean> {
     );
   } catch (err) {
     const { issue, isNew } = reportWriteFailure('run', rec.id, err);
-    if (isNew) warn('run JEV', rec.id, issue.error);
+    if (isNew) warn('run de decisões', rec.id, issue.error);
     return false;
   }
   reportWriteSuccess('run', rec.id);
@@ -130,7 +130,7 @@ export async function saveJevSession(s: JevSessionRecord, cases?: number): Promi
     );
   } catch (err) {
     const { issue, isNew } = reportWriteFailure('session', s.id, err);
-    if (isNew) warn('sessão JEV', s.id, issue.error);
+    if (isNew) warn('sessão de decisões', s.id, issue.error);
     return false;
   }
   reportWriteSuccess('session', s.id);

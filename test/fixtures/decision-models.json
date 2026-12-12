@@ -2,6 +2,54 @@
  "_note": "Subconjunto REAL de GET /api/v1/models?output_modalities=all (2026-09-28): modelos de decisão + jev-router (chat, preço -1).",
  "data": [
   {
+   "id": "liquid/d1.3-ultra",
+   "canonical_slug": "liquid/d1.3-ultra-20261130",
+   "name": "LiquidAI: d1.3-ultra",
+   "context_length": 65536,
+   "architecture": {
+    "modality": "text+image->decisions",
+    "input_modalities": [
+     "text",
+     "image"
+    ],
+    "output_modalities": [
+     "decisions"
+    ],
+    "tokenizer": "Other",
+    "instruct_type": null
+   },
+   "pricing": {
+    "prompt": "0.000000042",
+    "completion": "0"
+   },
+   "supported_parameters": [],
+   "expiration_date": null
+  },
+  {
+   "id": "liquid/d1.2",
+   "canonical_slug": "liquid/d1.2-20261116",
+   "name": "LiquidAI: d1.2",
+   "context_length": 65536,
+   "architecture": {
+    "modality": "text+image->decisions",
+    "input_modalities": [
+     "text",
+     "image"
+    ],
+    "output_modalities": [
+     "decisions"
+    ],
+    "tokenizer": "Other",
+    "instruct_type": null
+   },
+   "pricing": {
+    "prompt": "0.00000002",
+    "completion": "0"
+   },
+   "supported_parameters": [],
+   "expiration_date": null
+  },
+  {
    "id": "typesafe/jev-1.13",
    "canonical_slug": "typesafe/jev-1.13-20260917",
    "name": "TypeSafe: Jev 1.13",

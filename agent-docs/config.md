@@ -82,7 +82,7 @@ Entram inteiros (nunca deduplicados); o gerador completa até `stages`.
 |---|---|---|---|
 | `id` | string | não | Identificador curto (não vazio se presente). |
 | `question` | string | **sim** | A entrada do cenário. |
-| `productContext` | string | **sim** (na prática) | Vira o system prompt dos competidores no `compare` e entra no gabarito. O schema do arquivo aceita ausente, mas a run recusa vazio (`scenarioSeed: Too small`). |
+| `productContext` | string | **sim** (na prática) | Vira o system prompt dos competidores no `compare` e entra no gabarito. O schema aceita ausente, mas a run recusa vazio (`scenarioSeed: Too small`). |
 | `maxTokens` | int | não | Teto da resposta NESTE cenário, 1..16000 (default `limits.maxOutputTokens`). |
 | `rubric` | string | não | Critério de corretude; tem prioridade no julgamento. |
 | `reference` | string | não | Gabarito. Ausente: a referência o escreve (temperatura 0, 1 chamada). |
@@ -174,18 +174,17 @@ anti-viés). `auditable` (bool, default `false`): juiz, duelo das finais e
 gabarito com provedor travado (sem fallback, `require_parameters`) — o duelo
 entra porque as finais decidem o vencedor.
 
-`engine` ("jev" \| "llm", default `"jev"`): **motor do julgamento**. `jev` = o
-juiz JEV (modelo de decisão tipada) julga cada resposta (veredito `choice` +
-probabilidades) e o que estiver fora da banda `auto`
-escala para os `models.judges`; `llm` = painel LLM puro. Vale no pointwise,
-listwise e duelos. Em área `compliance` sensível o Jev não é ZDR: cai no painel
-(fail-closed, `jevFallback`).
+`engine` ("decision" \| "llm", default `"decision"`): **motor do juiz**.
+`decision` = um modelo de decisão julga cada resposta (`choice` de veredito +
+probabilidades); fora da banda `auto` escala para os `models.judges`. `llm` =
+painel LLM puro. Vale no pointwise, listwise e duelos. Área `compliance`
+sensível cai no painel (fail-closed, `decisionFallback`). `"jev"` saiu: exit 3.
 
-`jev` (objeto, opcional): `model` (default `typesafe/jev-1.13`, fixado — nunca
-`~typesafe/jev-latest`), `autoBand` (0–1, default 0,90: sinal ≥ decide sozinho),
-`hitlBand` (0–1, default 0,50: ≥ escala para o painel; abaixo, abstém e escala)
-e `rubricQuestions` (bool, default `true`: a rubrica vira perguntas por
-critério).
+`decision` (objeto, opcional): `model` (default `liquid/d1.3-ultra`, fixado —
+nunca alias `~…-latest`), `autoBand` (0–1, default 0,90: ≥ decide sozinho),
+`hitlBand` (0–1, default 0,50: ≥ escala; abaixo, abstém e escala) e
+`rubricQuestions` (bool, default `true`: rubrica vira perguntas por critério).
+`judging.jev` saiu: renomeie para `judging.decision`.
 
 ### 3.10 `limits`
 

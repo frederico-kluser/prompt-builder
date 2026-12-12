@@ -45,7 +45,7 @@ function donoMorto(owner: JevOwner | undefined): boolean {
 const filas = new Map<string, Promise<void>>();
 
 async function gravar(dir: string, id: string, data: unknown): Promise<void> {
-  assertValidRecordId(id, 'id de run JEV');
+  assertValidRecordId(id, 'id de run de decisões');
   const alvo = path.join(dir, `${id}.json`);
   const anterior = filas.get(alvo) ?? Promise.resolve();
   const job = anterior.catch(() => undefined).then(() => writePrivateDataFile(alvo, JSON.stringify(data)));

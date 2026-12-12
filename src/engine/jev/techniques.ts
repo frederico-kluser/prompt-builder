@@ -119,7 +119,7 @@ export const JEV_OPERATORS: Record<JevOperatorId, JevOperatorInfo> = {
     kind: 'proposer',
     label: 'Traduzir para inglês',
     what: 'Instrução, rubrica e chaves → inglês (`keyMap` preservado; o estado NUNCA é traduzido).',
-    when: 'Lint `language.non_english` (o Jev só tem avaliação oficial em inglês).',
+    when: 'Lint `language.non_english` (sem avaliação oficial publicada fora do inglês).',
     available: false,
   },
   fit_policy: {

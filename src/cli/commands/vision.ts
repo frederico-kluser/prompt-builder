@@ -290,14 +290,19 @@ function datasetRaiz(values: Record<string, unknown>): string {
   return typeof dir === 'string' && dir.trim() ? dir : visionDataDir();
 }
 
-/** Concorrentes por omissão do benchmark de ELEMENTOS (SOMs com imagem no catálogo). */
+/**
+ * Concorrentes por omissão do benchmark de ELEMENTOS (SOMs com imagem no
+ * catálogo). O `liquid/d1.3-ultra` (modelo de decisão default do produto)
+ * entra no lugar do Jev, e o `liquid/d1.2` no do `liquid/d1.1` (fora do
+ * catálogo de decisões em 2026-12).
+ */
 export const SOM_DEFAULT_MODELS = [
+  'liquid/d1.3-ultra',
   'cloudflare/clef-omni',
-  'typesafe/jev-1.14',
   'perplexity/pplx-decider-v1.2',
   'perplexity/pplx-decider-flash-v1.2',
   'openai/gpt-6-luna-decisions',
-  'liquid/d1.1',
+  'liquid/d1.2',
   'morph/reflex',
   'nace-ai/drex-max',
 ] as const;
@@ -319,7 +324,7 @@ async function cmdSom(argv: string[]): Promise<number> {
   if (!out) {
     throw new CliError('Falta --out: o arquivo jev-config@1 a gerar.', EXIT.USAGE, undefined, {
       code: 'usage.missing_out',
-      hint: 'Ex.: `prompt-builder vision som --out .work/vision-som.json --models cloudflare/clef-omni,typesafe/jev-1.14 --budget 2`.',
+      hint: 'Ex.: `prompt-builder vision som --out .work/vision-som.json --models liquid/d1.3-ultra,cloudflare/clef-omni --budget 2`.',
     });
   }
   const verify = await verifyVisionDataset(root);
@@ -347,7 +352,7 @@ async function cmdSom(argv: string[]): Promise<number> {
     throw new CliError('--budget deve ser > 0 (USD).', EXIT.USAGE, { budget: ctx.values.budget });
   }
 
-  // Imagens: só probes 1280×720 (Jev limita 1568/eixo) — bytes conferidos por sha256.
+  // Imagens: só probes 1280×720 (cabem em todos os adaptadores) — bytes conferidos por sha256.
   const imageFor = async (sceneId: string): Promise<string> => {
     const scene = carregado.dataset.scenes.find((s) => s.id === sceneId);
     const ref = scene?.probes?.resolutions?.find((r) => r.id === '1280x720');
@@ -429,7 +434,7 @@ async function cmdSom(argv: string[]): Promise<number> {
           `${bench.counts.questions} perguntas/pedido (10 tipos + 6 regiões + 1)`,
       );
       ctx.out.line(`modelos (${config.models.decision.length}): ${config.models.decision.join(', ')}`);
-      ctx.out.line(`depois: prompt-builder jev run -c "${out}" --budget ${budgetUsd} --dry-run`);
+      ctx.out.line(`depois: prompt-builder decisions run -c "${out}" --budget ${budgetUsd} --dry-run`);
     }
     ctx.out.result(true, 'vision.som.build', {
       out,
@@ -492,7 +497,7 @@ async function cmdSom(argv: string[]): Promise<number> {
     ctx.out.line(
       `modelos (${config.models.decision.length}): ${config.models.decision.join(', ')}`,
     );
-    ctx.out.line(`depois: prompt-builder jev run -c "${out}" --budget ${budgetUsd} --dry-run`);
+    ctx.out.line(`depois: prompt-builder decisions run -c "${out}" --budget ${budgetUsd} --dry-run`);
   }
   ctx.out.result(true, 'vision.som.build', {
     out,

@@ -196,7 +196,7 @@ function lerJson(raw: unknown): RecordPackageRead {
     return { ok: true, format: 'run-artifact', runs: [raw.record], sessions: [], library: [], lostFields: {} };
   }
   if (format === 'jev-run@1' || format === 'jev-session@1') {
-    return { ok: false, error: 'é um record JEV: abra em Histórico → JEV → «Importar do terminal».' };
+    return { ok: false, error: 'é um record de decisões: abra em Histórico → Decisões → «Importar do terminal».' };
   }
   if (typeof format === 'string' && /^(arena-config|prompt-builder-pack|ai-benchmark-pack|jev-config)@/u.test(format)) {
     return { ok: false, error: `é uma configuração/pacote de cenários (\`${format}\`): abra em Nova run → «Importar JSON».` };

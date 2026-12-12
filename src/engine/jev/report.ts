@@ -254,7 +254,7 @@ export function runWarnings(run: JevRunRecord): string[] {
     if (ct.kind === 'decision' && isAliasModel(ct.modelId)) w.push(`${ct.modelId} é alias móvel: fixe a versão para calibrar limiares.`);
     if (ct.kind === 'llm') w.push(`${ct.label}: probabilidade VERBALIZADA (não calibrada) — compare acurácia e custo, e o Brier com cautela.`);
   }
-  if (run.config.language && /^pt/i.test(run.config.language)) w.push('pt-BR: o Jev não tem avaliação oficial fora do inglês — estes números SÃO a avaliação.');
+  if (run.config.language && /^pt/i.test(run.config.language)) w.push('pt-BR: sem avaliação oficial publicada fora do inglês — estes números SÃO a avaliação.');
   if (run.config.bands.noul.hitl !== 0.5) w.push(`noul com hitl ${fmtNum(run.config.bands.noul.hitl, 2)} (o simulador e a skill usam 0,5, onde uma noul nunca abstém).`);
   return [...w, ...run.warnings];
 }
@@ -302,7 +302,7 @@ export function buildJevRunReport(run: JevRunRecord, now: Date = new Date()): Je
 
 export function renderJevRunReportMarkdown(r: JevRunReport): string {
   const L: string[] = [];
-  L.push(`# Relatório JEV — ${r.run.theme}`);
+  L.push(`# Relatório de decisões — ${r.run.theme}`);
   L.push('');
   L.push(`Run \`${r.run.id}\` · modo **${r.run.mode}** · status **${r.run.status}** · ${r.run.cases} casos × ${r.run.repeats} rep. · cliente ${r.run.client}`);
   L.push('');
@@ -603,7 +603,7 @@ export function buildJevSessionReport(
   if (isAliasModel(s.modelId)) warnings.push(`${s.modelId} é alias: a política ajustada vale só para o snapshot ${s.resolvedModels[0] ?? '?'}.`);
   if (h && h.strength !== 'holdout') warnings.push(h.text);
   if (s.cost.pendingUsd > 0) warnings.push(`custo pendente de conciliação: ${fmtUsd(s.cost.pendingUsd)}.`);
-  if (s.config.language && /^pt/i.test(s.config.language)) warnings.push('pt-BR: sem avaliação oficial do Jev — estes números SÃO a avaliação.');
+  if (s.config.language && /^pt/i.test(s.config.language)) warnings.push('pt-BR: sem avaliação oficial publicada fora do inglês — estes números SÃO a avaliação.');
   const headlineText = ((): string => {
     if (verdict === 'sem-mudanca') return `Nenhuma variante passou no gate em ${ciclos.length} ciclo(s): a definição original segue campeã (custo da tentativa: ${fmtUsd(s.totalCostUsd)}).`;
     const acc = camp.accuracy !== null ? fmtPct(camp.accuracy) : '—';
@@ -683,7 +683,7 @@ function countSplits(runs: readonly JevRunRecord[], s: JevSessionRecord): { trai
 
 export function renderJevSessionReportMarkdown(r: JevSessionReport): string {
   const L: string[] = [];
-  L.push(`# Relatório de ciclos JEV — ${r.session.theme}`);
+  L.push(`# Relatório de ciclos (decisões) — ${r.session.theme}`);
   L.push('');
   L.push(`**Veredito: ${r.verdict}.** ${r.headline}`);
   L.push('');

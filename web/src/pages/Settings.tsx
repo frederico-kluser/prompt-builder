@@ -133,7 +133,7 @@ function RetentionSettings() {
             Apagar runs e treinos antigos
           </label>
           <p id={`${id}-nota`} className="mt-0.5 text-[13px] leading-snug text-muted-foreground">
-            Ao abrir o app, runs e treinos (LLM e JEV) deste navegador com mais dias que isto são apagados — a mesma
+            Ao abrir o app, runs e treinos (LLM e decisões) deste navegador com mais dias que isto são apagados — a mesma
             regra do terminal. Um arquivo importado conta da importação. <strong className="font-medium">0</strong>{' '}
             desliga. A biblioteca de prompts não expira.
           </p>
@@ -208,7 +208,7 @@ function WipeLocalData() {
         <div className="min-w-0 flex-1 basis-64">
           <div className="text-sm font-medium text-foreground">Apagar todos os dados locais</div>
           <p className="mt-0.5 text-[13px] leading-snug text-muted-foreground">
-            Apaga de uma vez o banco local do app neste navegador: runs, treinos, runs JEV e a biblioteca de prompts.
+            Apaga de uma vez o banco local do app neste navegador: runs, treinos, runs de decisões e a biblioteca de prompts.
             Não dá para desfazer — exporte antes o que quiser guardar (Histórico → Exportar).
           </p>
         </div>

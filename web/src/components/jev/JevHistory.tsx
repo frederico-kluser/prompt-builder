@@ -108,7 +108,7 @@ export function JevHistory({ query }: { query: string }) {
       <div className="flex flex-wrap items-center justify-between gap-3">
         {/* Em 390px os 4 filtros não cabem: rolam dentro da própria faixa, nunca a página. */}
         <div className="scroll-slim max-w-full overflow-x-auto">
-          <SegmentedToggle value={filter} onChange={(v) => setFilter(v as Group)} ariaLabel="Filtrar runs JEV por status">
+          <SegmentedToggle value={filter} onChange={(v) => setFilter(v as Group)} ariaLabel="Filtrar runs de decisões por status">
             {(
               [
                 ['all', 'Todas'],
@@ -125,7 +125,7 @@ export function JevHistory({ query }: { query: string }) {
           </SegmentedToggle>
         </div>
         {/* Os dois caminhos (ver web/src/jev/transfer.ts): o que rodou no terminal abre nas mesmas telas. */}
-        <Button type="button" variant="outline" size="sm" onClick={() => arquivoRef.current?.click()} title="Records de ~/.prompt-builder/jev-runs e jev-sessions, ou jev show <id> --full --json">
+        <Button type="button" variant="outline" size="sm" onClick={() => arquivoRef.current?.click()} title="Records de ~/.prompt-builder/jev-runs e jev-sessions, ou decisions show <id> --full --json">
           <Upload aria-hidden="true" />
           Importar do terminal
         </Button>
@@ -135,7 +135,7 @@ export function JevHistory({ query }: { query: string }) {
           multiple
           accept="application/json,.json"
           className="hidden"
-          aria-label="Records JEV do terminal (jev-run@1 / jev-session@1)"
+          aria-label="Records de decisões do terminal (jev-run@1 / jev-session@1)"
           onChange={(e) => {
             const fs = e.target.files;
             if (fs && fs.length) void importar(fs);
@@ -154,8 +154,8 @@ export function JevHistory({ query }: { query: string }) {
         ) : visiveis.length === 0 ? (
           <EmptyState>
             {itens.length === 0
-              ? 'Nenhuma run JEV neste navegador ainda. Rodou no terminal? «Importar do terminal» abre o record aqui.'
-              : 'Nenhuma run JEV corresponde a esse filtro.'}
+              ? 'Nenhuma run de decisões neste navegador ainda. Rodou no terminal? «Importar do terminal» abre o record aqui.'
+              : 'Nenhuma run de decisões corresponde a esse filtro.'}
           </EmptyState>
         ) : (
           visiveis.map((it) => (
@@ -172,7 +172,7 @@ export function JevHistory({ query }: { query: string }) {
                 {it.theme}
               </span>
               <span className="hidden items-center gap-1.5 sm:flex">
-                <Tag>JEV · {MODE_LABEL[it.mode] ?? it.mode}</Tag>
+                <Tag>Decisões · {MODE_LABEL[it.mode] ?? it.mode}</Tag>
               </span>
               <span className="hidden shrink-0 text-right text-[12px] text-muted-foreground tabular sm:block">
                 {it.kind === 'session'

@@ -123,10 +123,10 @@ function NetworkInfo({ run }: { run: JevRunRecord }) {
       </strong>{' '}
       O navegador não diz a causa. As prováveis: rede corporativa/proxy, bloqueador ou extensão, VPN, conexão caída, ou o CORS do endpoint de decisões
       da OpenRouter (hoje aberto) ter mudado. Se o pedido chegou ao provedor e só a resposta foi barrada, ele pode
-      ter sido cobrado sem aparecer aqui: confira a atividade da key na OpenRouter. Se persistir, rode o mesmo JSON pelo terminal (Nova run → JEV → Exportar
-      JSON, depois <code className="font-mono">prompt-builder jev run -c jev-config.json --budget &lt;usd&gt;</code>) e abra o resultado aqui em{' '}
+      ter sido cobrado sem aparecer aqui: confira a atividade da key na OpenRouter. Se persistir, rode o mesmo JSON pelo terminal (Nova run → Decisões → Exportar
+      JSON, depois <code className="font-mono">prompt-builder decisions run -c jev-config.json --budget &lt;usd&gt;</code>) e abra o resultado aqui em{' '}
       <Link className="text-primary underline-offset-4 hover:underline" to="/runs?tipo=jev">
-        Histórico → JEV → Importar do terminal
+        Histórico → Decisões → Importar do terminal
       </Link>
       .
     </Banner>
@@ -154,8 +154,8 @@ export function JevRunView() {
     return (
       <Screen wide>
         <EmptyState>
-          Run JEV não encontrada neste navegador. Runs JEV da SPA ficam no armazenamento local (IndexedDB) de quem as executou; as do terminal ficam em
-          <code className="mx-1 font-mono">~/.prompt-builder/jev-runs</code>(use <code className="font-mono">prompt-builder jev show {id}</code>).
+          Run de decisões não encontrada neste navegador. Runs de decisões da SPA ficam no armazenamento local (IndexedDB) de quem as executou; as do terminal ficam em
+          <code className="mx-1 font-mono">~/.prompt-builder/jev-runs</code>(use <code className="font-mono">prompt-builder decisions show {id}</code>).
         </EmptyState>
       </Screen>
     );
@@ -178,7 +178,7 @@ export function JevRunView() {
         subtitle={
           <span className="flex flex-wrap items-center gap-2">
             <StatusPill status={run.status} />
-            <Tag>JEV · {MODE_LABEL[run.mode] ?? run.mode}</Tag>
+            <Tag>Decisões · {MODE_LABEL[run.mode] ?? run.mode}</Tag>
             <span>
               {run.cases.length} casos × {run.config.repeats} rep. · {run.contestants.length} competidor(es) · cliente {run.client === 'browser' ? 'navegador' : 'terminal'}
             </span>
@@ -358,7 +358,7 @@ export function JevRunView() {
 
           {(run.cascade?.length ?? 0) > 0 && (
             <>
-              <SectionHead>Cascata Jev → LLM</SectionHead>
+              <SectionHead>Cascata decisão → LLM</SectionHead>
               <CascadeSimulator cascades={run.cascade!} contestants={run.contestants} />
             </>
           )}

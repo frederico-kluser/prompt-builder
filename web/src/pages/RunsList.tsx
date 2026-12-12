@@ -348,7 +348,7 @@ export function RunsList() {
           LLM
         </SegmentedToggleOption>
         <SegmentedToggleOption value="jev" className="px-4 py-1.5 text-[13px] whitespace-nowrap">
-          JEV (decisões)
+          Decisões
         </SegmentedToggleOption>
       </SegmentedToggle>
       {tipo === 'jev' ? (

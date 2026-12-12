@@ -101,6 +101,7 @@ import { buildSessionReport, renderSessionReportMarkdown } from '../../engine/se
 import { renderSessionReportHtml } from '../../engine/sessionReportHtml.js';
 import { readConfigFile, resolveArenaLibrary, type LibraryCuration } from './run.js';
 import { loadPilot } from '../pilot.js';
+import { DECISION_MODEL_DEFAULT } from '../../engine/judgeEngine.js';
 import {
   approvalTrailers,
   buildPromptApproval,
@@ -1547,6 +1548,10 @@ export async function cmdConfig(argv: string[]): Promise<number> {
       prompt: { text: 'Você é um assistente de suporte. Responda com base na política do produto.' },
       effort: { judge: 'high', datagen: 'low' },
       finalists: 3,
+      // Juiz de decisão (o DEFAULT, aqui explícito): o `liquid/d1.3-ultra` julga
+      // cada resposta (decisão tipada, ~US$ 0,00002) e só o que fica fora da
+      // banda `auto` escala para os `models.judges` (camada de escalada).
+      judging: { engine: 'decision', decision: { model: DECISION_MODEL_DEFAULT } },
       limits: { maxOutputTokens: 600 },
     };
     const exemplo =

@@ -734,7 +734,7 @@ const LIST_MODELS_ARGS = z.strictObject({
     .describe(`máximo de resultados (padrão ${LIST_MODELS_DEFAULT_LIMIT}, máx. ${LIST_MODELS_MAX_LIMIT})`)
     .optional(),
   offset: z.number().describe('pula os N primeiros (paginação: use o nextOffset da resposta)').optional(),
-  modality: z.enum(['text', 'decisions']).describe('decisions = modelos de decisão (modo JEV)').optional(),
+  modality: z.enum(['text', 'decisions']).describe('decisions = modelos de decisão (modo de decisões)').optional(),
 });
 const ESTIMATE_COST_ARGS = z.strictObject({
   config: zRunConfig.describe('a configuração da run'),
@@ -842,7 +842,7 @@ function configObject(config: unknown, dialeto = ''): Record<string, unknown> {
  * parse: a biblioteca era ignorada e a run caía em cenários GERADOS (mcp#0).
  */
 async function toRunConfig(config: unknown, opts: { inspectOnly?: boolean } = {}): Promise<RunConfig> {
-  if (isJevConfigRaw(config)) throw new Error('jev-config@1 (modo JEV) roda como job: use start_run (e run_status/get_result).');
+  if (isJevConfigRaw(config)) throw new Error('jev-config@1 (modo de decisões) roda como job: use start_run (e run_status/get_result).');
   // Config CRUA com `agent`/`agentTask` é RECUSADA aqui (config.agent_requires_agents_run):
   // modo agente só entra por arena-agent-config@1 + `execConfigGateForTool`.
   return configFromJson(configObject(config), {}, opts);
@@ -1083,7 +1083,7 @@ const TOOLS: McpTool[] = [
       openWorldHint: true,
     },
     description:
-      'Inicia uma run (compare/vary/training/agentes, ou jev-config@1 = modo JEV com casos inline) em segundo plano e devolve o jobId na hora. ' +
+      'Inicia uma run (compare/vary/training/agentes, ou jev-config@1 = modo de decisões com casos inline) em segundo plano e devolve o jobId na hora. ' +
       'Depois: run_status (poll ≥ 5 s) e cancel_run. idempotencyKey obrigatória: reuse-a nos retries ' +
       '(mesma chave = mesmo job, nunca uma 2ª run paga). arena-agent-config é EXECUTÁVEL e exige ' +
       'allowExecConfig: true no primeiro aceite (pin SHA-256; ver run_agent_benchmark).',

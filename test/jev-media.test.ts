@@ -118,6 +118,12 @@ describe('mídia: deteção, dimensões e estimativa', () => {
     expect(mediaProfileFor('jev-1.13').nested).toBe(true);
     expect(mediaProfileFor('cloudflare/clef-omni').kinds).toContain('video');
     expect(mediaProfileFor('~typesafe/jev-latest').id).toBe('generic');
+    // Liquid d1.x (o modelo de decisão default é o liquid/d1.3-ultra): ≤8 imagens no topo.
+    expect(mediaProfileFor('liquid/d1.3-ultra').id).toBe('liquid');
+    expect(mediaProfileFor('liquid/d1.3-ultra-20261130').id).toBe('liquid');
+    expect(mediaProfileFor('liquid/d1.2').maxImages).toBe(8);
+    expect(mediaProfileFor('liquid/d1.3-ultra').nested).toBe(false);
+    expect(mediaProfileFor('liquid/lfm-7b').id).toBe('generic');
   });
 });
 
@@ -127,6 +133,15 @@ describe('validação de mídia por adaptador', () => {
     const codes = (id: string) => validateMedia(parts, mediaProfileFor(id)).map((i) => i.code);
     expect(codes('typesafe/jev-1.14')).not.toContain('state.media_position');
     expect(codes('cloudflare/clef-omni')).toContain('state.media_position');
+    expect(codes('liquid/d1.3-ultra')).toContain('state.media_position');
+    // No topo do state[] o Liquid aceita PNG/JPEG/WebP; nada de GIF.
+    const topo = (url: string) =>
+      validateMedia(splitMedia([imagePart(url)]).parts, mediaProfileFor('liquid/d1.3-ultra'))
+        .filter((i) => i.level !== 'info')
+        .map((i) => i.code);
+    expect(topo(pngDataUrl(1280, 720))).toEqual([]);
+    expect(topo(`data:image/webp;base64,${Buffer.alloc(400, 3).toString('base64')}`)).not.toContain('state.media_mime');
+    expect(topo(`data:image/gif;base64,${Buffer.alloc(400, 3).toString('base64')}`)).toContain('state.media_mime');
   });
 
   it('recusa eixo fora de 280..1568, formato não aceito, bytes acima do teto e excesso de imagens', () => {

@@ -233,7 +233,7 @@ function lintQuestion(q: JevQuestionSpec, push: (i: JevLintIssue) => void, isTar
         code: 'question.generative',
         questionId: q.id,
         path: `${where}.instructions`,
-        message: 'a pergunta parece pedir texto/explicação — o Jev NÃO gera texto; ele só escolhe entre as opções.',
+        message: 'a pergunta parece pedir texto/explicação — o modelo de decisão NÃO gera texto; ele só escolhe entre as opções.',
         fix: 'Reescreva como julgamento tipado (ex.: "Qual o motivo principal?" com opções em criteria).',
       });
     }
@@ -243,8 +243,8 @@ function lintQuestion(q: JevQuestionSpec, push: (i: JevLintIssue) => void, isTar
         code: 'question.jaggedness',
         questionId: q.id,
         path: `${where}.instructions`,
-        message: 'contagem/aritmética/data exata é falha documentada do Jev (jaggedness).',
-        fix: 'Calcule em código e envie o RESULTADO no estado; peça ao Jev só o julgamento semântico.',
+        message: 'contagem/aritmética/data exata é falha documentada de modelos de decisão (jaggedness).',
+        fix: 'Calcule em código e envie o RESULTADO no estado; peça ao modelo de decisão só o julgamento semântico.',
       });
     }
     const interrogacoes = (t.match(/\?/g) ?? []).length;
@@ -264,7 +264,7 @@ function lintQuestion(q: JevQuestionSpec, push: (i: JevLintIssue) => void, isTar
         code: 'question.negated',
         questionId: q.id,
         path: `${where}.instructions`,
-        message: 'negação/escopo vago na instrução ("não", "sem", "geralmente"…) — o Jev lê ao pé da letra (J1).',
+        message: 'negação/escopo vago na instrução ("não", "sem", "geralmente"…) — o modelo de decisão lê ao pé da letra (J1).',
         fix: 'Escreva a condição literal e positiva ("alto = sim").',
       });
     }
@@ -546,14 +546,14 @@ export function lintJevSpec(spec: JevSpec, opts: LintSpecOptions = {}): JevLintI
     lintQuestion(q, push, alvo ? alvo.has(id) : !q.guard, opts.mode);
   }
 
-  // Linguagem (J16): o Jev tem avaliação oficial só em inglês.
+  // Linguagem (J16): sem avaliação oficial publicada fora do inglês.
   const instrTexto = qs.map((q) => `${text((q as { instructions?: unknown }).instructions)} ${text((q as { criteria?: unknown }).criteria)}`).join(' ');
   const naoAscii = (instrTexto.match(/[^\x00-\x7F]/g) ?? []).length;
   if (instrTexto.length > 40 && naoAscii / instrTexto.length > 0.15) {
     push({
       level: 'info',
       code: 'language.non_english',
-      message: 'instruções majoritariamente não-inglesas: o Jev não tem avaliação oficial fora do inglês — meça nos seus casos.',
+      message: 'instruções majoritariamente não-inglesas: não há avaliação oficial publicada dos modelos de decisão fora do inglês — meça nos seus casos.',
     });
   }
 
@@ -563,7 +563,7 @@ export function lintJevSpec(spec: JevSpec, opts: LintSpecOptions = {}): JevLintI
       level: 'warning',
       code: 'model.alias',
       message: `"${modelId}" é um alias móvel: limiares e temperatura calibrados nele deixam de valer quando o snapshot muda (J14).`,
-      fix: 'Fixe a versão (ex.: typesafe/jev-1.13).',
+      fix: 'Fixe a versão (ex.: liquid/d1.3-ultra).',
     });
   }
 
@@ -682,7 +682,7 @@ export function expectedIssue(q: JevQuestionSpec, v: unknown): string | null {
 export function lintJevCases(cases: readonly JevCase[], spec: JevSpec, opts: LintCasesOptions = {}): JevLintIssue[] {
   const issues: JevLintIssue[] = [];
   if (cases.length === 0) {
-    issues.push({ level: 'error', code: 'cases.empty', message: 'nenhum caso: o modo JEV mede contra rótulos-ouro.' });
+    issues.push({ level: 'error', code: 'cases.empty', message: 'nenhum caso: o modo de decisões mede contra rótulos-ouro.' });
     return applyStrict(issues, opts.strict);
   }
   const qById = new Map(spec.questions.map((q) => [q.id, q]));
@@ -711,7 +711,7 @@ export function lintJevCases(cases: readonly JevCase[], spec: JevSpec, opts: Lin
         issues.push({ level: 'warning', code: 'state.large', path: `cases.${c.id}.state`, message: `caso "${c.id}": estado com ${texto.length} caracteres — context rot provável (J8).` });
       }
       if (/[\u0000-\u0008]/.test(texto)) {
-        issues.push({ level: 'warning', code: 'state.binary', path: `cases.${c.id}.state`, message: `caso "${c.id}": bytes de controle/binários no estado (o Jev só lê texto).` });
+        issues.push({ level: 'warning', code: 'state.binary', path: `cases.${c.id}.state`, message: `caso "${c.id}": bytes de controle/binários no estado (o modelo de decisão só lê texto).` });
       }
       if (/[A-Za-z0-9+/]{200,}={0,2}/.test(texto)) {
         issues.push({ level: 'warning', code: 'state.blob', path: `cases.${c.id}.state`, message: `caso "${c.id}": blob base64 no estado — ruído que consome orçamento.` });

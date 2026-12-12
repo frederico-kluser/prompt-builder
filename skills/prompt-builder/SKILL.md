@@ -1,12 +1,12 @@
 ---
 name: prompt-builder
-description: "Benchmark de LLMs e evolução de system prompts pelo terminal (CLI/MCP), com orçamento controlado (--dry-run, --budget): comparar modelos, treinar e avaliar prompts, decisões do Jev, modo agente, reproduzir ou exportar runs, promover o vencedor e gerar o relatório de ciclos. Diz onde o prompt-builder está no disco e como rodá-lo de qualquer pasta, e sempre pergunta se o usuário quer sugerir outro modelo. É para USAR o prompt-builder, não para desenvolver o código dele."
+description: "Benchmark de LLMs e evolução de system prompts pelo terminal (CLI/MCP), com orçamento controlado (--dry-run, --budget): comparar modelos, treinar e avaliar prompts, decisões tipadas (liquid/d1.3-ultra), modo agente, reproduzir ou exportar runs, promover o vencedor e gerar o relatório de ciclos. Diz onde o prompt-builder está no disco e como rodá-lo de qualquer pasta, e sempre pergunta se o usuário quer sugerir outro modelo. É para USAR o prompt-builder, não para desenvolver o código dele."
 license: MIT
 metadata:
   homepage: https://www.npmjs.com/package/prompt-builder-cli
 ---
-Benchmark sem UI: cenários → respostas → juiz JEV contra gabarito → duelos.
-`compare`=modelos · `vary`/`train`=prompts · `jev`=decisões · `agents run`=agentes.
+Benchmark sem UI: cenários → respostas → juiz de decisão (liquid/d1.3-ultra) contra gabarito → duelos.
+`compare`=modelos · `vary`/`train`=prompts · `decisions`=decisões · `agents run`=agentes.
 
 ## 1. Onde está (sempre primeiro)
 
@@ -16,7 +16,7 @@ Use o comando que ele der no lugar de `prompt-builder`, de qualquer diretório.
 
 ## 2. Opções recomendadas
 
-Parta do `config example` (modelos por papel de `models.md`, juiz JEV, esforços, finais) e
+Parta do `config example` (modelos por papel de `models.md`, juiz de decisão, esforços, finais) e
 mude só tema, prompt e cenários. Think level: `models show <id> --json`. Nunca troque um
 modelo recomendado por conta própria.
 
@@ -37,7 +37,7 @@ prompt-builder sessions report <sessionId> --html relatorio.html
 
 Vencedor: `runs winner <id>` · handoff com gate: `sessions winner <id> --apply prompt.md` ·
 relatório para quem decide: brief da **plannotator-visual-explainer** (docs `report`).
-Guia completo (modos, Jev, agente, MCP, códigos de saída): `terminal.md`.
+Guia completo (modos, decisões, agente, MCP, códigos de saída): `terminal.md`.
 Docs embarcadas: `prompt-builder docs --list`.
 
 ## Regras

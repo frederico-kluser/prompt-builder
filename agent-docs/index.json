@@ -96,9 +96,9 @@
     "approxTokens": 5100
   },
   {
-    "topic": "jev",
-    "title": "Modo JEV (decisões tipadas)",
-    "summary": "benchmark e evolução de definições de decisão do Jev (noul/choice/score) em casos rotulados: jev-config@1, métricas de calibração e bandas, custo por decisão, comparação com LLM e cascata",
+    "topic": "decisions",
+    "title": "Modo de decisões (decisões tipadas)",
+    "summary": "benchmark e evolução de definições de decisão de modelos de decisão (default liquid/d1.3-ultra; noul/choice/score) em casos rotulados: jev-config@1, métricas de calibração e bandas, custo por decisão, comparação com LLM e cascata",
     "approxTokens": 4300
   },
   {

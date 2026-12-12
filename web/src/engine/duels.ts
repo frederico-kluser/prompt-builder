@@ -21,7 +21,7 @@ import type {
   DuelOutcome,
   JudgeConfidence,
   JudgeEngine,
-  JevJudgeConfig,
+  DecisionJudgeConfig,
   ReasoningLevel,
   RunCtx,
   StageDuels,
@@ -57,8 +57,8 @@ export {
 // estrito com canário). Reexportados para os consumidores/testes.
 export { buildDuelPrompt, parseDuelVerdict, DUEL_HEAD, DUEL_SCHEMA } from '../../../src/engine/duelPrompt.js';
 
-// Juiz JEV das ordens de duelo: fonte única em `src/jevJudge.ts` (shim).
-import { judgeDuelOrderJev } from './jevJudge';
+// Juiz de decisão das ordens de duelo: fonte única em `src/decisionJudge.ts` (shim).
+import { judgeDuelOrderDecision } from './decisionJudge';
 
 export interface RunStageDuelsOptions {
   stage: StageSpec;
@@ -67,14 +67,14 @@ export interface RunStageDuelsOptions {
   /** Juiz dos duelos (orquestrador passa judgeModelIds[0]). */
   judgeModelId: string;
   /**
-   * Motor do juiz do duelo: `jev` = modelo de decisão (choice a_melhor/
+   * Motor do juiz do duelo: `decision` = modelo de decisão (choice a_melhor/
    * b_melhor/empate, escalando para o `judgeModelId` nas bandas hitl/abstain);
    * `llm`/ausente = juiz LLM clássico. Espelho de src/duels.ts — o default
-   * `jev` é aplicado pelo orquestrador (`RunConfigBase.judgeEngine`).
+   * `decision` é aplicado pelo orquestrador (`RunConfigBase.judgeEngine`).
    */
   judgeEngine?: JudgeEngine;
-  /** Config do juiz JEV (modelo de decisão + bandas de ação). */
-  jevJudge?: JevJudgeConfig;
+  /** Config do juiz de decisão (modelo de decisão + bandas de ação). */
+  decisionJudge?: DecisionJudgeConfig;
   /** Contestant de controle — entra no bracket SEMPRE. Ausente => sem vaga garantida. */
   controlId?: string;
   /** Tamanho do bracket (controle + K−1 melhores). 0 = round-robin completo. */
@@ -117,7 +117,7 @@ export async function runStageDuels(opts: RunStageDuelsOptions): Promise<StageDu
     contestants,
     judgeModelId,
     judgeEngine,
-    jevJudge,
+    decisionJudge,
     controlId,
     topK,
     duelists,
@@ -233,8 +233,8 @@ export async function runStageDuels(opts: RunStageDuelsOptions): Promise<StageDu
     });
   };
 
-  // JUÍZ JEV nas ordens de duelo (espelho de src/duels.ts; o default `jev` é
-  // aplicado pelo orquestrador): uma decisão tipada por ordem — `choice`
+  // JUIZ DE DECISÃO nas ordens de duelo (espelho de src/duels.ts; o default
+  // `decision` é aplicado pelo orquestrador): uma decisão tipada por ordem — `choice`
   // a_melhor/b_melhor/empate sobre o par. Banda `auto` decide sozinha;
   // hitl/abstain/falha escalam para o juiz LLM do par (`fallback`).
   const judgeOnce = (
@@ -243,14 +243,14 @@ export async function runStageDuels(opts: RunStageDuelsOptions): Promise<StageDu
   ): Promise<
     JudgeAttempt<{ winner: 'A' | 'B' | 'tie'; explanation: string; canary: string; confianca?: JudgeConfidence }>
   > =>
-    judgeEngine === 'jev'
-      ? judgeDuelOrderJev({
+    judgeEngine === 'decision'
+      ? judgeDuelOrderDecision({
           apiKey,
           stage,
           reference,
           textA: textById.get(firstId) ?? '',
           textB: textById.get(secondId) ?? '',
-          jevJudge,
+          decisionJudge,
           ctx,
           timeoutMs,
           fallback: () => llmJudgeOnce(firstId, secondId),

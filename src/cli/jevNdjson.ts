@@ -1,4 +1,4 @@
-// Modo JEV — mapeamento enxuto JevEvent → linhas NDJSON (mesma regra do
+// Modo de decisões — mapeamento enxuto JevEvent → linhas NDJSON (mesma regra do
 // `ndjson.ts`: NUNCA o evento verbatim). Nunca sai estado de caso, texto de
 // rubrica nem record inteiro; o NDJSON termina SEMPRE em `result` (quem emite
 // é o comando). Sem `--emit-cells`, as células ficam fora (uma run de 1.000
@@ -68,7 +68,7 @@ export function emitJevEventNdjson(out: Output, e: JevEvent, opts: JevNdjsonOpti
 export function narrateJevEvent(out: Output, e: JevEvent, state: { lastProgress: number }): void {
   if (!out.isText) return;
   if (e.type === 'jev.run.started') {
-    out.info(`jev ${e.mode} ${e.runId}: ${e.cases} casos × ${e.contestants.length} competidor(es) — ${e.requestsPlanned} requests planejadas`);
+    out.info(`decisions ${e.mode} ${e.runId}: ${e.cases} casos × ${e.contestants.length} competidor(es) — ${e.requestsPlanned} requests planejadas`);
   } else if (e.type === 'jev.progress') {
     const agora = Date.now();
     if (agora - state.lastProgress < 2000 && e.done !== e.total) return;

@@ -1,4 +1,4 @@
-// Modo JEV — contrato do CLI em PROCESSO REAL contra um servidor HTTP local
+// Modo de decisões (`prompt-builder decisions`) — contrato do CLI em PROCESSO REAL contra um servidor HTTP local
 // (127.0.0.1) que imita o catálogo e o endpoint de decisões: nada sai da
 // máquina, nada é gasto. Exit codes, envelope, NDJSON enxuto, --dry-run com a
 // mesma recusa da execução real, orçamento (7), gate do export (10) e o help.
@@ -85,14 +85,14 @@ function escrever(nome: string, obj: unknown): string {
   return p;
 }
 
-describe('jev — validação e pré-voo (nada gasto)', () => {
+describe('decisions — validação e pré-voo (nada gasto)', () => {
   it('validate de config inválido sai 3 (jev.lint) sem nenhum POST', async () => {
     const cfg = jevExample('triagem', 'eval') as Record<string, unknown>;
     const spec = JSON.parse(JSON.stringify(cfg.spec));
     spec.questions.is_bug.criteria = { true: 'só a metade' };
     const p = escrever('ruim.json', { ...cfg, spec });
     const antes = posts;
-    const r = await run(['jev', 'validate', p, '--json']);
+    const r = await run(['decisions', 'validate', p, '--json']);
     expect(r.code).toBe(3);
     const env = JSON.parse(r.stdout);
     expect(env).toMatchObject({ ok: false, error: { code: 'jev.lint', kind: 'config' } });
@@ -102,7 +102,7 @@ describe('jev — validação e pré-voo (nada gasto)', () => {
 
   it('validate aceita um DecisionsRequest cru e recusa user longo', async () => {
     const p = escrever('req.json', { model: 'typesafe/jev-1.13', state: 'x', user: 'u'.repeat(300), questions: { b: { type: 'noul', instructions: 'É bug?' } } });
-    const r = await run(['jev', 'validate', p, '--json']);
+    const r = await run(['decisions', 'validate', p, '--json']);
     expect(r.code).toBe(3);
     expect(r.stdout).toContain('user.len');
   });
@@ -110,10 +110,10 @@ describe('jev — validação e pré-voo (nada gasto)', () => {
   it('run sem --budget fora de TTY sai 2 e ZERO requests; --dry-run devolve o MESMO código', async () => {
     const p = escrever('ok.json', jevExample('triagem', 'eval'));
     const antes = posts;
-    const real = await run(['jev', 'run', '-c', p, '--json']);
+    const real = await run(['decisions', 'run', '-c', p, '--json']);
     expect(real.code).toBe(2);
     expect(JSON.parse(real.stdout).error.code).toBe('usage.budget_required');
-    const seco = await run(['jev', 'run', '-c', p, '--dry-run', '--json']);
+    const seco = await run(['decisions', 'run', '-c', p, '--dry-run', '--json']);
     expect(seco.code).toBe(2);
     const env = JSON.parse(seco.stdout);
     expect(env.error.code).toBe('usage.budget_required');
@@ -124,7 +124,7 @@ describe('jev — validação e pré-voo (nada gasto)', () => {
   it('--dry-run com orçamento e SEM key: exit 0, estimativa, `requires` a key, zero POST', async () => {
     const p = escrever('ok2.json', jevExample('triagem', 'compare'));
     const antes = posts;
-    const r = await run(['jev', 'compare', '-c', p, '--dry-run', '--budget', '0.05', '--json'], { key: false });
+    const r = await run(['decisions', 'compare', '-c', p, '--dry-run', '--budget', '0.05', '--json'], { key: false });
     expect(r.code).toBe(0);
     const env = JSON.parse(r.stdout);
     expect(env.data).toMatchObject({ dryRun: true, mode: 'compare', wouldRefuse: [] });
@@ -134,11 +134,11 @@ describe('jev — validação e pré-voo (nada gasto)', () => {
   });
 });
 
-describe('jev run — execução, NDJSON, orçamento', () => {
+describe('decisions run — execução, NDJSON, orçamento', () => {
   it('NDJSON: termina em `result`, sem estado/rubrica, uma linha por evento; stdout de --json é JSON puro', async () => {
     const p = escrever('nd.json', jevExample('triagem', 'eval'));
     const antes = posts;
-    const r = await run(['jev', 'run', '-c', p, '--budget', '0.05', '--output-format', 'ndjson']);
+    const r = await run(['decisions', 'run', '-c', p, '--budget', '0.05', '--output-format', 'ndjson']);
     expect(r.code).toBe(0);
     const linhas = r.stdout.trim().split('\n').map((l) => JSON.parse(l) as { type: string; ok?: boolean; runId?: string });
     expect(linhas[0].type).toBe('jev.started');
@@ -149,24 +149,24 @@ describe('jev run — execução, NDJSON, orçamento', () => {
     expect(r.stdout).not.toContain('Cobrança, pagamento recusado');
     expect(posts - antes).toBe(40);
 
-    const j = await run(['jev', 'eval', '-c', p, '--budget', '0.05', '--json', '--allow-concurrent']);
+    const j = await run(['decisions', 'eval', '-c', p, '--budget', '0.05', '--json', '--allow-concurrent']);
     expect(j.code).toBe(0);
     const env = JSON.parse(j.stdout);
-    expect(env).toMatchObject({ ok: true, command: 'jev.eval' });
+    expect(env).toMatchObject({ ok: true, command: 'decisions.eval' });
     expect(env.data.contestants[0].accuracy).toBe(1);
     expect(env.data.totalCostUsd).toBeCloseTo(40 * 400 * 0.042e-6, 10);
 
     // report e list/show leem do data-dir
-    const rep = await run(['jev', 'report', env.data.runId, '--json']);
+    const rep = await run(['decisions', 'report', env.data.runId, '--json']);
     expect(rep.code).toBe(0);
     expect(JSON.parse(rep.stdout).data.format).toBe('prompt-builder-jev-run-report@1');
-    const lst = await run(['jev', 'list', '--json']);
+    const lst = await run(['decisions', 'list', '--json']);
     expect(JSON.parse(lst.stdout).data.items.map((i: { id: string }) => i.id)).toContain(env.data.runId);
   });
 
   it('orçamento esgotado: exit 7 com ok:true e stoppedReason budget (parcial)', async () => {
     const p = escrever('orc.json', jevExample('triagem', 'eval'));
-    const r = await run(['jev', 'run', '-c', p, '--budget', '0.0003', '--json', '--allow-concurrent']);
+    const r = await run(['decisions', 'run', '-c', p, '--budget', '0.0003', '--json', '--allow-concurrent']);
     expect(r.code).toBe(7);
     const env = JSON.parse(r.stdout);
     expect(env).toMatchObject({ ok: true, data: { stoppedReason: 'budget', budgetExhausted: true } });
@@ -174,22 +174,22 @@ describe('jev run — execução, NDJSON, orçamento', () => {
   });
 });
 
-describe('jev show — texto sem nada pontuado (L2)', () => {
+describe('decisions show — texto sem nada pontuado (L2)', () => {
   it('teto que não cabe nem uma decisão: nScored 0 → a tabela imprime "—", nunca "0.0%" / ECE 0.000', async () => {
     const p = escrever('vazio.json', jevExample('triagem', 'eval'));
-    const r = await run(['jev', 'run', '-c', p, '--budget', '0.000000001', '--json', '--allow-concurrent']);
+    const r = await run(['decisions', 'run', '-c', p, '--budget', '0.000000001', '--json', '--allow-concurrent']);
     expect(r.code).toBe(7);
     const env = JSON.parse(r.stdout) as { data: { runId: string } };
-    const t = await run(['jev', 'show', env.data.runId, '--output-format', 'text']);
+    const t = await run(['decisions', 'show', env.data.runId, '--output-format', 'text']);
     expect(t.code).toBe(0);
-    const linha = t.stdout.split('\n').find((l) => l.startsWith('jev-1.13'))!;
+    const linha = t.stdout.split('\n').find((l) => l.startsWith('d1.3-ultra'))!;
     expect(linha).toBeDefined();
     expect(linha).not.toMatch(/0\.0%|0\.000/);
     expect(linha.split(/\s+/).filter((x) => x === '—').length).toBeGreaterThanOrEqual(4);
   });
 });
 
-describe('jev export — portão do holdout', () => {
+describe('decisions export — portão do holdout', () => {
   it('holdout regredido BLOQUEIA (exit 10); --override libera com o motivo gravado; --request dá só o corpo', async () => {
     const home = path.join(dir, 'home-export');
     mkdirSync(path.join(home, 'jev-sessions'), { recursive: true });
@@ -215,56 +215,77 @@ describe('jev export — portão do holdout', () => {
       startedAt: new Date().toISOString(),
     } as unknown as JevSessionRecord;
     writeFileSync(path.join(home, 'jev-sessions', 'sessao-regrediu.json'), JSON.stringify(s));
-    const bloqueado = await run(['jev', 'export', 'sessao-regrediu', '--json'], { home });
+    const bloqueado = await run(['decisions', 'export', 'sessao-regrediu', '--json'], { home });
     expect(bloqueado.code).toBe(10);
     expect(JSON.parse(bloqueado.stdout).error.code).toBe('gate.holdout_regressed');
-    const ok = await run(['jev', 'export', 'sessao-regrediu', '--override', 'decisão do dono', '--json'], { home });
+    const ok = await run(['decisions', 'export', 'sessao-regrediu', '--override', 'decisão do dono', '--json'], { home });
     expect(ok.code).toBe(0);
     const h = JSON.parse(ok.stdout).data.handoff;
     expect(h).toMatchObject({ format: 'jev-handoff@1', model: 'typesafe/jev-1.13', evidence: { override: 'decisão do dono' } });
     expect(h.request.questions.b.instructions).toBe('O cliente relata defeito?');
-    const req = await run(['jev', 'export', 'sessao-regrediu', '--override', 'x', '--request', '--json'], { home });
+    const req = await run(['decisions', 'export', 'sessao-regrediu', '--override', 'x', '--request', '--json'], { home });
     expect(Object.keys(JSON.parse(req.stdout).data.handoff).sort()).toEqual(['model', 'questions', 'state']);
   });
 });
 
-describe('jev — help e descoberta', () => {
-  it('`jev --help` lista os subcomandos e a tabela de exits; alias `decisions` e subcomando desconhecido', async () => {
-    const h = await run(['jev', '--help']);
+describe('decisions — help e descoberta', () => {
+  it('`decisions --help` lista os subcomandos e a tabela de exits; subcomando desconhecido', async () => {
+    const h = await run(['decisions', '--help']);
     expect(h.code).toBe(0);
-    for (const sub of ['jev validate', 'jev example', 'jev models', 'jev run', 'jev train', 'jev report', 'jev export', 'jev techniques']) {
+    expect(h.stdout).toContain('liquid/d1.3-ultra');
+    for (const sub of ['decisions validate', 'decisions example', 'decisions models', 'decisions run', 'decisions train', 'decisions report', 'decisions export', 'decisions techniques']) {
       expect(h.stdout).toContain(sub);
     }
     expect(h.stdout).toContain('CÓDIGOS DE SAÍDA');
     const t = await run(['decisions', 'techniques', '--json']);
     expect(t.code).toBe(0);
     expect(JSON.parse(t.stdout).data.techniques.length).toBe(19);
-    const x = await run(['jev', 'voar', '--json']);
+    const x = await run(['decisions', 'voar', '--json']);
     expect(x.code).toBe(2);
     // Onda 2 (cli#13): mesmo contrato das outras famílias.
     const erro = JSON.parse(x.stdout).error;
     expect(erro.code).toBe('usage.unknown_subcommand');
     expect(erro.details.subcommand).toBe('voar');
     expect(erro.details.accepted).toContain('train');
-    const y = await run(['jev', 'ls', '--json']);
+    const y = await run(['decisions', 'ls', '--json']);
     expect(y.code).toBe(2);
-    expect(JSON.parse(y.stdout).error.hint).toMatch(/jev list/);
+    expect(JSON.parse(y.stdout).error.hint).toMatch(/decisions list/);
   });
 
-  it('`jev models` lê o catálogo PÚBLICO de decisões sem key', async () => {
-    const r = await run(['jev', 'models', '--json'], { key: false });
+  it('o comando REMOVIDO `jev` falha alto (exit 2) com a troca — inclusive sob --help e em texto, nada roda', async () => {
+    const antes = posts;
+    const j = await run(['jev', 'run', '-c', 'qualquer.json', '--budget', '0.05', '--json']);
+    expect(j.code).toBe(2);
+    const erro = JSON.parse(j.stdout).error;
+    expect(erro.code).toBe('usage.removed_command');
+    expect(erro.kind).toBe('usage');
+    expect(erro.message).toMatch(/o comando "jev" foi removido .* — Solução: use "prompt-builder decisions run"/);
+    expect(erro.hint).toContain('prompt-builder decisions run');
+    expect(erro.details).toMatchObject({ command: 'jev', replacement: 'decisions' });
+    const ajuda = await run(['jev', '--help']);
+    expect(ajuda.code).toBe(2);
+    expect(ajuda.stdout).not.toContain('DECISÕES TIPADAS');
+    const texto = await run(['jev', 'validate', 'x.json']);
+    expect(texto.code).toBe(2);
+    expect(`${texto.stdout}${texto.stderr}`).toMatch(/Erro: o comando "jev" foi removido \(o JEV saiu do produto\) — Solução: use "prompt-builder decisions validate"/);
+    expect(posts).toBe(antes);
+  });
+
+  it('`decisions models` lê o catálogo PÚBLICO de decisões sem key (com o default liquid/d1.3-ultra)', async () => {
+    const r = await run(['decisions', 'models', '--json'], { key: false });
     expect(r.code).toBe(0);
     const ids = JSON.parse(r.stdout).data.models.map((m: { id: string }) => m.id);
-    expect(ids).toContain('typesafe/jev-1.13');
+    expect(ids).toContain('liquid/d1.3-ultra');
     expect(ids).not.toContain('typesafe/jev-router');
   });
 
-  it('`jev example -o` grava um config que o `validate` aceita', async () => {
+  it('`decisions example -o` grava um config (default liquid/d1.3-ultra) que o `validate` aceita', async () => {
     const p = path.join(dir, 'ex-train.json');
-    const e = await run(['jev', 'example', '--kind', 'triagem', '--mode', 'train', '-o', p, '--json']);
+    const e = await run(['decisions', 'example', '--kind', 'triagem', '--mode', 'train', '-o', p, '--json']);
     expect(e.code).toBe(0);
     expect(JSON.parse(readFileSync(p, 'utf8')).format).toBe('jev-config@1');
-    const v = await run(['jev', 'validate', p, '--json']);
+    expect(JSON.parse(readFileSync(p, 'utf8')).models).toEqual({ decision: ['liquid/d1.3-ultra'] });
+    const v = await run(['decisions', 'validate', p, '--json']);
     expect(v.code).toBe(0);
   });
 });

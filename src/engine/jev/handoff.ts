@@ -1,4 +1,4 @@
-// Modo JEV — o HANDOFF (`jev export`, botão "Exportar" da SPA): a definição
+// Modo JEV — o HANDOFF (`decisions export`, botão "Exportar" da SPA): a definição
 // medida sai como `DecisionsRequest` pronto + política por pergunta + evidência.
 // Fonte única para o CLI e a web — o `jev.mjs ask|batch|serve` da
 // jev-agent-skill consome o `request` direto.

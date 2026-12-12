@@ -770,14 +770,16 @@ export interface RunConfigBase {
    */
   judgeCascade?: JudgeCascadeConfig;
   /**
-   * Motor de julgamento: `jev` (DEFAULT — modelo de decisão tipada, com cascata
-   * para o painel `judgeModelIds` nas bandas hitl/abstain) ou `llm` (painel
-   * puro de juízes LLM). Ausente = `jev`. Ver `src/jevJudge.ts`. O modo
+   * Motor de julgamento: `decision` (DEFAULT — modelo de decisão tipada, por
+   * padrão `liquid/d1.3-ultra`, com cascata para o painel `judgeModelIds` nas
+   * bandas hitl/abstain) ou `llm` (painel puro de juízes LLM). Ausente =
+   * `decision`. Ver `src/decisionJudge.ts`. O valor antigo `jev` é recusado com
+   * erro claro (o JEV saiu do produto). O modo
    * agente mantém o juiz LLM (árvore de veredito própria).
    */
   judgeEngine?: JudgeEngine;
-  /** Config do juiz JEV (modelo de decisão, bandas de ação, decomposição de rubrica). */
-  jevJudge?: JevJudgeConfig;
+  /** Config do juiz de decisão (modelo de decisão, bandas de ação, decomposição de rubrica). */
+  decisionJudge?: DecisionJudgeConfig;
   /** Cenarios importados de pacote JSON (seed); o datagen complementa ate `stages`. */
   scenarioSeed?: StageSpec[];
   /**
@@ -1312,10 +1314,10 @@ export interface VerbosityDiag {
  * `auto` = regra determinística sem LLM (resposta ok VAZIA => 'nao');
  * `ground-truth` = rótulo esperado/oráculo; `degraded` = juiz LLM com painel
  * REDUZIDO (parte dos juízes falhou) — conta na regra de run inconclusiva;
- * `jev` = modelo de decisão (juiz JEV, `src/jevJudge.ts`) com o veredito
+ * `decision` = modelo de decisão (juiz de decisão, `src/decisionJudge.ts`) com o veredito
  * DECLARADO na banda `auto` (ou mantido após falha da escalada LLM).
  */
-export type VerdictSource = 'judge' | 'auto' | 'ground-truth' | 'degraded' | 'jev';
+export type VerdictSource = 'judge' | 'auto' | 'ground-truth' | 'degraded' | 'decision';
 
 export type VerdictErrorKind =
   | 'judge_failed'
@@ -1408,18 +1410,21 @@ export interface HumanReviewItem {
 }
 
 // ---------------------------------------------------------------------------
-// Juiz JEV (modelo de decisão como juiz dos modos — `src/jevJudge.ts`)
+// Juiz de decisão (modelo de decisão como juiz dos modos — `src/decisionJudge.ts`)
 // ---------------------------------------------------------------------------
 
-/** Motor de julgamento da run: `jev` (DEFAULT) = decisão tipada com cascata para o painel LLM. */
-export type JudgeEngine = 'jev' | 'llm';
+/**
+ * Motor de julgamento da run: `decision` (DEFAULT) = decisão tipada com cascata
+ * para o painel LLM; `llm` = painel puro. (`jev`, o nome antigo, é recusado.)
+ */
+export type JudgeEngine = 'decision' | 'llm';
 
-/** Banda de ação da política do juiz JEV (sobre o `confidence`/pTop da decisão). */
-export type JevJudgeBand = 'auto' | 'hitl' | 'abstain' | 'failed';
+/** Banda de ação da política do juiz de decisão (sobre o `confidence`/pTop da decisão). */
+export type DecisionJudgeBand = 'auto' | 'hitl' | 'abstain' | 'failed';
 
-/** Config do juiz JEV (só quando `judgeEngine` !== 'llm'). */
-export interface JevJudgeConfig {
-  /** Modelo de decisão (default `typesafe/jev-1.13` — SNAPSHOT fixado, nunca o alias). */
+/** Config do juiz de decisão (só quando `judgeEngine` !== 'llm'). */
+export interface DecisionJudgeConfig {
+  /** Modelo de decisão (default `liquid/d1.3-ultra` — SNAPSHOT fixado, nunca um alias `~…-latest`). */
   decisionModelId?: string;
   /** Limiar da banda `auto` (sinal ≥ → decide sozinho). Default 0,90. */
   autoBand?: number;
@@ -1429,8 +1434,8 @@ export interface JevJudgeConfig {
   rubricQuestions?: boolean;
 }
 
-/** Célula de julgamento do juiz JEV (UMA resposta de candidato). */
-export interface JevJudgeCell {
+/** Célula de julgamento do juiz de decisão (UMA resposta de candidato). */
+export interface DecisionJudgeCell {
   /** Veredito DECLARADO pela pergunta `verdict` (nunca o argmax das probabilidades). */
   verdict?: Verdict;
   /** Distribuição declarada (2 casas) por veredito — score suave e diagnóstico. */
@@ -1438,20 +1443,20 @@ export interface JevJudgeCell {
   /** `confidence` opaco da API — decide a banda. Ausente = pTop (max p) usado. */
   confidence?: number;
   /** Banda da política; `failed` = resposta fora do contrato ou decisão falhou. */
-  band: JevJudgeBand;
+  band: DecisionJudgeBand;
   /** Resposta das perguntas `noul` por critério da rubrica (diagnóstico decomposto). */
   criteria?: Record<string, boolean>;
   /** Motivo DETERMINÍSTICO (probabilidades · critérios · banda) — sem geração de texto. */
   motivo: string;
-  /** Quem decidiu de fato: `jev` | `judge` (escalada ao LLM) | `auto` | `ground-truth`. */
+  /** Quem decidiu de fato: `decision` | `judge` (escalada ao LLM) | `auto` | `ground-truth`. */
   source: VerdictSource;
   /** Banda que disparou a escalada, quando houve (`error` = falha da decisão). */
   escalated?: 'hitl' | 'abstain' | 'error';
 }
 
-/** Por que o juiz JEV não pôde ser usado (a run cai no painel LLM). */
-export interface JevJudgeFallback {
-  /** `lgpd` = fail-closed ZDR (Jev não é ZDR); `error` = modelo de decisão indisponível. */
+/** Por que o juiz de decisão não pôde ser usado (a run cai no painel LLM). */
+export interface DecisionJudgeFallback {
+  /** `lgpd` = fail-closed ZDR (modelo de decisão fora da allowlist ZDR); `error` = modelo de decisão indisponível. */
   reason: 'lgpd' | 'error';
   message: string;
 }
@@ -1530,10 +1535,10 @@ export interface JudgeResult {
   judges: SingleJudgeResult[];
   blindMap: Record<string, string>; // letra -> contestantId (do 1o juiz; cosmetico)
   rawJudgeText: string;
-  /** Juiz JEV (`src/jevJudge.ts`): célula de decisão por contestant (probabilidades/banda). */
-  jevByContestant?: Record<string, JevJudgeCell>;
-  /** Fallback do juiz JEV ao painel LLM (LGPD/indisponível). */
-  jevFallback?: JevJudgeFallback;
+  /** Juiz de decisão (`src/decisionJudge.ts`): célula de decisão por contestant (probabilidades/banda). */
+  decisionByContestant?: Record<string, DecisionJudgeCell>;
+  /** Fallback do juiz de decisão ao painel LLM (LGPD/indisponível). */
+  decisionFallback?: DecisionJudgeFallback;
   inconclusive?: boolean;
 }
 
@@ -1585,10 +1590,10 @@ export interface ReferenceJudgeResult {
    */
   judgeVotesByContestant?: Record<string, JudgeVote[]>;
   judgeModelId: string;
-  /** Juiz JEV (`src/jevJudge.ts`): célula de decisão por contestant (probabilidades/banda). */
-  jevByContestant?: Record<string, JevJudgeCell>;
-  /** Fallback do juiz JEV ao painel LLM (LGPD/indisponível). */
-  jevFallback?: JevJudgeFallback;
+  /** Juiz de decisão (`src/decisionJudge.ts`): célula de decisão por contestant (probabilidades/banda). */
+  decisionByContestant?: Record<string, DecisionJudgeCell>;
+  /** Fallback do juiz de decisão ao painel LLM (LGPD/indisponível). */
+  decisionFallback?: DecisionJudgeFallback;
   inconclusive?: boolean;
   /**
    * Veredito DE CADA repeticao, por contestant — contestantId -> vetor de
