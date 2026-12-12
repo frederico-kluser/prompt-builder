@@ -67,7 +67,26 @@ export interface UnknownKeyIssue {
   key: string;
   /** Chave VÁLIDA do mesmo objeto mais plausível (did-you-mean), quando existe. */
   suggestion: string | null;
+  /**
+   * Chave REMOVIDA de propósito (não é typo): a solução exata. Presente só
+   * para as chaves de `CHAVES_REMOVIDAS`.
+   */
+  removed?: string;
 }
+
+/**
+ * Chaves REMOVIDAS (não são typo): o JEV saiu do produto e o juiz de decisão
+ * ganhou nomes neutros. A recusa diz o quê e a solução — nunca um "você quis
+ * dizer" nem um descarte silencioso. Caminho JSON → solução.
+ */
+export const CHAVES_REMOVIDAS: Readonly<Record<string, string>> = {
+  jevJudge:
+    'renomeie para "decisionJudge" (mesmos campos: decisionModelId, autoBand, hitlBand, rubricQuestions; ' +
+    'o modelo default agora é liquid/d1.3-ultra)',
+  'judging.jev':
+    'renomeie para "judging.decision" (mesmos campos: model, autoBand, hitlBand, rubricQuestions; ' +
+    'o modelo default agora é liquid/d1.3-ultra)',
+};
 
 /**
  * Chaves aceitas e IGNORADAS de propósito pelo parser (não são typo):
@@ -92,8 +111,8 @@ const CHAVES_CANONICAS: readonly string[] = [
   'competitorConfigs', 'competitorAnchor', 'customStages', 'scenarioSeed', 'reasoning', 'referenceModelId',
   'referenceJudging', 'promptOptimization', 'optimizerModelId', 'judgePasses', 'maxPricePerMTok',
   'maxOutputTokens', 'timeoutMs', 'concurrency',
-  // juiz JEV (motor de julgamento + config do modelo de decisão)
-  'judgeEngine', 'jevJudge', 'engine', 'jev', 'decisionModelId', 'autoBand', 'hitlBand',
+  // juiz de decisão (motor de julgamento + config do modelo de decisão)
+  'judgeEngine', 'decisionJudge', 'engine', 'decision', 'decisionModelId', 'autoBand', 'hitlBand',
   'rubricQuestions',
   // cenário / etapa
   'id', 'question', 'productContext', 'maxTokens', 'rubric', 'reference', 'expected', 'labelSet',
@@ -277,7 +296,12 @@ function walkUnknownKeys(
     const caminho = base ? `${base}.${k}` : k;
     if (allow.has(caminho)) continue;
     if (!(k in p)) {
-      out.push({ path: caminho, key: k, suggestion: sugestaoDeChave(k, validas, irmaos) });
+      const removida = CHAVES_REMOVIDAS[caminho];
+      out.push(
+        removida
+          ? { path: caminho, key: k, suggestion: null, removed: removida }
+          : { path: caminho, key: k, suggestion: sugestaoDeChave(k, validas, irmaos) },
+      );
       continue;
     }
     walkUnknownKeys(v, p[k], caminho, allow, ctx, ctx ? filhoDoNo(ctx, node, k) : undefined, out);
@@ -302,6 +326,15 @@ export function unknownKeyIssues(
 
 /** Mensagem PT-BR da recusa (a MESMA no CLI, no MCP e na API HTTP). */
 export function unknownKeysMessage(issues: readonly UnknownKeyIssue[]): string {
+  // Chave REMOVIDA primeiro, no formato "<o quê> — Solução: <o que fazer>".
+  const removidas = issues.filter((i) => i.removed);
+  if (removidas.length > 0) {
+    const oQue = removidas.map((i) => `"${i.path}"`).join(', ');
+    const solucao = removidas.map((i) => `${i.path}: ${i.removed}`).join('; ');
+    const outras = issues.filter((i) => !i.removed);
+    const resto = outras.length > 0 ? ` Também desconhecida(s): ${outras.slice(0, 5).map((i) => `"${i.path}"`).join(', ')}.` : '';
+    return `Chave(s) removida(s) no config (o JEV saiu do produto): ${oQue} — Solução: ${solucao}.${resto}`;
+  }
   const citadas = issues
     .slice(0, 5)
     .map((i) => `"${i.path}"${i.suggestion ? ` (você quis dizer "${i.suggestion}"?)` : ''}`)

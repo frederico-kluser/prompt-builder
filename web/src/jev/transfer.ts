@@ -4,7 +4,7 @@
 // `X-Generation-Id`/`X-Provider-Name` expostos). Quando a aba NÃO alcança o
 // endpoint (rede corporativa, bloqueador, extensão, um CORS que feche no
 // futuro), o MESMO `jev-config@1` exportado aqui roda no terminal
-// (`prompt-builder jev run -c`) e o record volta para a SPA por arquivo, e as
+// (`prompt-builder decisions run -c`) e o record volta para a SPA por arquivo, e as
 // mesmas telas o mostram. Por isso não há rota `/v1/jev` no backend: produção
 // é SPA estática, e o CLI é o "backend local" do modo.
 //
@@ -82,8 +82,8 @@ const SESSION_FIELDS = [
 /**
  * Lê um arquivo vindo do terminal. Aceita:
  *  • o record cru (`~/.prompt-builder/jev-runs/<id>.json` ou `jev-sessions/<id>.json`);
- *  • o envelope `prompt-builder jev show <id> --full --json` (`{ok, data:{kind, record}}`).
- * O resumo (`jev show` sem `--full`) é recusado com a dica, porque não tem células.
+ *  • o envelope `prompt-builder decisions show <id> --full --json` (`{ok, data:{kind, record}}`).
+ * O resumo (`decisions show` sem `--full`) é recusado com a dica, porque não tem células.
  * Record ainda `running` também é recusado: o dono é o processo do terminal, e
  * importar uma foto do meio faria a varredura de órfãs desta aba marcá-la como interrompida.
  */
@@ -99,20 +99,20 @@ export function parseJevRecordFile(text: string): JevRecordFile {
     const data = json.data;
     if (isObj(data.record)) raw = data.record;
     else if (data.kind === 'jev-run' || data.kind === 'jev-session' || 'runId' in data || 'sessionId' in data) {
-      return { ok: false, error: 'é o RESUMO do `jev show` (sem células). Exporte com `prompt-builder jev show <id> --full --json` ou use o arquivo de `~/.prompt-builder/jev-runs/`.' };
+      return { ok: false, error: 'é o RESUMO do `decisions show` (sem células). Exporte com `prompt-builder decisions show <id> --full --json` ou use o arquivo de `~/.prompt-builder/jev-runs/`.' };
     }
   }
-  if (!isObj(raw)) return { ok: false, error: 'não é um record JEV (esperado `jev-run@1` ou `jev-session@1`).' };
+  if (!isObj(raw)) return { ok: false, error: 'não é um record de decisões (esperado `jev-run@1` ou `jev-session@1`).' };
   const format = raw.format;
   if (format !== 'jev-run@1' && format !== 'jev-session@1') {
-    if (raw.format === 'jev-config@1') return { ok: false, error: 'é uma CONFIGURAÇÃO (`jev-config@1`): abra em "Nova run → JEV → Importar JSON".' };
+    if (raw.format === 'jev-config@1') return { ok: false, error: 'é uma CONFIGURAÇÃO (`jev-config@1`): abra em "Nova run → Decisões → Importar JSON".' };
     return { ok: false, error: `formato ${typeof format === 'string' ? `\`${format}\`` : 'ausente'} — esperado \`jev-run@1\` ou \`jev-session@1\`.` };
   }
   const falta = faltando(raw, format === 'jev-run@1' ? RUN_FIELDS : SESSION_FIELDS);
   if (falta) return { ok: false, error: `record incompleto: falta \`${falta}\`.` };
   if (!RECORD_ID_RE.test(raw.id as string)) return { ok: false, error: `id inválido: \`${String(raw.id).slice(0, 40)}\`.` };
   if (raw.status === 'running') {
-    return { ok: false, error: 'o record ainda está `running` no terminal: importe quando a run terminar (`prompt-builder runs wait` / `jev show`).' };
+    return { ok: false, error: 'o record ainda está `running` no terminal: importe quando a run terminar (`prompt-builder runs wait` / `decisions show`).' };
   }
   return format === 'jev-run@1'
     ? { ok: true, kind: 'run', record: raw as unknown as JevRunRecord }

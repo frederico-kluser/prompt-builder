@@ -87,7 +87,7 @@ feat: um sujeito muito comprido que passa em muito os setenta e dois caracteres 
 
 Tipos permitidos: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`,
 `chore`, `revert`. O header tem no máximo **72 caracteres**. O sujeito escreve-se em português,
-com minúscula inicial e sem ponto final (siglas do domínio — JEV, LGPD, CLI — são normais); o
+com minúscula inicial e sem ponto final (siglas do domínio — LGPD, CLI, MCP — são normais); o
 estilo do sujeito é convenção, os gates impostos são o tipo e o comprimento do header.
 
 > O hook `commit-msg` (husky + commitlint) **rejeita mensagens inválidas no momento do commit**. Se

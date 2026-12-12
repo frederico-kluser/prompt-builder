@@ -66,7 +66,7 @@ export function resolveJevForTool(raw: unknown, budgetUsd?: number): { cfg: JevC
   const p = parseJevConfig(raw);
   if (!p.ok) throw new Error(`jev-config@1 inválido: ${p.error}`);
   if (!Array.isArray(p.config.cases)) {
-    throw new Error('jev-config@1 no MCP aceita só casos INLINE (`cases: [...]`); `cases.path` é só no CLI (`prompt-builder jev run`).');
+    throw new Error('jev-config@1 no MCP aceita só casos INLINE (`cases: [...]`); `cases.path` é só no CLI (`prompt-builder decisions run`).');
   }
   const r = resolveJevConfig(p.config);
   if (!r.ok) throw new Error(`jev-config@1 não resolve: ${primeiroErro(r.issues)}`);
@@ -97,12 +97,12 @@ export async function executeJevJob(
     ...(r.sensitiveRouting ? { sensitiveRouting: r.sensitiveRouting } : {}),
     ...(r.piiReport ? { piiReport: r.piiReport } : {}),
   };
-  const log = (m: string): void => void process.stderr.write(`[jev] ${m}\n`);
+  const log = (m: string): void => void process.stderr.write(`[decisions] ${m}\n`);
   return withSpendGuards(
     {
       dataDir: getDataDir(),
       config: jevGuardConfig(resolved),
-      command: `mcp start_run (jev ${resolved.mode})`,
+      command: `mcp start_run (decisions ${resolved.mode})`,
       models: [...chatCatalog, ...decisionCatalog],
       signal: hooks.signal,
     },

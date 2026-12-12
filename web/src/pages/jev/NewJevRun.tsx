@@ -72,7 +72,7 @@ import {
  * preferência `pb.formStyle` do formulário LLM.
  *
  * O estado É o `jev-config@1` (ver `web/src/jev/form.ts`): Importar/Exportar
- * JSON troca arquivos com o CLI (`prompt-builder jev run -c`) sem conversão.
+ * JSON troca arquivos com o CLI (`prompt-builder decisions run -c`) sem conversão.
  */
 
 const STEPS: JevStep[] = ['objetivo', 'decisao', 'casos', 'participantes', 'limites'];
@@ -97,7 +97,7 @@ const GOALS: Goal[] = [
     id: 'eval',
     icon: Gauge,
     title: 'Avaliar',
-    question: 'Quão bem o Jev decide os meus casos?',
+    question: 'Quão bem o modelo de decisão decide os meus casos?',
     detail: 'Uma definição num modelo: acurácia, calibração, bandas de ação, latência e custo por decisão.',
   },
   {
@@ -112,7 +112,7 @@ const GOALS: Goal[] = [
     icon: TrendingUp,
     title: 'Treinar',
     question: 'Melhore a minha definição de decisão.',
-    detail: 'Ciclos de variantes com operadores próprios do Jev; só promove com ganho real; termina no holdout.',
+    detail: 'Ciclos de variantes com operadores próprios do modo de decisões; só promove com ganho real; termina no holdout.',
   },
 ];
 
@@ -374,8 +374,8 @@ export function NewJevRun() {
         ))}
       </div>
       <p className="text-[13px] leading-relaxed text-muted-foreground">
-        O que esperar: o JEV <strong className="font-medium text-foreground">mede</strong> — não promete a acurácia de um LLM grande. O ganho dele é custo e
-        latência muito menores (a saída é grátis), e o valor aparece na <em>cascata</em> (o Jev decide o que tem confiança e escala o resto) e na
+        O que esperar: o modo de decisões <strong className="font-medium text-foreground">mede</strong> — não promete a acurácia de um LLM grande. O ganho dele é custo e
+        latência muito menores (a saída é grátis), e o valor aparece na <em>cascata</em> (o modelo de decisão decide o que tem confiança e escala o resto) e na
         cobertura da banda "auto" com precisão-alvo.
       </p>
     </div>
@@ -447,7 +447,7 @@ export function NewJevRun() {
     } else if (draft.mode === 'compare') {
       plano.push(`${resolved.contestants.length} competidores respondem aos MESMOS ${nCasos} casos, intercalados no tempo; o controle é ${ctrl?.label ?? '—'}.`);
       plano.push(`Cada um é comparado ao controle caso a caso: McNemar exato na acurácia e sign-flip pareado no Brier (métrica primária: ${resolved.primary === 'accuracy' ? 'acurácia' : 'Brier'}).`);
-      if (resolved.contestants.some((c) => c.kind === 'llm')) plano.push('Com LLM no páreo, a run simula a cascata: o Jev decide a banda "auto" e o resto escala para o LLM.');
+      if (resolved.contestants.some((c) => c.kind === 'llm')) plano.push('Com LLM no páreo, a run simula a cascata: o modelo de decisão decide a banda "auto" e o resto escala para o LLM.');
     } else if (resolved.train) {
       const t = resolved.train;
       plano.push(`Ciclo 0 mede a definição original em treino+calibração (${t.targetQuestions.join(', ')}).`);
@@ -464,7 +464,7 @@ export function NewJevRun() {
           <>
             <NumRow label="Ciclos" sub="Rodadas de variantes (o treino para antes se nada for promovido por 2 ciclos seguidos)." value={num(train.iterations, 2)} onChange={(v) => setTrain({ iterations: v })} min={1} max={10} />
             <NumRow label="Variantes por ciclo" value={num(train.variantsPerIteration, 2)} onChange={(v) => setTrain({ variantsPerIteration: v })} min={1} max={8} />
-            <NumRow label="Repetições" sub="O Jev não é determinístico: 2 repetições estabilizam o gate." value={num(train.repeats, 1)} onChange={(v) => setTrain({ repeats: v })} min={1} max={5} />
+            <NumRow label="Repetições" sub="O modelo de decisão não é garantidamente determinístico: 2 repetições estabilizam o gate." value={num(train.repeats, 1)} onChange={(v) => setTrain({ repeats: v })} min={1} max={5} />
             <SettingRow wide label="Perguntas-alvo" sub="Só elas evoluem; as outras ficam congeladas (e as de guarda nunca entram).">
               <RovingToolbar label="Perguntas-alvo" count={qids.length} className="flex flex-wrap gap-1.5">
                 {qids.map((q, i) => (
@@ -586,7 +586,7 @@ export function NewJevRun() {
               </SettingRow>
             );
           })}
-          <SettingRow wide label="Área (LGPD)" sub="Em área sensível o JEV fica indisponível na v1: o Jev não tem retenção zero (ZDR).">
+          <SettingRow wide label="Área (LGPD)" sub="Em área sensível o modo de decisões fica indisponível na v1: a allowlist ZDR do produto não cobre modelos de decisão.">
             <RovingToolbar label="Área LGPD" count={(lgpd?.areas.length ?? 0) + 1} className="flex flex-wrap gap-1.5">
               <Chip index={0} on={area === AREA_LIVRE} label="Livre" onClick={() => patch({ compliance: undefined })} />
               {lgpd?.areas.map((a, i) => (
@@ -636,7 +636,7 @@ export function NewJevRun() {
         {/* Os dois caminhos (web/src/jev/transfer.ts): a aba é o principal; o terminal é o reserva. */}
         <p className="mt-1 text-[12px] text-muted-foreground">
           Roda nesta aba, direto no endpoint de decisões da OpenRouter (sem servidor no meio). Se a sua rede bloquear, o mesmo arquivo de «Exportar JSON» roda no
-          terminal com <code className="font-mono">prompt-builder jev run -c</code>, e o resultado volta para o Histórico por «Importar do terminal».
+          terminal com <code className="font-mono">prompt-builder decisions run -c</code>, e o resultado volta para o Histórico por «Importar do terminal».
         </p>
         {problems.length > 0 ? (
           <div className="mt-3 rounded-lg border border-border p-3">
@@ -671,14 +671,14 @@ export function NewJevRun() {
   const stepIdx = STEPS.indexOf(step);
 
   return (
-    <form onSubmit={submit} aria-label="Nova run JEV">
+    <form onSubmit={submit} aria-label="Nova run de decisões">
       <Screen className="pb-44 md:pb-32">
         <PageHeader
-          title="Nova run JEV"
+          title="Nova run de decisões"
           subtitle={MODE_SUBTITLE[draft.mode]}
           actions={
             <>
-              <RovingToolbar label="Ações da configuração JEV" count={4} className="flex flex-wrap items-center gap-2">
+              <RovingToolbar label="Ações da configuração de decisões" count={4} className="flex flex-wrap items-center gap-2">
                 <RovingItem index={0}>
                   {(roving) => (
                     <Button type="button" variant="outline" size="sm" {...roving} onClick={() => importRef.current?.click()}>
@@ -770,7 +770,7 @@ export function NewJevRun() {
               {/* left#16: mesmo arranjo do trilho do guiado LLM — a 390 px os
                   passos QUEBRAM em linhas em vez de rolar (a pista de
                   pendência nunca fica atrás de uma rolagem horizontal). */}
-              <SmoothTabsList ariaLabel="Passos da configuração JEV" className="w-fit max-w-full flex-wrap overflow-x-auto">
+              <SmoothTabsList ariaLabel="Passos da configuração de decisões" className="w-fit max-w-full flex-wrap overflow-x-auto">
                 {STEPS.map((s, i) => (
                   <SmoothTabsTab key={s} value={s} className="px-3 py-1.5 text-[13px]">
                     <span className="flex items-center gap-1.5 whitespace-nowrap">
@@ -859,7 +859,7 @@ export function NewJevRun() {
             state={submitting ? 'submitting' : 'idle'}
             icon={submitting ? <LoaderCircle className="size-4 animate-spin" aria-hidden="true" /> : <ArrowRight className="size-4" aria-hidden="true" />}
             disabled={submitting}
-            aria-label="Iniciar a run JEV"
+            aria-label="Iniciar a run de decisões"
             pillClassName="rounded-lg px-4 py-2 text-sm font-medium"
           >
             {submitting ? 'Iniciando…' : 'Iniciar'}

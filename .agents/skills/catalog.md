@@ -16,7 +16,7 @@
 ## Tarefa (memória procedural) — terminam com registo de aprendizado na memória CoALA local
 - **[task-add-endpoint](task-add-endpoint/SKILL.md)** — adicionar um endpoint na API `/v1/benchmark`.
 - **[task-edit-newrun-form](task-edit-newrun-form/SKILL.md)** — alterar o formulário de Nova Run
-  (guiado de 5 passos + configuração completa, atrás do seletor LLM | JEV).
+  (guiado de 5 passos + configuração completa, atrás do seletor LLM | Decisões).
 - **[task-run-and-verify](task-run-and-verify/SKILL.md)** — rodar o app e verificar uma mudança ponta a ponta.
 
 ## O papel das antigas meta-skills
@@ -30,6 +30,6 @@ Não há mais meta-skills em pasta própria — o que elas faziam vive na memór
   `coala.py doctor` (saúde da base).
 
 ## Skill do produto (não é daqui)
-A skill **`prompt-builder`** — para quem USA o benchmark (CLI/MCP, relatório de ciclos, JEV) — mora
+A skill **`prompt-builder`** — para quem USA o benchmark (CLI/MCP, relatório de ciclos, decisões tipadas) — mora
 em [`skills/prompt-builder/`](../../skills/prompt-builder/SKILL.md), vai no pacote npm e é instalada
 em todos os agentes da máquina pelo `npm run agent-setup`.

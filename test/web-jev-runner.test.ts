@@ -140,11 +140,12 @@ describe('JEV no navegador — run de exemplo na aba', () => {
     quebrado.spec.questions.is_bug.criteria = { true: 'quebrado' };
     await expect(aba.jev.startJev(quebrado as never)).rejects.toMatchObject({ code: 'JEV_CONFIG' });
 
-    // Área LGPD sensível: o Jev não é ZDR → recusa no pré-voo (fail-closed).
+    // Área LGPD sensível: o modelo de decisão (liquid/d1.3-ultra) não está na
+    // allowlist ZDR do produto → recusa no pré-voo (fail-closed).
     const sensivel = { ...base, compliance: { area: 'saude' } };
     const recusa = await aba.jev.startJev(sensivel as never).catch((e: unknown) => e as Error);
     expect(recusa).toBeInstanceOf(Error);
-    expect(String((recusa as Error).message)).toMatch(/typesafe\/jev-1\.13/);
+    expect(String((recusa as Error).message)).toMatch(/liquid\/d1\.3-ultra/);
     expect(String((recusa as Error).message)).toMatch(/saude|sensível|LGPD/i);
 
     // Custo acima do limiar sem "sim": recusa com a estimativa.

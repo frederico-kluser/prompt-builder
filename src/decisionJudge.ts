@@ -1,35 +1,39 @@
-// JUIZ JEV — modelo de decisão como juiz dos modos de benchmark (compare/
-// variation/training). Fonte única; o web re-exporta por shim
-// (`web/src/engine/jevJudge.ts`, classificado em test/engine-sync.test.ts).
+// JUIZ DE DECISÃO — modelo de decisão como juiz dos modos de benchmark
+// (compare/variation/training). Fonte única; o web re-exporta por shim
+// (`web/src/engine/decisionJudge.ts`, classificado em test/engine-sync.test.ts).
+// O modelo default é o `liquid/d1.3-ultra` (Liquid AI) — o JEV (TypeSafe) saiu
+// do produto; qualquer modelo do catálogo de decisões cabe em
+// `decisionJudge.decisionModelId`.
 //
-// Por que: o Jev decide perguntas TIPADAS em milissegundos a ~US$ 0,00002 por
-// request, com saída grátis e probabilidades calibradas. Julgar uma resposta
-// vira uma decisão tipada (`choice` de veredito + `noul` por critério da
-// rubrica) em vez de um JSON de LLM — e as características do Jev são
-// aproveitadas de verdade:
+// Por que: o modelo de decisão responde perguntas TIPADAS em milissegundos a
+// ~US$ 0,00002 por request, com saída grátis e probabilidades declaradas.
+// Julgar uma resposta vira uma decisão tipada (`choice` de veredito + `noul`
+// por critério da rubrica) em vez de um JSON de LLM:
 //   1. Perguntas decompostas: `verdict` (choice resolve/parcial/nao) + uma
 //      pergunta `noul` por critério de checklist da rubrica — diagnóstico por
 //      critério pelo preço de UMA chamada (saída é grátis).
 //   2. Probabilidades declaradas → score suave e motivo DETERMINÍSTICO
 //      (nenhum texto gerado: `motivo` resume p(·), critérios e banda).
 //   3. Bandas auto/hitl/abstain sobre o `confidence` opaco → CASCATA: o que
-//      está em `auto` fica decidido pelo Jev; o resto escala para o painel de
-//      juízes LLM (`judgeModelIds`) e, se a escalada falhar, fica o veredito
-//      declarado do Jev com confiança baixa (triagem humana) — nunca nota
+//      está em `auto` fica decidido pelo modelo de decisão; o resto escala para
+//      o painel de juízes LLM (`judgeModelIds`) e, se a escalada falhar, fica o
+//      veredito declarado com confiança baixa (triagem humana) — nunca nota
 //      inventada nem veredito imputado.
 //   4. PREVISTO = resposta DECLARADA (o `choice`), nunca o argmax das
-//      probabilidades — mesma regra das métricas do modo JEV.
+//      probabilidades — mesma regra das métricas do modo de decisões.
 //
 // Regras de origem replicadas do refJudge (CONVENTIONS/IMPL-004): erro de
 // infra/bloqueio => SEM veredito; resposta vazia => 'nao' automático (fonte
 // 'auto'); `stage.expected` => veredito determinístico (ground-truth) ANTES de
 // qualquer juiz. `BudgetExceeded`/`RunCancelled` sobem sempre (controle).
 //
-// LGPD: o Jev não é ZDR. Em área sensível o `decide()` recusa ANTES do envio
+// LGPD: modelo de decisão fora da allowlist ZDR do produto (a allowlist gerada
+// cobre o catálogo de chat). Em área sensível o `decide()` recusa ANTES do envio
 // (fail-closed de `engine/sensitiveRouting.ts`) — aqui isso vira fallback ao
-// painel LLM com `jevFallback.reason = 'lgpd'`, nunca uma volta ao fail-closed.
+// painel LLM com `decisionFallback.reason = 'lgpd'`, nunca uma volta ao fail-closed.
 
 import { isControlSignal } from './budget.js';
+import { DECISION_MODEL_DEFAULT } from './engine/judgeEngine.js';
 import { decide } from './openrouter.js';
 import { sha256Hex } from './engine/hash.js';
 import { matchExpected } from './engine/groundTruth.js';
@@ -50,10 +54,10 @@ import {
 import type {
   CompetitorResponse,
   Contestant,
-  JevJudgeBand,
-  JevJudgeCell,
-  JevJudgeConfig,
-  JevJudgeFallback,
+  DecisionJudgeBand,
+  DecisionJudgeCell,
+  DecisionJudgeConfig,
+  DecisionJudgeFallback,
   JudgeCallFinish,
   JudgeConfidence,
   JudgeResult,
@@ -73,51 +77,70 @@ import type {
 // ---------------------------------------------------------------------------
 
 /**
- * O CONTRATO do juiz JEV (equivalente `JUDGE_CONTRACT_TEXT` do refJudge): o
+ * O CONTRATO do juiz de decisão (equivalente `JUDGE_CONTRACT_TEXT` do refJudge): o
  * texto fixo que define a escala de veredito. Vai hasheado no record
  * (`judgeDiagnostics.contract`) — contrato diferente quebra comparação entre
  * sessões e precisa aparecer no drift.
  */
-export const JEV_JUDGE_CONTRACT_TEXT =
-  'Juiz JEV (decisão tipada). Escala de veredito: resolve = a RESPOSTA CANDIDATA alcança plenamente ' +
+export const DECISION_JUDGE_CONTRACT_TEXT =
+  'Juiz de decisão (decisão tipada). Escala de veredito: resolve = a RESPOSTA CANDIDATA alcança plenamente ' +
   'o resultado e a intenção exigidos pela TAREFA; parcial = acerta o essencial mas está incompleto, ' +
   'impreciso ou falta parte; nao = errado, não respondeu o pedido ou fez outra coisa. A RUBRICA tem ' +
   'prioridade sobre a REFERÊNCIA (que é candidata e pode estar errada). Ignore redação/estilo salvo ' +
   'quando a rubrica pedir forma.';
 
-/** Modelo de decisão default do juiz (SNAPSHOT fixado — nunca `~typesafe/jev-latest`). */
-export const JEV_JUDGE_MODEL_DEFAULT = 'typesafe/jev-1.13';
+/**
+ * Modelo de decisão default do juiz: `liquid/d1.3-ultra` (Liquid AI; SNAPSHOT
+ * fixado — nunca um alias `~…-latest`, que muda de snapshot e invalida bandas).
+ */
+export const DECISION_JUDGE_MODEL_DEFAULT = DECISION_MODEL_DEFAULT;
 
-/** Bandas default (mesmas do modo JEV para `choice`): auto 0,90 / hitl 0,50. */
-export const JEV_JUDGE_BANDS_DEFAULT = { auto: 0.9, hitl: 0.5 } as const;
+/** Bandas default (mesmas do modo de decisões para `choice`): auto 0,90 / hitl 0,50. */
+export const DECISION_JUDGE_BANDS_DEFAULT = { auto: 0.9, hitl: 0.5 } as const;
 
 /** Banda de ação → confiança do veredito (triagem de revisão humana, IMPL-047). */
-export function jevConfidenceOf(band: JevJudgeBand): JudgeConfidence {
+export function decisionConfidenceOf(band: DecisionJudgeBand): JudgeConfidence {
   if (band === 'auto') return 'alta';
   if (band === 'hitl') return 'media';
   return 'baixa';
 }
 
-interface JevJudgeResolved {
+interface DecisionJudgeResolved {
   decisionModelId: string;
   auto: number;
   hitl: number;
   rubricQuestions: boolean;
 }
 
-function resolveJevJudge(cfg: JevJudgeConfig | undefined): JevJudgeResolved {
-  const auto = cfg?.autoBand ?? JEV_JUDGE_BANDS_DEFAULT.auto;
-  const hitl = cfg?.hitlBand ?? JEV_JUDGE_BANDS_DEFAULT.hitl;
+function resolveDecisionJudge(cfg: DecisionJudgeConfig | undefined): DecisionJudgeResolved {
+  const auto = cfg?.autoBand ?? DECISION_JUDGE_BANDS_DEFAULT.auto;
+  const hitl = cfg?.hitlBand ?? DECISION_JUDGE_BANDS_DEFAULT.hitl;
   return {
-    decisionModelId: (cfg?.decisionModelId ?? JEV_JUDGE_MODEL_DEFAULT).trim() || JEV_JUDGE_MODEL_DEFAULT,
+    decisionModelId: (cfg?.decisionModelId ?? DECISION_JUDGE_MODEL_DEFAULT).trim() || DECISION_JUDGE_MODEL_DEFAULT,
     auto: Math.min(1, Math.max(0, auto)),
     hitl: Math.min(1, Math.max(0, hitl)),
     rubricQuestions: cfg?.rubricQuestions !== false,
   };
 }
 
+/**
+ * Texto do contrato PINADO no record (`judgeDiagnostics.contract`): a escala
+ * tipada + o modelo de decisão EFETIVO + bandas + decomposição da rubrica. O
+ * pin dos juízes só lista o painel LLM (`judgeModelIds`); sem o modelo de
+ * decisão aqui, trocar `liquid/d1.3-ultra` por outro modelo (ou mexer nas
+ * bandas) não mudaria o hash e o drift ficaria invisível.
+ */
+export function decisionJudgeContractText(cfg: DecisionJudgeConfig | undefined): string {
+  const dj = resolveDecisionJudge(cfg);
+  return (
+    `${DECISION_JUDGE_CONTRACT_TEXT}\n` +
+    `Modelo de decisão: ${dj.decisionModelId} · bandas auto ${dj.auto} / hitl ${dj.hitl} · ` +
+    `rubrica decomposta: ${dj.rubricQuestions ? 'sim' : 'não'}.`
+  );
+}
+
 // ---------------------------------------------------------------------------
-// A definição de decisão do juiz (o "prompt" JEV)
+// A definição de decisão do juiz (o "prompt" do juiz)
 // ---------------------------------------------------------------------------
 
 export const VERDICT_QID = 'verdict';
@@ -141,7 +164,7 @@ export function rubricCriteriaOf(rubric: string | undefined): string[] {
     .slice(0, 6);
 }
 
-export interface JevJudgeSpecParts {
+export interface DecisionJudgeSpecParts {
   spec: JevSpec;
   state: JevState;
   questions: Record<string, JevWireQuestion>;
@@ -156,13 +179,13 @@ export interface JevJudgeSpecParts {
  * porque a saída é grátis). `stateView` marca a resposta como conteúdo
  * NÃO CONFIÁVEL (texto de terceiros).
  */
-export function buildJevJudgeSpec(params: {
+export function buildDecisionJudgeSpec(params: {
   stage: StageSpec;
   reference?: string;
   candidate: string;
-  jevJudge?: JevJudgeConfig;
-}): JevJudgeSpecParts {
-  const jev = resolveJevJudge(params.jevJudge);
+  decisionJudge?: DecisionJudgeConfig;
+}): DecisionJudgeSpecParts {
+  const dj = resolveDecisionJudge(params.decisionJudge);
   const rubric = params.stage.rubric?.trim() || undefined;
   const reference = params.reference?.trim() || undefined;
   const state: JevState = {
@@ -173,13 +196,13 @@ export function buildJevJudgeSpec(params: {
     resposta_candidato: params.candidate,
   };
 
-  const criteriaItems = jev.rubricQuestions ? rubricCriteriaOf(rubric) : [];
+  const criteriaItems = dj.rubricQuestions ? rubricCriteriaOf(rubric) : [];
   const questions: JevQuestionSpec[] = [
     {
       id: VERDICT_QID,
       type: 'choice',
       instructions:
-        `${JEV_JUDGE_CONTRACT_TEXT} Considere a TAREFA (campo \`tarefa\`), o CONTEXTO (\`contexto\`), ` +
+        `${DECISION_JUDGE_CONTRACT_TEXT} Considere a TAREFA (campo \`tarefa\`), o CONTEXTO (\`contexto\`), ` +
         'quando houver a RUBRICA (\`rubrica\`) e a REFERÊNCIA (\`referencia\`), e decida o veredito da ' +
         'RESPOSTA CANDIDATA (campo `resposta_candidato`).',
       criteria: {
@@ -221,12 +244,12 @@ export function buildJevJudgeSpec(params: {
 
   const spec: JevSpec = {
     id: '',
-    label: 'juiz-jev',
+    label: 'juiz-decisao',
     questions,
     stateView,
     policy: {
       questions: {
-        [VERDICT_QID]: { auto: jev.auto, hitl: jev.hitl, signal: 'confidence' },
+        [VERDICT_QID]: { auto: dj.auto, hitl: dj.hitl, signal: 'confidence' },
       },
     },
   };
@@ -253,11 +276,11 @@ function fmtP(p: number): string {
  * veredito é o `choice` DECLARADO (nunca argmax); a banda vem do `confidence`
  * opaco (ou de max(p) quando ausente); o `motivo` é determinístico.
  */
-export function jevJudgeCellFrom(
+export function decisionJudgeCellFrom(
   rawAnswers: Record<string, unknown>,
   questions: Record<string, JevWireQuestion>,
   bands: { auto: number; hitl: number },
-): JevJudgeCell {
+): DecisionJudgeCell {
   const v = validateDecisionsResponse(questions, rawAnswers);
   const a = v.answers[VERDICT_QID] as JevWireAnswer | undefined;
   const invalid = v.invalid[VERDICT_QID];
@@ -265,9 +288,9 @@ export function jevJudgeCellFrom(
     return {
       band: 'failed',
       motivo: invalid
-        ? `Resposta fora do contrato (${invalid}) — sem veredito do Jev.`
+        ? `Resposta fora do contrato (${invalid}) — sem veredito do modelo de decisão.`
         : 'Modelo de decisão não respondeu a pergunta de veredito.',
-      source: 'jev',
+      source: 'decision',
     };
   }
 
@@ -284,7 +307,7 @@ export function jevJudgeCellFrom(
     : undefined;
   // `confidence` é opaco e só decide a banda; sem ele, cai em max(p) (pTop).
   const signal = a.confidence ?? pTop;
-  const band: JevJudgeBand =
+  const band: DecisionJudgeBand =
     signal === undefined ? 'abstain' : signal >= bands.auto ? 'auto' : signal >= bands.hitl ? 'hitl' : 'abstain';
 
   const criteria: Record<string, boolean> = {};
@@ -321,7 +344,7 @@ export function jevJudgeCellFrom(
     band,
     criteria,
     motivo: partes.join(' · '),
-    source: 'jev',
+    source: 'decision',
   };
 }
 
@@ -338,12 +361,12 @@ function errorOf(err: unknown): VerdictError {
 }
 
 /**
- * O Jev não é ZDR: em área sensível, o modelo de decisão fora da allowlist é
+ * Modelo de decisão fora da allowlist ZDR do produto: em área sensível ele é
  * recusado ANTES do envio. Detectamos uma vez (sem gastar) e mandamos a run
- * inteira para o painel LLM (`jevFallback.reason = 'lgpd'`) — o fail-closed do
- * Jev é respeitado, a run não morre.
+ * inteira para o painel LLM (`decisionFallback.reason = 'lgpd'`) — o fail-closed
+ * é respeitado, a run não morre.
  */
-export function jevBlockedByPolicy(ctx: RunCtx | undefined, modelId: string): JevJudgeFallback | undefined {
+export function decisionBlockedByPolicy(ctx: RunCtx | undefined, modelId: string): DecisionJudgeFallback | undefined {
   const routing = ctx?.sink?.sensitiveRouting?.();
   if (!routing) return undefined;
   const route = routing.routeFor(modelId);
@@ -352,35 +375,35 @@ export function jevBlockedByPolicy(ctx: RunCtx | undefined, modelId: string): Je
     reason: 'lgpd',
     message:
       `Modo sensível LGPD (área "${routing.area}"): modelo de decisão ${modelId} fora da allowlist ZDR ` +
-      '— juiz JEV indisponível (fail-closed), usando o painel de juízes LLM.',
+      '— juiz de decisão indisponível (fail-closed), usando o painel de juízes LLM.',
   };
 }
 
-interface JevCellCall {
-  cell: JevJudgeCell;
+interface DecisionCellCall {
+  cell: DecisionJudgeCell;
   finish?: JudgeCallFinish;
 }
 
 /** UM candidato → UMA decisão tipada. Nunca lança erro comum (controle sobe). */
-async function judgeOneJev(params: {
+async function judgeOneDecision(params: {
   apiKey: string;
   stage: StageSpec;
   reference: string;
   candidate: string;
-  jev: JevJudgeResolved;
+  dj: DecisionJudgeResolved;
   ctx?: RunCtx;
   timeoutMs?: number;
-}): Promise<JevCellCall> {
-  const { spec, state, questions } = buildJevJudgeSpec({
+}): Promise<DecisionCellCall> {
+  const { spec, state, questions } = buildDecisionJudgeSpec({
     stage: params.stage,
     reference: params.reference,
     candidate: params.candidate,
-    jevJudge: params.jev,
+    decisionJudge: params.dj,
   });
   try {
     const res = await decide({
       apiKey: params.apiKey,
-      modelId: params.jev.decisionModelId,
+      modelId: params.dj.decisionModelId,
       state,
       questions,
       role: 'judge',
@@ -388,7 +411,7 @@ async function judgeOneJev(params: {
       sink: params.ctx?.sink,
       ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}),
     });
-    const cell = jevJudgeCellFrom(res.answers, questions, params.jev);
+    const cell = decisionJudgeCellFrom(res.answers, questions, params.dj);
     const finish: JudgeCallFinish = {
       ...(res.generationId ? { generationId: res.generationId } : {}),
       responseSha256: sha256Hex(JSON.stringify(res.answers ?? {})),
@@ -398,7 +421,7 @@ async function judgeOneJev(params: {
     if (isControlSignal(err)) throw err;
     const error = errorOf(err);
     return {
-      cell: { band: 'failed', motivo: `Decisão falhou (${error.kind}): ${error.message}`, source: 'jev' },
+      cell: { band: 'failed', motivo: `Decisão falhou (${error.kind}): ${error.message}`, source: 'decision' },
     };
   }
 }
@@ -462,12 +485,12 @@ function applyPreRules(stage: StageSpec, responses: CompetitorResponse[], ordere
 }
 
 /** A célula precisa de escalada? band !== 'auto' (hitl/abstain) ou falha da decisão. */
-function needsEscalation(cell: JevJudgeCell): boolean {
+function needsEscalation(cell: DecisionJudgeCell): boolean {
   return cell.band !== 'auto';
 }
 
 /** Rótulo da escalada para a célula (`error` = falha da decisão). */
-function escalationOf(cell: JevJudgeCell): 'hitl' | 'abstain' | 'error' | undefined {
+function escalationOf(cell: DecisionJudgeCell): 'hitl' | 'abstain' | 'error' | undefined {
   if (cell.band === 'failed') return 'error';
   if (cell.band === 'hitl' || cell.band === 'abstain') return cell.band;
   return undefined;
@@ -477,24 +500,24 @@ function escalationOf(cell: JevJudgeCell): 'hitl' | 'abstain' | 'error' | undefi
 // Caminho 1: pointwise vs gabarito (contrato ReferenceJudgeResult)
 // ---------------------------------------------------------------------------
 
-export type JevReferenceJudgeResult = ReferenceJudgeResult & {
-  jevByContestant?: Record<string, JevJudgeCell>;
-  jevFallback?: JevJudgeFallback;
+export type DecisionReferenceJudgeResult = ReferenceJudgeResult & {
+  decisionByContestant?: Record<string, DecisionJudgeCell>;
+  decisionFallback?: DecisionJudgeFallback;
 };
 
 /**
- * Julga todas as respostas da etapa contra o gabarito com o JUÍZ JEV (1 decisão
+ * Julga todas as respostas da etapa contra o gabarito com o JUIZ DE DECISÃO (1 decisão
  * tipada por resposta, em paralelo). Células em `hitl`/`abstain`/falha escalam
  * para o painel `judgeModelIds` (o refJudge LLM, pointwise); se a escalada
- * falhar e o Jev tiver veredito declarado, ele fica com confiança da banda
+ * falhar e o modelo de decisão tiver veredito declarado, ele fica com confiança da banda
  * (triagem humana) — e sem veredito declarado, AUSENTE com o motivo.
  */
-export async function judgeStageReferenceJev(
-  opts: JudgeStageReferenceParams & { jevJudge?: JevJudgeConfig },
-): Promise<JevReferenceJudgeResult> {
+export async function judgeStageReferenceDecision(
+  opts: JudgeStageReferenceParams & { decisionJudge?: DecisionJudgeConfig },
+): Promise<DecisionReferenceJudgeResult> {
   const { stage, responses, contestants, apiKey, ctx, maxPricePerMTok, reasoningLevel } = opts;
   const timeoutMs = opts.timeoutMs ?? 90_000;
-  const jev = resolveJevJudge(opts.jevJudge);
+  const dj = resolveDecisionJudge(opts.decisionJudge);
   const judgeIds = [...new Set(opts.judgeModelIds ?? [])];
   const pre = applyPreRules(stage, responses, contestants.map((c) => c.id));
 
@@ -504,11 +527,11 @@ export async function judgeStageReferenceJev(
   const verdictErrorByContestant = { ...pre.verdictErrorByContestant };
   const confidenceByContestant: Record<string, JudgeConfidence> = {};
   const judgeVotesByContestant: Record<string, JudgeVote[]> = {};
-  const jevByContestant: Record<string, JevJudgeCell> = {};
-  let jevFallback: JevJudgeFallback | undefined;
+  const decisionByContestant: Record<string, DecisionJudgeCell> = {};
+  let decisionFallback: DecisionJudgeFallback | undefined;
 
-  const judgeModelId = judgeIds.length > 0 ? [jev.decisionModelId, ...judgeIds].join('+') : jev.decisionModelId;
-  const result = (inconclusive?: boolean): JevReferenceJudgeResult => ({
+  const judgeModelId = judgeIds.length > 0 ? [dj.decisionModelId, ...judgeIds].join('+') : dj.decisionModelId;
+  const result = (inconclusive?: boolean): DecisionReferenceJudgeResult => ({
     verdictByContestant,
     explanationByContestant,
     verdictSourceByContestant,
@@ -516,59 +539,59 @@ export async function judgeStageReferenceJev(
     ...(Object.keys(confidenceByContestant).length > 0 ? { confidenceByContestant } : {}),
     ...(Object.keys(judgeVotesByContestant).length > 0 ? { judgeVotesByContestant } : {}),
     judgeModelId,
-    ...(Object.keys(jevByContestant).length > 0 ? { jevByContestant } : {}),
-    ...(jevFallback ? { jevFallback } : {}),
+    ...(Object.keys(decisionByContestant).length > 0 ? { decisionByContestant } : {}),
+    ...(decisionFallback ? { decisionFallback } : {}),
     ...(inconclusive ? { inconclusive: true } : {}),
   });
 
   if (pre.groundTruth) return { ...result(), judgeModelId: 'ground-truth' };
   if (pre.judgeable.length === 0) return result(true);
 
-  // LGPD: Jev fora da allowlist ZDR => fallback TOTAL ao painel LLM.
-  const bloqueio = jevBlockedByPolicy(ctx, jev.decisionModelId);
+  // LGPD: modelo de decisão fora da allowlist ZDR => fallback TOTAL ao painel LLM.
+  const bloqueio = decisionBlockedByPolicy(ctx, dj.decisionModelId);
   if (bloqueio) {
-    jevFallback = bloqueio;
+    decisionFallback = bloqueio;
     return escalateReference(pre.judgeable, result);
   }
 
   // UMA decisão tipada por resposta, em paralelo (limitador global gateia).
   const calls = await Promise.all(
     pre.judgeable.map((r) =>
-      judgeOneJev({
+      judgeOneDecision({
         apiKey,
         stage,
         reference: stage.reference?.trim() ?? '',
         candidate: r.text,
-        jev,
+        dj,
         ctx,
         timeoutMs,
       }),
     ),
   );
   pre.judgeable.forEach((r, i) => {
-    jevByContestant[r.contestantId] = calls[i].cell;
+    decisionByContestant[r.contestantId] = calls[i].cell;
   });
 
-  // Banda AUTO: o veredito DECLARADO do Jev decide já (o resto escala depois).
+  // Banda AUTO: o veredito DECLARADO do modelo de decisão decide já (o resto escala depois).
   for (const r of pre.judgeable) {
-    const cell = jevByContestant[r.contestantId];
+    const cell = decisionByContestant[r.contestantId];
     if (cell.band !== 'auto' || !cell.verdict) continue;
     verdictByContestant[r.contestantId] = cell.verdict;
     explanationByContestant[r.contestantId] = cell.motivo;
-    verdictSourceByContestant[r.contestantId] = 'jev';
-    confidenceByContestant[r.contestantId] = jevConfidenceOf(cell.band);
+    verdictSourceByContestant[r.contestantId] = 'decision';
+    confidenceByContestant[r.contestantId] = decisionConfidenceOf(cell.band);
     judgeVotesByContestant[r.contestantId] = [
       {
-        judgeModelId: jev.decisionModelId,
+        judgeModelId: dj.decisionModelId,
         verdict: cell.verdict,
         explanation: cell.motivo,
-        confianca: jevConfidenceOf(cell.band),
+        confianca: decisionConfidenceOf(cell.band),
       },
     ];
     delete verdictErrorByContestant[r.contestantId];
   }
 
-  const escaladas = pre.judgeable.filter((r) => needsEscalation(jevByContestant[r.contestantId]));
+  const escaladas = pre.judgeable.filter((r) => needsEscalation(decisionByContestant[r.contestantId]));
   if (escaladas.length > 0) return escalateReference(escaladas, result);
 
   // Sem escalada pendente: célula sem veredito (decisão falhou, painel vazio) =
@@ -577,7 +600,7 @@ export async function judgeStageReferenceJev(
     if (verdictByContestant[r.contestantId] === undefined && verdictErrorByContestant[r.contestantId] === undefined) {
       verdictErrorByContestant[r.contestantId] = {
         kind: 'judge_failed',
-        message: 'Decisão JEV sem veredito declarado e sem painel LLM para escalada.',
+        message: 'Decisão sem veredito declarado e sem painel LLM para escalada.',
       };
     }
   }
@@ -586,25 +609,25 @@ export async function judgeStageReferenceJev(
   /** Escala o subconjunto para o refJudge LLM e mescla no resultado. */
   async function escalateReference(
     subset: CompetitorResponse[],
-    done: (inconclusive?: boolean) => JevReferenceJudgeResult,
-  ): Promise<JevReferenceJudgeResult> {
+    done: (inconclusive?: boolean) => DecisionReferenceJudgeResult,
+  ): Promise<DecisionReferenceJudgeResult> {
     if (subset.length === 0) return done();
     if (judgeIds.length === 0) {
-      // Sem painel: fica o veredito declarado do Jev (confiança da banda) ou o erro.
+      // Sem painel: fica o veredito declarado do modelo de decisão (confiança da banda) ou o erro.
       for (const r of subset) {
-        const cell = jevByContestant[r.contestantId];
+        const cell = decisionByContestant[r.contestantId];
         if (cell?.verdict) {
           verdictByContestant[r.contestantId] = cell.verdict;
           explanationByContestant[r.contestantId] = cell.motivo;
-          verdictSourceByContestant[r.contestantId] = 'jev';
-          confidenceByContestant[r.contestantId] = jevConfidenceOf(cell.band);
+          verdictSourceByContestant[r.contestantId] = 'decision';
+          confidenceByContestant[r.contestantId] = decisionConfidenceOf(cell.band);
           delete verdictErrorByContestant[r.contestantId];
         } else if (verdictErrorByContestant[r.contestantId] === undefined) {
           verdictErrorByContestant[r.contestantId] = {
             kind: cell ? 'judge_failed' : 'judge_failed',
             message: cell
               ? `Banda ${cell.band} sem painel LLM para escalada.`
-              : 'Decisão JEV falhou e não há painel LLM para escalada.',
+              : 'Decisão falhou e não há painel LLM para escalada.',
           };
         }
       }
@@ -623,7 +646,7 @@ export async function judgeStageReferenceJev(
     });
     for (const r of subset) {
       const id = r.contestantId;
-      const cell = jevByContestant[id];
+      const cell = decisionByContestant[id];
       const vEsc = esc.verdictByContestant[id];
       if (cell) {
         const escala = escalationOf(cell);
@@ -636,20 +659,20 @@ export async function judgeStageReferenceJev(
         verdictSourceByContestant[id] = esc.verdictSourceByContestant?.[id] ?? 'judge';
         delete verdictErrorByContestant[id];
         if (esc.confidenceByContestant?.[id]) confidenceByContestant[id] = esc.confidenceByContestant[id];
-        else if (cell) confidenceByContestant[id] = jevConfidenceOf(cell.band);
+        else if (cell) confidenceByContestant[id] = decisionConfidenceOf(cell.band);
         if (esc.judgeVotesByContestant?.[id]) judgeVotesByContestant[id] = esc.judgeVotesByContestant[id];
       } else if (cell?.verdict) {
-        // Escalada falhou: o veredito DECLARADO do Jev continua legítimo (fraco).
+        // Escalada falhou: o veredito DECLARADO do modelo de decisão continua legítimo (fraco).
         verdictByContestant[id] = cell.verdict;
         explanationByContestant[id] = cell.motivo;
-        verdictSourceByContestant[id] = 'jev';
-        confidenceByContestant[id] = jevConfidenceOf(cell.band);
+        verdictSourceByContestant[id] = 'decision';
+        confidenceByContestant[id] = decisionConfidenceOf(cell.band);
         delete verdictErrorByContestant[id];
       } else {
         verdictErrorByContestant[id] =
           esc.verdictErrorByContestant?.[id] ?? {
             kind: 'judge_failed',
-            message: 'Decisão JEV falhou e a escalada ao painel LLM não produziu veredito.',
+            message: 'Decisão falhou e a escalada ao painel LLM não produziu veredito.',
           };
       }
     }
@@ -661,23 +684,23 @@ export async function judgeStageReferenceJev(
 // Caminho 2: fallback listwise (contrato JudgeResult, etapa sem gabarito)
 // ---------------------------------------------------------------------------
 
-export type JevListwiseJudgeResult = JudgeResult & {
-  jevByContestant?: Record<string, JevJudgeCell>;
-  jevFallback?: JevJudgeFallback;
+export type DecisionListwiseJudgeResult = JudgeResult & {
+  decisionByContestant?: Record<string, DecisionJudgeCell>;
+  decisionFallback?: DecisionJudgeFallback;
 };
 
 /**
- * Sem gabarito (compare clássico), o Jev ainda julga pointwise contra a tarefa
+ * Sem gabarito (compare clássico), o modelo de decisão ainda julga pointwise contra a tarefa
  * e a rubrica — o ranking sai do score suave das probabilidades (e o contrato
  * "ranking por veredito" é preservado: veredito primeiro, score suave como
  * desempate). Células fora de `auto` escalam para o juiz listwise LLM.
  */
-export async function judgeStageListwiseJev(
-  opts: JudgeStageParams & { jevJudge?: JevJudgeConfig; contestants?: Contestant[] },
-): Promise<JevListwiseJudgeResult> {
+export async function judgeStageListwiseDecision(
+  opts: JudgeStageParams & { decisionJudge?: DecisionJudgeConfig; contestants?: Contestant[] },
+): Promise<DecisionListwiseJudgeResult> {
   const { stage, responses, apiKey, ctx, maxPricePerMTok, reasoningLevel } = opts;
   const timeoutMs = opts.timeoutMs ?? 90_000;
-  const jev = resolveJevJudge(opts.jevJudge);
+  const dj = resolveDecisionJudge(opts.decisionJudge);
   const judgeIds = [...new Set(opts.judgeModelIds ?? [])];
   const orderedIds = opts.contestants?.map((c) => c.id) ?? responses.map((r) => r.contestantId);
   const pre = applyPreRules(stage, responses, orderedIds);
@@ -685,12 +708,12 @@ export async function judgeStageListwiseJev(
   const verdictByContestant: Record<string, Verdict> = { ...pre.verdictByContestant };
   const verdictSourceByContestant: Record<string, VerdictSource> = { ...pre.verdictSourceByContestant };
   const verdictErrorByContestant: Record<string, VerdictError> = { ...pre.verdictErrorByContestant };
-  const jevByContestant: Record<string, JevJudgeCell> = {};
+  const decisionByContestant: Record<string, DecisionJudgeCell> = {};
   const judges: SingleJudgeResult[] = [];
-  let jevFallback: JevJudgeFallback | undefined;
+  let decisionFallback: DecisionJudgeFallback | undefined;
 
   const softScore = (id: string): number => {
-    const cell = jevByContestant[id];
+    const cell = decisionByContestant[id];
     const p = cell?.probabilities;
     if (p) return (p.resolve ?? 0) * 1 + (p.parcial ?? 0) * 0.5;
     const v = verdictByContestant[id];
@@ -701,7 +724,7 @@ export async function judgeStageListwiseJev(
     return v === 'resolve' ? 2 : v === 'parcial' ? 1 : v === 'nao' ? 0 : -1;
   };
 
-  const result = (inconclusive?: boolean): JevListwiseJudgeResult => {
+  const result = (inconclusive?: boolean): DecisionListwiseJudgeResult => {
     const rankedContestantIds = [...new Set(responses.map((r) => r.contestantId))].sort((a, b) => {
       const dv = verdictScore(b) - verdictScore(a);
       if (dv !== 0) return dv;
@@ -720,8 +743,8 @@ export async function judgeStageListwiseJev(
       judges,
       blindMap: {},
       rawJudgeText: '',
-      ...(Object.keys(jevByContestant).length > 0 ? { jevByContestant } : {}),
-      ...(jevFallback ? { jevFallback } : {}),
+      ...(Object.keys(decisionByContestant).length > 0 ? { decisionByContestant } : {}),
+      ...(decisionFallback ? { decisionFallback } : {}),
       ...(inconclusive ? { inconclusive: true } : {}),
     };
   };
@@ -743,39 +766,39 @@ export async function judgeStageListwiseJev(
   }
   if (pre.judgeable.length === 0) return result(true);
 
-  const bloqueio = jevBlockedByPolicy(ctx, jev.decisionModelId);
-  if (bloqueio) jevFallback = bloqueio;
+  const bloqueio = decisionBlockedByPolicy(ctx, dj.decisionModelId);
+  if (bloqueio) decisionFallback = bloqueio;
 
   if (!bloqueio) {
     const calls = await Promise.all(
       pre.judgeable.map((r) =>
-        judgeOneJev({
+        judgeOneDecision({
           apiKey,
           stage,
           reference: stage.reference?.trim() ?? '',
           candidate: r.text,
-          jev,
+          dj,
           ctx,
           timeoutMs,
         }),
       ),
     );
     pre.judgeable.forEach((r, i) => {
-      jevByContestant[r.contestantId] = calls[i].cell;
+      decisionByContestant[r.contestantId] = calls[i].cell;
     });
   }
 
   const escaladas = bloqueio
     ? pre.judgeable
-    : pre.judgeable.filter((r) => needsEscalation(jevByContestant[r.contestantId]));
+    : pre.judgeable.filter((r) => needsEscalation(decisionByContestant[r.contestantId]));
 
-  // Banda AUTO decide já (o veredito DECLARADO do Jev); o resto escala abaixo.
+  // Banda AUTO decide já (o veredito DECLARADO do modelo de decisão); o resto escala abaixo.
   if (!bloqueio) {
     for (const r of pre.judgeable) {
-      const cell = jevByContestant[r.contestantId];
+      const cell = decisionByContestant[r.contestantId];
       if (cell.band !== 'auto' || !cell.verdict) continue;
       verdictByContestant[r.contestantId] = cell.verdict;
-      verdictSourceByContestant[r.contestantId] = 'jev';
+      verdictSourceByContestant[r.contestantId] = 'decision';
       delete verdictErrorByContestant[r.contestantId];
     }
   }
@@ -796,7 +819,7 @@ export async function judgeStageListwiseJev(
       judges.push(...esc.judges);
       for (const r of escaladas) {
         const id = r.contestantId;
-        const cell = jevByContestant[id];
+        const cell = decisionByContestant[id];
         const vEsc = esc.verdictByContestant?.[id];
         if (cell) {
           const escala = escalationOf(cell);
@@ -809,27 +832,27 @@ export async function judgeStageListwiseJev(
           delete verdictErrorByContestant[id];
         } else if (cell?.verdict) {
           verdictByContestant[id] = cell.verdict;
-          verdictSourceByContestant[id] = 'jev';
+          verdictSourceByContestant[id] = 'decision';
           delete verdictErrorByContestant[id];
         } else {
           verdictErrorByContestant[id] =
             esc.verdictErrorByContestant?.[id] ?? {
               kind: 'judge_failed',
-              message: 'Decisão JEV falhou e a escalada ao juiz listwise LLM não produziu veredito.',
+              message: 'Decisão falhou e a escalada ao juiz listwise LLM não produziu veredito.',
             };
         }
       }
     } else {
       for (const r of escaladas) {
-        const cell = jevByContestant[r.contestantId];
+        const cell = decisionByContestant[r.contestantId];
         if (cell?.verdict) {
           verdictByContestant[r.contestantId] = cell.verdict;
-          verdictSourceByContestant[r.contestantId] = 'jev';
+          verdictSourceByContestant[r.contestantId] = 'decision';
           delete verdictErrorByContestant[r.contestantId];
         } else {
           verdictErrorByContestant[r.contestantId] = {
             kind: 'judge_failed',
-            message: 'Decisão JEV sem veredito e sem juiz LLM configurado para escalada.',
+            message: 'Decisão sem veredito e sem juiz LLM configurado para escalada.',
           };
         }
       }
@@ -840,17 +863,17 @@ export async function judgeStageListwiseJev(
       if (verdictByContestant[r.contestantId] === undefined) {
         verdictErrorByContestant[r.contestantId] = {
           kind: 'judge_failed',
-          message: 'Decisão JEV sem veredito declarado.',
+          message: 'Decisão sem veredito declarado.',
         };
       }
     }
   }
 
-  // Painel do Jev (placar aditivo): um "juiz" — o modelo de decisão.
+  // Painel do modelo de decisão (placar aditivo): um "juiz" — o modelo de decisão.
   const votos = pre.judgeable.filter((r) => verdictByContestant[r.contestantId] !== undefined);
   if (votos.length > 0) {
     judges.unshift({
-      judgeModelId: jev.decisionModelId,
+      judgeModelId: dj.decisionModelId,
       rankedContestantIds: votos
         .map((r) => r.contestantId)
         .sort((a, b) => verdictScore(b) - verdictScore(a) || softScore(b) - softScore(a)),
@@ -858,7 +881,7 @@ export async function judgeStageListwiseJev(
         (r): JudgeVerdict => ({
           contestantId: r.contestantId,
           verdict: verdictByContestant[r.contestantId],
-          motivo: jevByContestant[r.contestantId]?.motivo ?? '',
+          motivo: decisionByContestant[r.contestantId]?.motivo ?? '',
         }),
       ),
       blindMap: {},
@@ -875,35 +898,35 @@ function explanationOf(pre: PreRules, id: string): string {
 // Caminho 3: ordem de duelo (pairwise das finais)
 // ---------------------------------------------------------------------------
 
-export type JevDuelOrderValue = {
+export type DecisionDuelOrderValue = {
   winner: 'A' | 'B' | 'tie';
   explanation: string;
-  /** Sem canário no Jev (saída tipada não passa por parse de texto). */
+  /** Sem canário no juiz de decisão (saída tipada não passa por parse de texto). */
   canary: string;
   confianca?: JudgeConfidence;
 };
 
-export type JevDuelAttempt =
-  | { ok: true; value: JevDuelOrderValue; calls: number; finish?: JudgeCallFinish }
+export type DecisionDuelAttempt =
+  | { ok: true; value: DecisionDuelOrderValue; calls: number; finish?: JudgeCallFinish }
   | { ok: false; error: VerdictError; calls: number; finish?: JudgeCallFinish };
 
 /**
- * UMA ordem de duelo com o juiz JEV: pergunta `choice` (a_melhor/b_melhor/
+ * UMA ordem de duelo com o juiz de decisão: pergunta `choice` (a_melhor/b_melhor/
  * empate) sobre o par. Banda `auto` decide sozinha; `hitl`/`abstain`/falha
  * escalam para o juiz LLM do duelo (`fallback` — o `judgeOnce` clássico).
  */
-export async function judgeDuelOrderJev(params: {
+export async function judgeDuelOrderDecision(params: {
   apiKey: string;
   stage: StageSpec;
   reference: string;
   textA: string;
   textB: string;
-  jevJudge?: JevJudgeConfig;
+  decisionJudge?: DecisionJudgeConfig;
   ctx?: RunCtx;
   timeoutMs?: number;
-  fallback: () => Promise<JevDuelAttempt>;
-}): Promise<JevDuelAttempt> {
-  const jev = resolveJevJudge(params.jevJudge);
+  fallback: () => Promise<DecisionDuelAttempt>;
+}): Promise<DecisionDuelAttempt> {
+  const dj = resolveDecisionJudge(params.decisionJudge);
   const rubric = params.stage.rubric?.trim() || undefined;
   const reference = params.reference.trim() || undefined;
   const state: JevState = {
@@ -952,15 +975,15 @@ export async function judgeDuelOrderJev(params: {
   };
   const spec: JevSpec = {
     id: '',
-    label: 'juiz-jev-duelo',
+    label: 'juiz-decisao-duelo',
     questions,
     stateView,
-    policy: { questions: { vencedor: { auto: jev.auto, hitl: jev.hitl, signal: 'confidence' } } },
+    policy: { questions: { vencedor: { auto: dj.auto, hitl: dj.hitl, signal: 'confidence' } } },
   };
   spec.id = specIdOf(spec);
   const wireQs = wireQuestionsOf(spec);
 
-  const CHOICE_TO_WINNER: Record<string, JevDuelOrderValue['winner']> = {
+  const CHOICE_TO_WINNER: Record<string, DecisionDuelOrderValue['winner']> = {
     a_melhor: 'A',
     b_melhor: 'B',
     empate: 'tie',
@@ -969,7 +992,7 @@ export async function judgeDuelOrderJev(params: {
   try {
     const res = await decide({
       apiKey: params.apiKey,
-      modelId: jev.decisionModelId,
+      modelId: dj.decisionModelId,
       state,
       questions: wireQs,
       role: 'duel',
@@ -985,8 +1008,8 @@ export async function judgeDuelOrderJev(params: {
     }
     const pTop = a.probabilities ? Math.max(...Object.values(a.probabilities)) : undefined;
     const signal = a.confidence ?? pTop;
-    const band: JevJudgeBand =
-      signal === undefined ? 'abstain' : signal >= jev.auto ? 'auto' : signal >= jev.hitl ? 'hitl' : 'abstain';
+    const band: DecisionJudgeBand =
+      signal === undefined ? 'abstain' : signal >= dj.auto ? 'auto' : signal >= dj.hitl ? 'hitl' : 'abstain';
     if (band !== 'auto') return params.fallback();
     const winner = CHOICE_TO_WINNER[a.choice];
     const p = a.probabilities?.[a.choice];
@@ -995,7 +1018,7 @@ export async function judgeDuelOrderJev(params: {
       calls: 1,
       value: {
         winner,
-        explanation: `Juiz JEV: ${a.choice}${p !== undefined ? ` (p=${fmtP(p)})` : ''}${
+        explanation: `Juiz de decisão: ${a.choice}${p !== undefined ? ` (p=${fmtP(p)})` : ''}${
           a.confidence !== undefined ? ` · confiança ${fmtP(a.confidence)}` : ''
         } · banda auto`,
         canary: '',
@@ -1014,7 +1037,7 @@ export async function judgeDuelOrderJev(params: {
 // ---------------------------------------------------------------------------
 
 /** Tipo de juiz efetivo por célula (diagnóstico/relatórios). */
-export function jevJudgeKindOf(cell: JevJudgeCell | undefined): 'jev' | 'llm' | undefined {
+export function decisionJudgeKindOf(cell: DecisionJudgeCell | undefined): 'decision' | 'llm' | undefined {
   if (!cell) return undefined;
-  return cell.source === 'jev' ? 'jev' : 'llm';
+  return cell.source === 'decision' ? 'decision' : 'llm';
 }

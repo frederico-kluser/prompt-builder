@@ -238,7 +238,7 @@ export function limitList<T>(rows: T[], cap: ListLimit, out: Output, rotulo: str
 // --- config fail-closed ------------------------------------------------------
 
 /** Comandos com subcomando: o rotulo do envelope vira `runs.show`, `key.check`… */
-const FAMILIAS_COM_SUB = new Set(['models', 'key', 'runs', 'sessions', 'library', 'config', 'registry', 'agents', 'limits', 'calib', 'jev', 'vision']);
+const FAMILIAS_COM_SUB = new Set(['models', 'key', 'runs', 'sessions', 'library', 'config', 'registry', 'agents', 'limits', 'calib', 'decisions', 'vision']);
 
 /**
  * Rotulo `command` do envelope de erro, tirado do argv cru (o erro pode nascer
@@ -528,16 +528,26 @@ export {
 export function assertNoUnknownConfigKeys(raw: unknown, parsed: unknown): void {
   const issues = unknownKeyIssuesPure(raw, parsed);
   if (issues.length === 0) return;
+  // Chave REMOVIDA (ex.: `judging.jev`, o JEV saiu do produto) não é typo: o
+  // código e a dica dizem a troca exata.
+  const removida = issues.some((i) => i.removed);
   throw new CliError(
     unknownKeysMessage(issues),
     EXIT.CONFIG,
     { unknownKeys: issues },
-    {
-      code: 'config.unknown_key',
-      hint:
-        'Corrija ou remova as chaves acima — provavelmente um typo; `prompt-builder config example` ' +
-        'gera um config válido e `prompt-builder config validate <arq>` re-confere.',
-    },
+    removida
+      ? {
+          code: 'config.removed_key',
+          hint:
+            'Renomeie as chaves como indicado; `prompt-builder config example` gera um config válido ' +
+            '(com `judging.decision`) e `prompt-builder config validate <arq>` re-confere.',
+        }
+      : {
+          code: 'config.unknown_key',
+          hint:
+            'Corrija ou remova as chaves acima — provavelmente um typo; `prompt-builder config example` ' +
+            'gera um config válido e `prompt-builder config validate <arq>` re-confere.',
+        },
   );
 }
 

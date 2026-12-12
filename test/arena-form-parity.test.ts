@@ -86,9 +86,9 @@ const comum = {
   judging: {
     reference: true,
     passes: 2,
-    // Juiz JEV (motor + config do modelo de decisão/bandas).
-    engine: 'jev' as const,
-    jev: { model: 'typesafe/jev-1.13', autoBand: 0.85, hitlBand: 0.45, rubricQuestions: false },
+    // Juiz de decisão (motor + config do modelo de decisão/bandas).
+    engine: 'decision' as const,
+    decision: { model: 'liquid/d1.2', autoBand: 0.85, hitlBand: 0.45, rubricQuestions: false },
   },
   limits: { maxOutputTokens: 900, timeoutMs: 45000, concurrency: 4 },
   compliance: { area: 'saude', includeRessalvas: false },
@@ -347,6 +347,14 @@ describe('IMPL-045 (b) — import com campo não aplicável avisa NOMEANDO o cam
     const { warnings } = importar(cfg);
     expect(hasWarning(warnings, 'training.halving')).toBe(true);
     expect(warnings.map(formatArenaWarning).join('\n')).toContain('training.halving: ignorado');
+  });
+
+  it('judging.jev (JEV removido) → aviso com a troca para judging.decision, nada aplicado', () => {
+    const cfg = { ...FIXTURES.training, judging: { jev: { model: 'typesafe/jev-1.13' } } };
+    const { state, warnings } = importar(cfg);
+    expect(hasWarning(warnings, 'judging.jev')).toBe(true);
+    expect(warnings.map(formatArenaWarning).join('\n')).toMatch(/judging\.jev: ignorado — o JEV saiu do produto — Solução: renomeie para `judging\.decision`/);
+    expect(state.decisionJudge).toBeNull();
   });
 
   it('repeats fora do compare → aviso e NÃO vai para a run', () => {

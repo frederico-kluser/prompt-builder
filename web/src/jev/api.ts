@@ -346,7 +346,7 @@ export interface JevImportResult {
 
 /**
  * Grava no IndexedDB desta aba os records vindos do terminal (arquivos de
- * `~/.prompt-builder/jev-runs|jev-sessions/` ou `jev show --full --json`). Runs
+ * `~/.prompt-builder/jev-runs|jev-sessions/` ou `decisions show --full --json`). Runs
  * antes das sessões, para o relatório de ciclos já achar as runs de ciclo.
  * Nunca sobrescreve o que roda NESTA aba. Nada vai para a rede.
  */

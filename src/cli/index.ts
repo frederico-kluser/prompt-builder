@@ -139,9 +139,10 @@ CALIBRAÇÃO DO JUIZ (juiz × humano; só disco, sem key)
   calib template [-o <arq.jsonl>]
                            exemplo comentado do formato (itens SINTÉTICOS)
 
-DECISÕES TIPADAS (modo JEV — noul/choice/score em casos rotulados)
-  jev validate|example|models|import|run|eval|compare|train|list|show|report|export|techniques
-                           mede e evolui definições de decisão do Jev (ver: docs jev)
+DECISÕES TIPADAS (modo de decisões — noul/choice/score em casos rotulados)
+  decisions validate|example|models|import|run|eval|compare|train|list|show|report|export|techniques
+                           mede e evolui definições de decisão de modelos de
+                           decisão (default liquid/d1.3-ultra; ver: docs decisions)
 
 VISÃO (UI grounding: o que é clicável numa imagem de tela)
   vision run --models a,b --budget <usd|none> [--tasks map,action]
@@ -204,6 +205,33 @@ function emitClaudeHint(): void {
   }
 }
 
+/**
+ * Comandos REMOVIDOS: falham alto (exit 2, `usage.removed_command`) com a
+ * troca exata — inclusive sob `--help` —, nunca caem no "comando
+ * desconhecido" genérico nem no help geral com exit 0. `jev` saiu com o JEV:
+ * o modo de decisões continua igual em `decisions` (mesmos subcomandos,
+ * flags e formatos `jev-*@1`), com `liquid/d1.3-ultra` de modelo default.
+ */
+const REMOVED_COMMANDS: Readonly<Record<string, { replacement: string; why: string }>> = {
+  jev: { replacement: 'decisions', why: 'o JEV saiu do produto' },
+};
+
+function removedCommandError(cmd: string, rest: readonly string[]): CliError | undefined {
+  const removido = REMOVED_COMMANDS[cmd];
+  if (!removido) return undefined;
+  const sub = rest[0] && !rest[0].startsWith('-') ? ` ${rest[0]}` : '';
+  return new CliError(
+    `o comando "${cmd}" foi removido (${removido.why}) — Solução: use "prompt-builder ${removido.replacement}${sub || ' <subcomando>'}" ` +
+      '(mesmos subcomandos, flags e formatos jev-*@1; o modelo de decisão default agora é liquid/d1.3-ultra).',
+    EXIT.USAGE,
+    { command: cmd, replacement: removido.replacement },
+    {
+      code: 'usage.removed_command',
+      hint: `Troque \`prompt-builder ${cmd}${sub}\` por \`prompt-builder ${removido.replacement}${sub}\`; \`prompt-builder ${removido.replacement} --help\` lista os subcomandos.`,
+    },
+  );
+}
+
 /** Comandos do `dispatch` — a lista canônica é `COMMANDS` (src/cli/help.ts). */
 
 async function dispatch(cmd: string | undefined, argv: string[]): Promise<number> {
@@ -256,7 +284,6 @@ async function dispatch(cmd: string | undefined, argv: string[]): Promise<number
       return cmdAgents(argv);
     case 'telemetry':
       return cmdTelemetry(argv);
-    case 'jev':
     case 'decisions':
       return cmdJev(argv);
     case 'vision':
@@ -334,6 +361,9 @@ async function main(): Promise<void> {
     // IMPL-028: flags sem comando (`--json` sozinho, `--output-format ndjson`)
     // é uso inválido no formato pedido — só o help puro sai com exit 0.
     if (!cmd && !isBareHelpRequest(argv)) throw missingCommandError(COMMANDS);
+    // Comando removido falha ANTES do help: `jev --help` não pode sair 0 com o help geral.
+    const removido = cmd ? removedCommandError(cmd, rest) : undefined;
+    if (removido) throw removido;
     if (!cmd || argv.includes('--help') || argv.includes('-h')) {
       // IMPL-092: `--help` COM comando = help DO comando (todo help termina com
       // a tabela de códigos de saída); sem comando (ou comando desconhecido) =

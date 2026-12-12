@@ -49,7 +49,8 @@ do pacote, `npx prompt-builder-cli` falha com "could not determine executable to
 - Toda chamada de LLM passa por `chatCompletion`/`chatCompletionStream` (`openrouter.ts`), que têm um **limitador global adaptativo** (semáforo + backoff em 429). Não chame o OpenRouter por fora nem ponha cap de concorrência local — confie no limitador. Teto via `OPENROUTER_MAX_CONCURRENCY`.
 - O pipeline roda **todas as etapas em paralelo** (`orchestrator.ts`); o placar é aditivo (ordem-independente) e o `saveRun` é throttled.
 - Julgamento default é **por referência**: gabarito temp-0 por cenário (`gabarito.ts`) + juiz pointwise (`refJudge.ts`, vereditos resolve/parcial/nao) → `JudgeResult` sintetizado (ranking **sempre por veredito**). O listwise de `judge.ts` é **fallback** (compare clássico/etapa sem gabarito). Ver memória CoALA (`coala.py search "julgamento por referência"`).
-- **O juiz default é o JEV** (`src/jevJudge.ts`; `judgeEngine` ausente = `jev` em TODOS os modos — compare/variation/training, no pointwise, no listwise e nas ordens de duelo): o modelo de decisão julga por perguntas tipadas (`verdict` choice resolve/parcial/nao + `noul` por critério de checklist da rubrica), o PREVISTO é o `choice` **declarado** (nunca argmax) e as bandas `auto/hitl/abstain` (sobre o `confidence` opaco; pTop no lugar quando ausente) escalam o resto para o painel `judgeModelIds` (**cascata** — o `judgeCascade` não se aplica ao Jev; `judgeEngine: 'llm'` = painel clássico). Jev indisponível (LGPD — não é ZDR — ou erro) cai no painel com `jevFallback` no record; escalada que falha mantém o veredito DECLARADO com a confiança da banda (triagem humana), nunca nota inventada. O motivo por célula é DETERMINÍSTICO (p(·) · critérios · banda) e `stage.expected` continua mandando (ground-truth antes de qualquer juiz). Diagnóstico por célula em `jevByContestant` (`ReferenceJudgeResult`/`JudgeResult`); contrato do juiz = `JEV_JUDGE_CONTRACT_TEXT` (hash muda com o motor). Config: `judgeEngine`/`jevJudge` (RunConfig) = `judging.engine`/`judging.jev` (`arena-config@1`) = `--judge-engine`/`--jev-judge-model` (CLI) = segmentado "Motor do juiz" (SPA, default Jev). ⚠️ `variationConfigFrom` carrega os dois campos (whitelist); testes do juiz LLM antigos fixam `judgeEngine: 'llm'` de propósito.
+- **O juiz default é o JUIZ DE DECISÃO** (`src/decisionJudge.ts`, modelo default `liquid/d1.3-ultra` — fonte única `DECISION_MODEL_DEFAULT` em `src/engine/judgeEngine.ts`; `judgeEngine` ausente = `decision` em TODOS os modos — compare/variation/training, no pointwise, no listwise e nas ordens de duelo): o modelo de decisão julga por perguntas tipadas (`verdict` choice resolve/parcial/nao + `noul` por critério de checklist da rubrica), o PREVISTO é o `choice` **declarado** (nunca argmax) e as bandas `auto/hitl/abstain` (sobre o `confidence` opaco; pTop no lugar quando ausente) escalam o resto para o painel `judgeModelIds` (**cascata** — o `judgeCascade` não se aplica ao juiz de decisão; `judgeEngine: 'llm'` = painel clássico). Modelo de decisão indisponível (LGPD — fora da allowlist ZDR — ou erro) cai no painel com `decisionFallback` no record; escalada que falha mantém o veredito DECLARADO com a confiança da banda (triagem humana), nunca nota inventada. O motivo por célula é DETERMINÍSTICO (p(·) · critérios · banda) e `stage.expected` continua mandando (ground-truth antes de qualquer juiz). Diagnóstico por célula em `decisionByContestant` (`ReferenceJudgeResult`/`JudgeResult`, `source: 'decision'`); contrato do juiz = `decisionJudgeContractText(cfg)` (escala + modelo + bandas: o hash muda com o motor E com o modelo de decisão). Config: `judgeEngine`/`decisionJudge` (RunConfig) = `judging.engine`/`judging.decision` (`arena-config@1`) = `--judge-engine decision|llm`/`--judge-decision-model` (CLI) = segmentado "Motor do juiz" (SPA, default Decisão). ⚠️ `variationConfigFrom` carrega os dois campos (whitelist); testes do juiz LLM antigos fixam `judgeEngine: 'llm'` de propósito.
+- **O JEV (TypeSafe) saiu do produto** — os nomes antigos falham ALTO, nunca em silêncio: `judgeEngine: 'jev'` (zod, `judgeEngineValueMessage`), `jevJudge`/`judging.jev` (`CHAVES_REMOVIDAS` → `config.removed_key`), `--judge-engine jev` (`usage.removed_flag_value`), `--jev-judge-model` (`usage.removed_flag`), o comando `jev` (`usage.removed_command`, `REMOVED_COMMANDS` em `src/cli/index.ts`) e `docs jev` (`TOPICOS_REMOVIDOS`). Records ANTIGOS migram na leitura (`migrateLegacyJudgeConfig`/`migrateLegacyJudgeResult` em `src/normalize.ts`). Identificadores de máquina continuam: formatos `jev-*@1`, eventos NDJSON `jev.*`, códigos `jev.*`, pastas `jev-runs/`/`jev-sessions/`, rotas `/jev/…` e stores `jev*` do IndexedDB.
 - **Fase 4 — finais:** os duelos NÃO acontecem mais dentro da etapa. Depois de todas as etapas julgadas, `pickFinalists` (`duels.ts`) escolhe os **N melhores por judge-score médio** (`config.finalists`, default 3; sem vaga garantida p/ o controle) e eles duelam em **todos** os cenários, tudo num `Promise.all` (sem cap local). Eventos: `finals.started` → `stage.dueled` + `duel.progress`. **`duelTopK` não existe mais**; `duels`/`finalists` vivem em `RunConfigBase`.
 - **Capacidade de ajuste vem do catálogo, NUNCA de tabela por modelo:** `GET /models` traz
   `supported_parameters` (quem aceita `temperature`) **e** um objeto `reasoning` com
@@ -86,7 +87,7 @@ do pacote, `npx prompt-builder-cli` falha com "could not determine executable to
   **10** cenários (seleção < 20 ⇒ sem holdout, `holdoutSkipReason: min-scenarios`, "confirmação
   fraca"), fechado por teste pareado EXATO (troca de sinais). Treino default = 10 cenários
   (`TRAINING_DEFAULT_STAGES`): com 5 o gate quase não consegue promover.
-- IndexedDB do cliente é **v4** (v2: store `prompts` — biblioteca `/prompts` via `web/src/engine/promptStore.ts`, client-only; v3: `jevRuns`/`jevSessions`/`jevSummaries` do modo JEV, `web/src/jev/store.ts`; v4: `visionRuns`/`visionSummaries` do benchmark de visão, `web/src/vision/store.ts`). Eventos agregados `stage.gabarito` (`stageIndex: -1`) e `duel.progress` (sem índice) **não** entram no reducer de etapas.
+- IndexedDB do cliente é **v4** (v2: store `prompts` — biblioteca `/prompts` via `web/src/engine/promptStore.ts`, client-only; v3: `jevRuns`/`jevSessions`/`jevSummaries` do modo de decisões, `web/src/jev/store.ts`; v4: `visionRuns`/`visionSummaries` do benchmark de visão, `web/src/vision/store.ts`). Eventos agregados `stage.gabarito` (`stageIndex: -1`) e `duel.progress` (sem índice) **não** entram no reducer de etapas.
 - Há um **modo client-side** (`web/src/engine/`) que roda o pipeline no navegador (SPA
   estática/Vercel). Desde o F0 do PLANO-PARIDADE a duplicação é **classificada e vigiada**:
   módulos puros (`rank`/`stats`/`holdout`/`dedup`/`duelCore`/…) são **fonte única** em `src/` e o
@@ -166,9 +167,10 @@ do pacote, `npx prompt-builder-cli` falha com "could not determine executable to
   (F1–F11: dataset/splits, Mark-Grid, SoM, a11y, zoom, verificação, planner+
   grounder, memória, segurança, produto) em `ROADMAP-VISAO.md`.
 
-## Modo JEV (decisões tipadas: `jev …`, `jev-config@1`)
-- Mede e evolui definições de decisão (`noul`/`choice`/`score`) do Jev e de outros modelos de
-  decisão em casos ROTULADOS. Motor = fonte única em `src/engine/jev/` (shim
+## Modo de decisões (decisões tipadas: `decisions …`, `jev-config@1`)
+- Mede e evolui definições de decisão (`noul`/`choice`/`score`) de modelos de decisão (default
+  `liquid/d1.3-ultra`, `DEFAULT_DECISION_MODEL`) em casos ROTULADOS. O comando é `decisions` (o
+  antigo `jev` foi removido e falha com exit 2 apontando o equivalente). Motor = fonte única em `src/engine/jev/` (shim
   `web/src/engine/jev.ts`, classificado em `engine-sync`); persistência Node em `src/jev/store.ts`
   (`<data-dir>/jev-runs|jev-sessions`, com dono → órfã vira `aborted`); job/MCP em `src/jev/job.ts`.
 - ⚠️ O ÚNICO caminho até o endpoint de decisões é `decide()` em `src/openrouter.ts`
@@ -176,28 +178,29 @@ do pacote, `npx prompt-builder-cli` falha com "could not determine executable to
   `account`). Nada de fetch solto. Reserva de decisão = tokens do JSON + 300, saída 0; decisão
   NUNCA vira amostra de calibração de custo; 400 com `x-generation-id` fica pendente.
 - Sem `CostRole` novo: decisão e LLM sob teste = `competitor`; proponente do treino = `rewriter`.
-- O Jev é também o **juiz default** dos modos de benchmark (ver "O juiz default é o JEV" acima):
+- O modelo de decisão é também o **juiz default** dos modos de benchmark (ver "O juiz default é o JUIZ DE DECISÃO" acima):
   aí as decisões vão com os papéis EXISTENTES `judge` (pointwise/listwise) e `duel` (ordens de
   duelo) — nenhum papel novo, mesma contabilidade.
 - `jev-config@1` fica FORA do `arena-config`/`RunConfigBase` e dos dois whitelists silenciosos.
-- O Jev NÃO é ZDR: em área LGPD sensível o modo fica indisponível (fail-closed no pré-voo).
+- A allowlist ZDR do produto (`src/data/lgpd-allowlist.generated.json`) só cobre o catálogo de chat:
+  em área LGPD sensível o modo de decisões fica indisponível (fail-closed no pré-voo).
 - Métrica: o PREVISTO é a resposta declarada (`choice` da API; `answer`/`level` do LLM) — nunca o
   argmax das probabilidades de 2 casas; ECE sobre a p da classe prevista; o `confidence` da API é
   opaco e só decide a banda. Inválida = errada e PIOR caso (Brier 1) em placar, comparação e gate;
   `nScored = 0` → métricas `null`. Estatística pareada por `caseId`, valores 0–1 (nunca
   `brierScore` em p.p. no teste).
-- Web: `/new` é o wrapper `NewBenchmark` (seletor LLM | JEV; `NewRun`/`GuidedSetup` intocados) e o
-  motor JEV roda NA ABA (CORS do `/alpha/decisions` é aberto; sem rota `/v1/jev`). O reserva é o
+- Web: `/new` é o wrapper `NewBenchmark` (seletor LLM | Decisões; `NewRun`/`GuidedSetup` intocados) e o
+  motor de decisões roda NA ABA (CORS do `/alpha/decisions` é aberto; sem rota `/v1/jev`). O reserva é o
   terminal: mesmo `jev-config@1`, e o record volta por «Importar do terminal» (`web/src/jev/transfer.ts`).
   ⚠️ O CORS NÃO expõe `Retry-After`: na aba só o AIMD protege de 429. Com LLM na run a SPA exige
   teto (`budgetUsd`), e LLM sem preço exige o "sim" do custo mesmo com a faixa baixa.
-- Docs para agentes: `agent-docs/jev.md` (`prompt-builder docs jev`).
+- Docs para agentes: `agent-docs/decisions.md` (`prompt-builder docs decisions`).
 - **Mídia no `state` (SOM de imagem):** `{type:'image_url', image_url:{url:'data:image/png;base64,…'}}`
   atravessa o corpo como está. `src/engine/jev/media.ts` (puro) separa mídia de TEXTO:
   o Base64 **não** conta chars/4 (era o que fazia `budget.context` recusar screenshot
   legítimo) e entra uma estimativa visual por área; o lint valida por PERFIL DE
-  ADAPTADOR (`mediaProfileFor`: TypeSafe 280..1568/16MiB/64 + aninhado; Clef Omni
-  4MiB/4/topo) com códigos `state.media_*`. Não há fórmula oficial de tokens de
+  ADAPTADOR (`mediaProfileFor`: Liquid d1.x PNG/JPEG/WebP ≤8/4,5MB/topo; TypeSafe
+  280..1568/16MiB/64 + aninhado; Clef Omni 4MiB/4/topo) com códigos `state.media_*`. Não há fórmula oficial de tokens de
   imagem: a estimativa é declarada e o custo real continua vindo de `usage.cost`.
 
 ## CLI (`src/cli/`, publicado como `prompt-builder`)
@@ -277,7 +280,7 @@ nesta máquina):
    bloqueado para todos.
 2. **Commits Convencionais** (`tipo(escopo)!: descrição`, ≤ 72 chars; tipos `feat fix docs style
    refactor perf test build ci chore revert`) impostos pelo hook `commit-msg` (husky +
-   `commitlint.config.cjs`); sujeito em PT com minúscula inicial (siglas JEV/LGPD/CLI são normais —
+   `commitlint.config.cjs`); sujeito em PT com minúscula inicial (siglas LGPD/CLI/MCP são normais —
    não há gate de `subject-case` de propósito). Nunca `--no-verify`.
 3. **A versão é cálculo, nunca digitação**: bump derivado dos commits desde a última tag
    (feat→MINOR, fix→PATCH, `!`/BREAKING→MAJOR). O release é cortado pelo **changesets**

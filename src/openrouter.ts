@@ -223,8 +223,8 @@ export interface GatewayConfig {
    */
   verdictCache?: VerdictCache | false;
   /**
-   * Modo JEV (D-6) — URL do endpoint de DECISÕES (modelos de decisão tipada,
-   * ex.: `typesafe/jev-1.13`). AUSENTE = derivada da `baseUrl` a cada chamada
+   * Modo de decisões (D-6) — URL do endpoint de DECISÕES (modelos de decisão
+   * tipada, ex.: `liquid/d1.3-ultra`). AUSENTE = derivada da `baseUrl` a cada chamada
    * (`deriveDecisionsUrl`): `…/api/v1` → `…/api/alpha/decisions`. Explícita
    * vence (proxy/mock). Node: `OPENROUTER_DECISIONS_URL` (src/gatewayEnv.ts).
    */
@@ -2252,7 +2252,7 @@ export function extractDecisionUsage(u: unknown): UsageInfo {
 
 export interface DecideParams {
   apiKey: string;
-  /** `typesafe/jev-1.13` (fixado) | `~typesafe/jev-latest` | outro modelo de decisão do catálogo. */
+  /** `liquid/d1.3-ultra` (fixado, o default) | outro modelo de decisão do catálogo. */
   modelId: string;
   /** Estado JÁ projetado (`stateView`): string, objeto ou lista. */
   state: unknown;
@@ -2272,7 +2272,7 @@ export interface DecideParams {
 export interface DecideResult {
   /** Respostas CRUAS por id de pergunta (o engine valida). */
   answers: Record<string, unknown>;
-  /** Snapshot datado que serviu (`typesafe/jev-1.13-20260917`). */
+  /** Snapshot datado que serviu (`liquid/d1.3-ultra-20261130`). */
   resolvedModel: string;
   provider?: string;
   generationId?: string;
@@ -2615,9 +2615,9 @@ export class OpenRouterGateway {
   /** Alertas da ultima validacao de /models, por key (ver `validateModelsPayload`). */
   private readonly modelsIssues = new Map<string, CatalogIssue[]>();
   /**
-   * Modo JEV (D-8) — catálogo de MODELOS DE DECISÃO (`GET /models?output_modalities=decisions`,
+   * Modo de decisões (D-8) — catálogo de MODELOS DE DECISÃO (`GET /models?output_modalities=decisions`,
    * público), por key, com a MESMA TTL do catálogo de chat. O `/models`
-   * padrão não lista o Jev; sem este cache a reserva das decisões ficaria sem
+   * padrão não lista os modelos de decisão; sem este cache a reserva das decisões ficaria sem
    * preço e o ledger serializaria uma chamada em voo por papel.
    */
   private readonly decisionModelsCache = new Map<string, { fetchedAt: number; data: OpenRouterModel[] }>();
@@ -2863,8 +2863,8 @@ export class OpenRouterGateway {
   }
 
   /**
-   * Modo JEV (D-8) — catálogo de modelos de DECISÃO. Público (sem key), com
-   * cache próprio. O preço dele (jev-1.13: 4,2e-8/token de entrada, saída 0)
+   * Modo de decisões (D-8) — catálogo de modelos de DECISÃO. Público (sem key),
+   * com cache próprio. O preço (liquid/d1.3-ultra: 4,2e-8/token de entrada, saída 0)
    * serve SÓ à reserva/estimativa: dinheiro continua vindo de `usage.cost`.
    * Defensivo: se o endpoint ignorar o filtro e devolver o catálogo de chat,
    * só entram itens que declaram saída `decisions` (ou sem `architecture`).

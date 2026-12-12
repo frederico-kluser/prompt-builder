@@ -36,7 +36,7 @@ export const COMMANDS = [
   'mcp',
   'agents',
   'telemetry',
-  'jev',
+  'decisions',
   'vision',
 ] as const;
 
@@ -89,7 +89,7 @@ const RESUMO: Record<string, string> = {
   mcp: 'servidor MCP por stdio (mesmo binário)',
   agents: 'modo agente: arena de agentes com executor pi',
   telemetry: 'telemetria opt-in e os headers de atribuição enviados ao OpenRouter',
-  jev: 'modo JEV: mede e evolui decisões tipadas (noul/choice/score) em casos rotulados',
+  decisions: 'modo de decisões: mede e evolui decisões tipadas (noul/choice/score) em casos rotulados',
   vision: 'benchmark de visão: elementos clicáveis e ações em imagens de UI 1080p',
 };
 
@@ -132,22 +132,22 @@ const USO: Record<string, string> = {
                            cenário fora da política vira aviso no record)
   --judge-cascade b1,b2:forte  modo econômico: 2 juízes baratos; o forte só
                            nos vereditos em dúvida (fração escalonada no record)
-  --judge-engine jev|llm   motor do juiz (DEFAULT jev: modelo de decisão tipada
-                           com cascata para os juízes nas bandas de baixa
+  --judge-engine decision|llm  motor do juiz (DEFAULT decision: modelo de decisão
+                           tipada com cascata para os juízes nas bandas de baixa
                            confiança; llm = painel de juízes puro)
-  --jev-judge-model <id>   modelo de decisão do juiz JEV (default typesafe/jev-1.13)
+  --judge-decision-model <id>  modelo de decisão do juiz (default liquid/d1.3-ultra)
   --semantic-dedup         dedup semântico dos cenários (embeddings, papel datagen)`,
   vary: `  vary --model <id>        testa variações de prompt num modelo
   vary --config <arq>      usa um arena-config@1 (ver: docs config)
   Comuns: --theme --stages --judge --techniques --budget --dry-run --detach
-  --judge-engine jev|llm   motor do juiz (default jev, com cascata — ver docs compare)
+  --judge-engine decision|llm  motor do juiz (default decision, com cascata — ver docs compare)
   --reference <id>         quem escreve o gabarito — OBRIGATÓRIO (≠ juiz, ≠ --model)
   --require-approved       biblioteca: item não aprovado recusa (exit 3)
   --languages pt-BR,en     idiomas do datagen (opt-in; sem a flag, 100% pt-BR)`,
   train: `  train --model <id>       treina um prompt ao longo de iterações
   train --config <arq>     usa um arena-config@1 (ver: docs config)
   Comuns: --iterations --holdout-ratio --budget --dry-run --detach
-  --judge-engine jev|llm   motor do juiz (default jev, com cascata — ver docs compare)
+  --judge-engine decision|llm  motor do juiz (default decision, com cascata — ver docs compare)
   --reference <id>         quem escreve o gabarito — OBRIGATÓRIO (≠ juiz, ≠ --model)
   --require-approved       biblioteca: item não aprovado recusa (exit 3); sem a flag
                            a run relata curatedKofN e avisa (run.warning); o holdout
@@ -335,23 +335,25 @@ const USO: Record<string, string> = {
   PROMPT_BUILDER_TELEMETRY_URL é o destino do upload.
   PROMPT_BUILDER_NO_ATTRIBUTION=on suprime HTTP-Referer e X-Title — headers de
   atribuição que o gateway envia ao OpenRouter (dado partilhado com terceiro).`,
-  jev: `  jev validate <arq> [--strict] [--spec <cfg>]
+  decisions: `  decisions validate <arq> [--strict] [--spec <cfg>]
            lint offline de jev-config@1, DecisionsRequest cru ou dataset (sem key, sem custo)
-  jev example [--kind triagem|guardrail|roteamento] [--mode eval|compare|train] [-o <arq>]
-  jev models               catálogo de modelos de decisão (público; preço de entrada)
-  jev import --from <csv|jsonl|json> [--spec <cfg>] [-o <casos.jsonl>]
-  jev run -c <arq> --budget <usd|none> [--mode eval|compare|train] [--repeats N]
+  decisions example [--kind triagem|guardrail|roteamento] [--mode eval|compare|train] [-o <arq>]
+  decisions models         catálogo de modelos de decisão (público; preço de entrada)
+  decisions import --from <csv|jsonl|json> [--spec <cfg>] [-o <casos.jsonl>]
+  decisions run -c <arq> --budget <usd|none> [--mode eval|compare|train] [--repeats N]
           [--dry-run] [--emit-cells] [--allow-pii] [--allow-concurrent] [--strict]
-  jev eval -c <arq> | jev compare -c <arq> | jev train -c <arq>
+  decisions eval -c <arq> | decisions compare -c <arq> | decisions train -c <arq>
            atalhos de \`run\` que fixam --mode (mesmas flags)
-  jev list [--kind run|session] (teto 50; --all/--limit N) | show <id> [--full]
-  jev report <id> [--json | --markdown <arq>] [--requests-per-month N]
-  jev export <id> [--request] [-o <arq>] [--override "<motivo>"]
+  decisions list [--kind run|session] (teto 50; --all/--limit N) | show <id> [--full]
+  decisions report <id> [--json | --markdown <arq>] [--requests-per-month N]
+  decisions export <id> [--request] [-o <arq>] [--override "<motivo>"]
            handoff da definição campeã (DecisionsRequest + política por pergunta);
            holdout regredido BLOQUEIA (exit 10) salvo --override
-  jev techniques           operadores do modo + as 19 técnicas de prompt LLM no Jev
-  Alias: \`decisions\`. Exit 6 = inconclusiva; 7 = parcial por orçamento; 3 = config,
-  lint, dataset, recusa LGPD/PII ou definição recusada pela API (400).`,
+  decisions techniques     operadores do modo + as 19 técnicas de prompt LLM no modo
+  Modelo de decisão default: liquid/d1.3-ultra. O antigo comando \`jev\` foi removido
+  (falha com exit 2 e a troca); formatos jev-*@1 e eventos jev.* continuam.
+  Exit 6 = inconclusiva; 7 = parcial por orçamento; 3 = config, lint, dataset,
+  recusa LGPD/PII ou definição recusada pela API (400).`,
   vision: `  vision run --models <a,b> --budget <usd|none> [--tasks map,action]
           [--benchmark grounding|resolution|grid|matrix] [--provider <nome>]
           [--resolutions 1920x1080,1280x720,960x540,640x360]

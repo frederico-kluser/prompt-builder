@@ -187,7 +187,7 @@ export function wireQuestionsOf(spec: JevSpec, qids?: readonly string[]): Record
   return out;
 }
 
-/** O corpo inteiro (o `jev export --request` e o `jev.mjs ask --file` consomem isto). */
+/** O corpo inteiro (o `decisions export --request` e o `jev.mjs ask --file` consomem isto). */
 export function buildDecisionsRequest(
   spec: JevSpec,
   state: JevState,
@@ -204,7 +204,7 @@ export function buildDecisionsRequest(
 
 /**
  * Spec a partir de um `DecisionsRequest` cru (import de `evals.json` da skill,
- * `jev validate` num corpo de requisição). Perguntas na ordem do mapa.
+ * `decisions validate` num corpo de requisição). Perguntas na ordem do mapa.
  */
 export function specFromWireQuestions(
   questions: Record<string, unknown>,

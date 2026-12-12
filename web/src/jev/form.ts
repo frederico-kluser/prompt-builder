@@ -425,7 +425,7 @@ export const JEV_BUDGET_REQUIRED_MESSAGE =
 export function draftProblems(d: JevDraft, issues: readonly JevLintIssue[], opts: { hasKey: boolean }): JevProblem[] {
   const out: JevProblem[] = [];
   if (Object.keys(d.spec.questions).length === 0) out.push({ step: 'decisao', text: 'Adicione ao menos uma pergunta à definição.' });
-  if (d.cases.length === 0) out.push({ step: 'casos', text: 'Importe ou cole os casos rotulados (o modo JEV mede contra o rótulo-ouro).' });
+  if (d.cases.length === 0) out.push({ step: 'casos', text: 'Importe ou cole os casos rotulados (o modo de decisões mede contra o rótulo-ouro).' });
   const vistos = new Set<string>();
   for (const i of issues) {
     if (i.level !== 'error') continue;

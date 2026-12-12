@@ -29,10 +29,15 @@ import type {
 import { DEFAULT_BANDS, DEFAULT_SCORE_TOLERANCE, DEFAULT_TARGET_PRECISION } from './scoring.js';
 import { assignSplits, datasetHash, parseJevDataset, splitCounts } from './dataset.js';
 import { isPlainObject } from './wire.js';
+import { DECISION_MODEL_DEFAULT } from '../judgeEngine.js';
 
 export const JEV_CONFIG_FORMAT = 'jev-config@1';
-/** Modelo de decisão default (versão FIXADA: limiares calibrados precisam de snapshot estável — J14). */
-export const DEFAULT_DECISION_MODEL = 'typesafe/jev-1.13';
+/**
+ * Modelo de decisão default: `liquid/d1.3-ultra` (LiquidAI; o JEV saiu do
+ * produto). Versão FIXADA: limiares calibrados precisam de snapshot estável —
+ * J14. Fonte única em src/engine/judgeEngine.ts (o juiz usa o mesmo).
+ */
+export const DEFAULT_DECISION_MODEL = DECISION_MODEL_DEFAULT;
 /** Operadores da v1 do treino (crítica C/1c): os demais ficam para depois. */
 export const JEV_TRAIN_OPERATORS_V1: readonly JevOperatorId[] = ['add_examples', 'add_not_for', 'describe_option', 'literalize'];
 /** Abaixo disto o `calib` vira o próprio `train` (com aviso) — não há casos para separar. */
@@ -245,7 +250,7 @@ export function applySpecPatch(base: JevSpec, patch: z.infer<typeof specPatchSch
 // Competidores
 // ---------------------------------------------------------------------------
 
-/** Rótulo curto de um modelo (`typesafe/jev-1.13` → `jev-1.13`). */
+/** Rótulo curto de um modelo (`liquid/d1.3-ultra` → `d1.3-ultra`). */
 export function shortModel(id: string): string {
   const s = id.replace(/^~/, '');
   return s.includes('/') ? s.slice(s.indexOf('/') + 1) : s;
@@ -295,7 +300,7 @@ export function buildContestants(cfg: JevConfigFile, specs: readonly JevSpec[]):
 // ---------------------------------------------------------------------------
 
 export interface ResolveOptions {
-  /** O verbo do CLI (`jev eval|compare|train`) sobrescreve `mode`. */
+  /** O verbo do CLI (`decisions eval|compare|train`) sobrescreve `mode`. */
   mode?: JevMode;
   repeats?: number;
   /** Casos JÁ carregados (CLI leu `cases.path`); ausente = casos inline do config. */

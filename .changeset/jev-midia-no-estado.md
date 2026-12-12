@@ -2,7 +2,7 @@
 "prompt-builder-cli": minor
 ---
 
-Modo JEV com **mídia no estado**: `{type:'image_url', image_url:{url:'data:image/png;base64,…'}}`
+Modo de decisões (o antigo modo JEV) com **mídia no estado**: `{type:'image_url', image_url:{url:'data:image/png;base64,…'}}`
 atravessa `state` como está e a comparação de SOMs de imagem funciona de ponta a
 ponta. O motor deixou de contar o Data URL como texto (chars/4): o Base64 sai da
 conta e entra uma **estimativa visual por área** (~área/750, máx. 4096; 1800 sem
@@ -19,7 +19,7 @@ continua a vir de `usage.cost`. Consequências:
   catálogo — perfil genérico. Códigos novos: `state.media_axis`, `state.media_size`,
   `state.media_mime`, `state.media_count`, `state.media_position`,
   `state.media_unsupported`, `state.media_invalid`, `state.media_unmeasured`;
-- doc de agente em `agent-docs/jev.md` (posição, limites, ouro de UI do DOM e a
+- doc de agente em `agent-docs/decisions.md` (posição, limites, ouro de UI do DOM e a
   regra presença≠localização) e regressões em `test/jev-media.test.ts`.
 
 Motivação medida: uma comparação de sete SOMs em 28 casos de UI estimava

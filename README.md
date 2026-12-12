@@ -93,7 +93,7 @@ Opções: `--no-build`, `--no-bin`, `--no-plannotator`, `--target <dir>` (repet�
 - **sem instalar nada**: `npx prompt-builder-cli docs --list`, `docs <tópico>` e `skill`.
 
 A skill ([`skills/prompt-builder/SKILL.md`](./skills/prompt-builder/SKILL.md)) ensina o agente a
-operar o benchmark **sem interface web** — orçamento, `--dry-run`, NDJSON, MCP, modo agente, JEV,
+operar o benchmark **sem interface web** — orçamento, `--dry-run`, NDJSON, MCP, modo agente, decisões,
 `sessions report`, exit codes — apontando para as docs embarcadas em vez de as duplicar. O primeiro
 passo dela é o [`where.sh`](./skills/prompt-builder/where.sh): chamado pelo symlink de qualquer
 agente, ele segue o link até a pasta **real** e diz onde o projeto está no disco, que comando do
@@ -133,21 +133,23 @@ graça; um job que passa do prazo (`ttlSeconds`, padrão 2 h) também.
   não), painel por maioria simples e finais com duelos nas duas ordens. O juiz listwise é o fallback
   do compare clássico. **Modo econômico** (`--judge-cascade barato1,barato2:forte`): dois juízes
   baratos votam e o forte só julga os vereditos em dúvida.
-- **Juiz JEV por default** — o **modelo de decisão** (Jev, da TypeSafe) julga cada resposta com uma
-  pergunta tipada (`choice` resolve/parcial/não) mais uma pergunta por critério da rubrica, com
-  probabilidades calibradas e motivo determinístico; o que ficar fora da banda `auto` **escala para
-  os juízes LLM** (cascata), e indisponibilidade (ex.: área LGPD sensível, onde o Jev não é ZDR)
-  cai no painel automaticamente. `--judge-engine llm` volta ao painel clássico;
-  `--jev-judge-model` troca o modelo de decisão (`docs config`, seção `judging`).
+- **Juiz de decisão por default** — um **modelo de decisão** (`liquid/d1.3-ultra`, da LiquidAI)
+  julga cada resposta com uma pergunta tipada (`choice` resolve/parcial/não) mais uma pergunta por
+  critério da rubrica, com probabilidades calibradas e motivo determinístico; o que ficar fora da
+  banda `auto` **escala para os juízes LLM** (cascata), e indisponibilidade (ex.: área LGPD
+  sensível, fora da allowlist ZDR) cai no painel automaticamente. `--judge-engine llm` volta ao
+  painel clássico; `--judge-decision-model` troca o modelo de decisão (`docs config`, seção
+  `judging`). O JEV (TypeSafe) saiu do produto: `--judge-engine jev`, `--jev-judge-model`,
+  `judging.jev` e o comando `jev` falham com a troca a fazer.
 - **Relatório de ciclos do treino** — quanto o prompt melhorou (original × campeão, por ciclo e no
   holdout) e quanto a mudança muda o custo **por chamada**. Está no CLI (`sessions report`), no MCP
   (`get_session_report`), na API (`GET /v1/benchmark/sessions/:id/report`) e na tela
   `/training/:id/report`; a versão rica sai pela skill `plannotator-visual-explainer`, entregue com
   `plannotator annotate`.
-- **Modo JEV (decisões tipadas)** — mede e evolui definições de decisão `noul` / `choice` / `score`
-  do Jev e de outros modelos de decisão em casos rotulados: calibração, bandas de confiança, custo
-  por decisão e cascata com LLM. `prompt-builder jev …` no terminal; seletor **LLM | JEV** na Nova
-  run.
+- **Modo de decisões (decisões tipadas)** — mede e evolui definições de decisão `noul` / `choice` /
+  `score` de modelos de decisão (default `liquid/d1.3-ultra`) em casos rotulados: calibração, bandas
+  de confiança, custo por decisão e cascata com LLM. `prompt-builder decisions …` no terminal;
+  seletor **LLM | Decisões** na Nova run.
 - **Modo agente** — agentes de código (executor `pi`, sala limpa, container opcional) resolvendo
   tarefas verificadas por oráculo: `agents doctor` / `agents run` (`docs agents`).
 - **Custo medido e orçamento honesto** — o gasto sai de `usage.cost` (o valor cobrado), por papel.
@@ -189,7 +191,7 @@ documentação em `docs/`/`TELAS.md` foi consolidada na memória em 2026-09-26.)
 - [Como funciona (visão geral)](#como-funciona-visão-geral)
 - [Os três modos](#os-três-modos)
 - [Relatório de ciclos do treino](#relatório-de-ciclos-do-treino)
-- [Modo JEV (decisões tipadas)](#modo-jev-decisões-tipadas)
+- [Modo de decisões (decisões tipadas)](#modo-de-decisões-decisões-tipadas)
 - [Benchmark de visão (UI grounding)](#benchmark-de-visão-ui-grounding)
 - [Os papéis dos modelos](#os-papéis-dos-modelos)
 - [Conformidade LGPD (allowlist por endpoint)](#conformidade-lgpd-allowlist-por-endpoint)
@@ -240,7 +242,7 @@ flowchart LR
    temp-0 é gerado por cenário, o juiz classifica cada resposta isoladamente contra ele
    (**resolve / parcial / não**, com explicação de 1 frase; com 2+ juízes vale a **maioria
    simples**, e painel dividido é **empate técnico**, nunca arredondado para cima). O **motor do
-   juiz** é por default o **JEV** (modelo de decisão tipada, milissegundos por resposta): o veredito
+   juiz** é por default um **modelo de decisão** (`liquid/d1.3-ultra`, milissegundos por resposta): o veredito
    vem com probabilidades, e o que ficar na banda de baixa confiança escala para os juízes LLM
    (`--judge-engine llm` desliga e usa só o painel). Sem gabarito
    (ou no compare clássico), cai no **juiz listwise** clássico: ordena as respostas às cegas e dá o
@@ -324,26 +326,29 @@ sem se enganar: `prompt-builder docs report`.
 
 ---
 
-## Modo JEV (decisões tipadas)
+## Modo de decisões (decisões tipadas)
 
-Para classificação, roteamento, triagem, guardrail e scoring em alto volume, o modo **JEV** mede e
-evolui **definições de decisão** (`noul` = sim/não, `choice` = 1 de N, `score` = régua ordenada) do
-Jev (TypeSafe) e de outros modelos de decisão, em casos **rotulados**: acurácia, Brier, ECE,
-bandas de confiança, custo e latência por decisão, comparação com um LLM e cascata (o Jev decide o
-que cai na banda de confiança e escala o resto). Formato próprio `jev-config@1`.
+Para classificação, roteamento, triagem, guardrail e scoring em alto volume, o **modo de decisões**
+mede e evolui **definições de decisão** (`noul` = sim/não, `choice` = 1 de N, `score` = régua
+ordenada) de modelos de decisão — default **`liquid/d1.3-ultra`** (LiquidAI; o JEV da TypeSafe saiu
+do produto) — em casos **rotulados**: acurácia, Brier, ECE, bandas de confiança, custo e latência
+por decisão, comparação com um LLM e cascata (o modelo de decisão decide o que cai na banda de
+confiança e escala o resto). Formato próprio `jev-config@1` (o nome do formato ficou, por
+compatibilidade).
 
-- **Web:** o seletor **LLM | JEV** no topo da Nova run (`/new?tipo=jev` abre direto); o motor roda
-  na aba e os records ficam no IndexedDB. Se a rede bloquear o endpoint, o mesmo JSON roda no
-  terminal e volta por «Histórico → JEV → Importar do terminal».
-- **CLI:** `prompt-builder jev validate|example|models|import|run|eval|compare|train|list|show|report|export|techniques`
-  (alias `decisions`); `jev validate` e `--dry-run` não gastam.
+- **Web:** o seletor **LLM | Decisões** no topo da Nova run (`/new?tipo=jev` abre direto); o motor
+  roda na aba e os records ficam no IndexedDB. Se a rede bloquear o endpoint, o mesmo JSON roda no
+  terminal e volta por «Histórico → Decisões → Importar do terminal».
+- **CLI:** `prompt-builder decisions validate|example|models|import|run|eval|compare|train|list|show|report|export|techniques`;
+  `decisions validate` e `--dry-run` não gastam. O antigo `prompt-builder jev …` foi removido e
+  falha (exit 2) apontando o `decisions` equivalente.
 - **MCP:** as tools existentes aceitam `jev-config@1` (`start_run`, `estimate_cost`, `get_result`, `list_models`).
-- **O Jev também é o juiz default** dos três modos de benchmark: cada resposta vira uma decisão
-  tipada (veredito + critérios da rubrica) e o que o Jev deixa em dúvida escala para os juízes LLM
-  — ver "Juiz JEV por default" acima e `docs config` (seção `judging`).
+- **O modelo de decisão também é o juiz default** dos três modos de benchmark: cada resposta vira
+  uma decisão tipada (veredito + critérios da rubrica) e o que ele deixa em dúvida escala para os
+  juízes LLM — ver "Juiz de decisão por default" acima e `docs config` (seção `judging`).
 
-O Jev não é ZDR: em área LGPD sensível o modo fica indisponível. Contrato completo:
-`prompt-builder docs jev`.
+A allowlist ZDR do produto não cobre modelos de decisão: em área LGPD sensível o modo fica
+indisponível. Contrato completo: `prompt-builder docs decisions`.
 
 ---
 
@@ -403,6 +408,7 @@ Toda run tem **modelos de apoio** (gerador + juiz) além dos participantes:
 | **Participante** | compare: **≥2** (ou 2–12 configs); variation/training: **1** (+ variações) | Respondem ao cenário e disputam o ranking | `competitorModelIds[]` / `competitorConfigs[]` / `contestantModelId` |
 | **Gerador (datagen)** | exatamente **1** | Inventa os cenários (pergunta + contexto + maxTokens) | `datagenModelId` |
 | **Juiz** | **1 ou mais** (ou a cascata: 2 baratos + 1 forte) | Vereditos vs gabarito + duelos das finais (ou ranking listwise, no fallback) | `judgeModelIds[]` · `judgeCascade` (`--judge-cascade`) |
+| **Juiz de decisão** | 1 (default `liquid/d1.3-ultra`; o motor default) | Decide cada veredito como decisão tipada; o que fica fora da banda `auto` escala para os **Juízes** acima | `judgeEngine` (`decision` \| `llm`) · `decisionJudge.decisionModelId` (`--judge-decision-model`, `judging.decision.model`) |
 | **Referência (gabarito)** | 1 (**obrigatório** em variation/training; em compare o default = 1º juiz) | Gera a resposta de referência temp-0 por cenário | `referenceModelId` |
 | **Optimizer** | 1 (variation/training) | Reescreve prompts aplicando técnicas | `optimizerModelId` (default = `datagenModelId`) |
 
@@ -627,12 +633,12 @@ todas as etapas (`applyScoreboard`); o heatmap mostra a posição.
   fonte única em `src/` (re-exportados por shim) e os pares com seam divergente são mirrors
   vigiados por `test/engine-sync.test.ts`.
 - **IndexedDB** (`web/src/idb.ts`, db `prompt-builder` **v3**: runs, sessões, biblioteca de prompts
-  e os records do modo JEV).
+  e os records do modo de decisões).
 
 **Integração externa**
 
 - **OpenRouter** — gateway único para todos os modelos. Catálogo + preços via `GET /models`
-  (público); geração via `POST /chat/completions`; decisões do modo JEV via o endpoint de decisões;
+  (público); geração via `POST /chat/completions`; decisões (modo de decisões e juiz de decisão) via o endpoint de decisões;
   validação de key via `GET /key`. `/models` e `/endpoints/zdr` são **públicos**.
 
 ---
@@ -658,8 +664,9 @@ prompt-builder/
 │  ├─ lgpd.ts / library.ts / registry.ts / storage.ts / types.ts
 │  ├─ engine/                # Núcleos PUROS (fonte única p/ Node e navegador): lgpdCore, pii,
 │  │                         #   sensitiveRouting, sessionReport(+Html), trainingPolicy, bestOfK,
-│  │                         #   calibration, roleSeparation, verdictCache, jev/ (motor JEV), …
-│  ├─ jev/                   # Persistência Node + job/MCP do modo JEV
+│  │                         #   calibration, roleSeparation, verdictCache, jev/ (motor de decisões), …
+│  ├─ decisionJudge.ts       # Juiz de decisão (default liquid/d1.3-ultra) + cascata ao painel LLM
+│  ├─ jev/                   # Persistência Node + job/MCP do modo de decisões
 │  ├─ agent/                 # Modo agente: executor pi, sala limpa, container, oráculo, dossiê
 │  └─ data/                  # JSON estático VERSIONADO (lgpd-compliance, lgpd-allowlist.generated)
 │
@@ -668,10 +675,10 @@ prompt-builder/
 │     ├─ main.tsx            # Rotas: /new, /runs, /runs/:id, /training/:id(/report), /jev/…, /prompts, /settings
 │     ├─ api.ts / backend.ts # Fachada do motor na aba + leitura do backend self-host (somente leitura)
 │     ├─ engine/             # Motor no navegador (shims + mirrors do src/)
-│     ├─ jev/                # Modo JEV na aba (store IndexedDB v3, import do terminal)
+│     ├─ jev/                # Modo de decisões na aba (store IndexedDB v3, import do terminal)
 │     ├─ idb.ts / index.css  # IndexedDB v3 · tokens de tema
 │     ├─ components/         # AppShell, GuidedSetup, ModelSelector, KeySetup, RunNarrative, … (+ ui/ e motion-ui/ do CLI)
-│     └─ pages/              # NewBenchmark (LLM | JEV) → NewRun, RunsList, RunView, TrainingView,
+│     └─ pages/              # NewBenchmark (LLM | Decisões) → NewRun, RunsList, RunView, TrainingView,
 │                            #   TrainingReport, PromptsPage, Settings, jev/*
 │
 ├─ agent-docs/               # Docs embarcadas no pacote (`prompt-builder docs <tópico>`)
@@ -980,7 +987,7 @@ Runs em `data/runs/<id>.json` e sessões de treino em `data/sessions/<id>.json` 
   (`markOrphansAsAborted`).
 - **No navegador:** runs e sessões criadas **na UI** rodam na aba e vivem no **IndexedDB**
   (`web/src/idb.ts`, db `prompt-builder` **v3**); servida pelo backend, a SPA também **lê** (só
-  leitura) as runs/sessões do servidor. A v3 acrescentou as stores do modo JEV (`jevRuns`,
+  leitura) as runs/sessões do servidor. A v3 acrescentou as stores do modo de decisões (`jevRuns`,
   `jevSessions`, `jevSummaries`).
 - **Biblioteca de prompts:** prompts salvos (campeões de treino/variação) vivem **só no cliente**,
   na store `prompts` do IndexedDB (`web/src/engine/promptStore.ts`), com versionamento por texto

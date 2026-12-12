@@ -19,7 +19,7 @@
 import { idbGet, idbGetAll, idbWrite, type IdbDurability } from '../idb';
 import { reportWriteFailure, reportWriteSuccess } from '../storageHealth';
 import { emitEvent, emitSessionEvent } from './events';
-import { normalizeRunRecord } from './normalize';
+import { migrateLegacyJudgeConfig, normalizeRunRecord } from './normalize';
 import type { RunRecord, SessionRecord } from './types';
 
 export interface SaveOpts {
@@ -124,7 +124,10 @@ export async function loadRun(id: string): Promise<RunRecord | null> {
 }
 
 export async function loadSession(id: string): Promise<SessionRecord | null> {
-  return (await idbGet<SessionRecord>('sessions', id)) ?? null;
+  const s = (await idbGet<SessionRecord>('sessions', id)) ?? null;
+  // Sessão gravada quando o juiz se chamava JEV (espelho de src/storage.ts).
+  if (s) migrateLegacyJudgeConfig(s.config);
+  return s;
 }
 
 export async function listRuns<T = unknown>(): Promise<T[]> {

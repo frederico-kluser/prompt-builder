@@ -136,15 +136,15 @@ export interface ArenaFormState {
   finalists: number;
   twoPassJudge: boolean;
   /**
-   * Motor do juiz (Juízes › Motor do juiz): `jev` (DEFAULT — modelo de decisão
-   * tipada, com cascata para o painel LLM) ou `llm` (painel puro).
+   * Motor do juiz (Juízes › Motor do juiz): `decision` (DEFAULT — modelo de
+   * decisão tipada, com cascata para o painel LLM) ou `llm` (painel puro).
    */
-  judgeEngine: 'jev' | 'llm';
+  judgeEngine: 'decision' | 'llm';
   /**
-   * Config do juiz JEV (`judging.jev`): modelo de decisão + bandas de ação.
-   * `null` = defaults do motor (`typesafe/jev-1.13`, auto 0,90 / hitl 0,50).
+   * Config do juiz de decisão (`judging.decision`): modelo de decisão + bandas.
+   * `null` = defaults do motor (`liquid/d1.3-ultra`, auto 0,90 / hitl 0,50).
    */
-  jevJudge: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean } | null;
+  decisionJudge: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean } | null;
   maxOutputTokens: string;
   timeoutMs: number;
   concurrency: number;
@@ -202,9 +202,9 @@ export function defaultArenaFormState(): ArenaFormState {
     duelsOn: true,
     finalists: DEFAULT_FINALISTS,
     twoPassJudge: false,
-    // Juiz JEV é o DEFAULT em todos os modos (o painel LLM vira escalada).
-    judgeEngine: 'jev',
-    jevJudge: null,
+    // Juiz de decisão é o DEFAULT em todos os modos (o painel LLM vira escalada).
+    judgeEngine: 'decision',
+    decisionJudge: null,
     maxOutputTokens: String(DEFAULT_MAX_OUTPUT_TOKENS),
     timeoutMs: 60000,
     concurrency: 8,
@@ -336,14 +336,22 @@ export const ARENA_FIELD_HANDLING: Record<string, ArenaFieldHandling> = {
   finalists: { kind: 'ui', control: 'Avançado › Finalistas' },
   'judging.reference': { kind: 'json-only', status: 'aplicado', note: 'força ligar/desligar o julgamento por gabarito (sem ele: default do modo)' },
   'judging.passes': { kind: 'ui', control: 'Avançado › Juiz em 2 ordens' },
-  // Juiz JEV (motor de julgamento): o segmentado da seção Juízes decide o
-  // motor (default `jev`); modelo de decisão e bandas vêm do arquivo JSON
-  // (round-trip pelo estado, aplicados na run pelo CLI e pela SPA).
-  'judging.engine': { kind: 'ui', control: 'Avançado › Motor do juiz (Jev | LLM)' },
-  'judging.jev.model': { kind: 'json-only', status: 'aplicado', note: 'modelo de decisão do juiz JEV (default `typesafe/jev-1.13`, snapshot fixado)' },
-  'judging.jev.autoBand': { kind: 'json-only', status: 'aplicado', note: 'limiar da banda `auto` do juiz JEV (0–1; default 0,90)' },
-  'judging.jev.hitlBand': { kind: 'json-only', status: 'aplicado', note: 'limiar da banda `hitl` do juiz JEV (0–1; default 0,50)' },
-  'judging.jev.rubricQuestions': { kind: 'json-only', status: 'aplicado', note: 'decompõe a rubrica em perguntas por critério no juiz JEV (default true)' },
+  // Juiz de decisão (motor de julgamento): o segmentado da seção Juízes decide
+  // o motor (default `decision`); modelo de decisão e bandas vêm do arquivo
+  // JSON (round-trip pelo estado, aplicados na run pelo CLI e pela SPA).
+  'judging.engine': { kind: 'ui', control: 'Avançado › Motor do juiz (Decisão | LLM)' },
+  'judging.decision.model': { kind: 'json-only', status: 'aplicado', note: 'modelo de decisão do juiz (default `liquid/d1.3-ultra`, snapshot fixado)' },
+  'judging.decision.autoBand': { kind: 'json-only', status: 'aplicado', note: 'limiar da banda `auto` do juiz de decisão (0–1; default 0,90)' },
+  'judging.decision.hitlBand': { kind: 'json-only', status: 'aplicado', note: 'limiar da banda `hitl` do juiz de decisão (0–1; default 0,50)' },
+  'judging.decision.rubricQuestions': { kind: 'json-only', status: 'aplicado', note: 'decompõe a rubrica em perguntas por critério no juiz de decisão (default true)' },
+  // O JEV saiu do produto: `judging.jev` não está mais no schema. O import da
+  // tela avisa com a troca exata (CLI, MCP e API recusam com `config.removed_key`).
+  'judging.jev': {
+    kind: 'json-only',
+    status: 'ignorado',
+    discontinued: true,
+    note: 'o JEV saiu do produto — Solução: renomeie para `judging.decision` (mesmos campos; default liquid/d1.3-ultra)',
+  },
   'judging.auditable': { kind: 'json-only', status: 'ignorado', note: 'modo auditável (juiz + duelo + gabarito com provedor travado) — aplicado pelo CLI; a tela não repassa' },
   'limits.maxOutputTokens': { kind: 'ui', control: 'Avançado › Máx. tokens por resposta' },
   'limits.timeoutMs': { kind: 'ui', control: 'Avançado › Timeout' },
@@ -719,11 +727,11 @@ export function applyArenaConfigToForm(
   const finalistsCfg = alias(config.finalists, config.training?.finalists, 'finalists');
   if (finalistsCfg !== undefined) s.finalists = finalistsCfg;
   if (config.judging?.passes !== undefined) s.twoPassJudge = config.judging.passes === 2;
-  // Juiz JEV: `judging.engine`/`judging.jev` espelham o arquivo quando vêm;
-  // `undefined` NÃO pisa o estado atual (contrato do apply).
+  // Juiz de decisão: `judging.engine`/`judging.decision` espelham o arquivo
+  // quando vêm; `undefined` NÃO pisa o estado atual (contrato do apply).
   if (config.judging?.engine !== undefined) s.judgeEngine = config.judging.engine;
-  if (config.judging?.jev !== undefined) {
-    s.jevJudge = Object.keys(config.judging.jev).length > 0 ? { ...config.judging.jev } : null;
+  if (config.judging?.decision !== undefined) {
+    s.decisionJudge = Object.keys(config.judging.decision).length > 0 ? { ...config.judging.decision } : null;
   }
   // Clamp na entrada: os inputs têm min/max nativos e um valor fora da faixa
   // faz o browser abortar o submit SEM mensagem — ajustar sim, mas avisando.
@@ -906,10 +914,10 @@ export function exportArenaConfig(s: ArenaFormState): { config: ArenaConfigFile;
     judging: {
       ...(s.refJudgingChoice !== null ? { reference: s.refJudgingChoice } : {}),
       passes: s.twoPassJudge ? 2 : 1,
-      // Juiz JEV: o motor vai SEMPRE explícito (default `jev`) e a config do
-      // modelo/bandas segue quando o usuário a ajustou.
+      // Juiz de decisão: o motor vai SEMPRE explícito (default `decision`) e a
+      // config do modelo/bandas segue quando o usuário a ajustou.
       engine: s.judgeEngine,
-      ...(s.jevJudge ? { jev: { ...s.jevJudge } } : {}),
+      ...(s.decisionJudge ? { decision: { ...s.decisionJudge } } : {}),
     },
     limits: {
       ...(Number.isFinite(maxTok) && maxTok > 0 ? { maxOutputTokens: Math.round(maxTok) } : {}),

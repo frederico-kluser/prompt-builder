@@ -1,7 +1,8 @@
-// Modo JEV — estimativa ANTES de gastar (`jev run --dry-run`, `estimate_cost`
+// Modo de decisões — estimativa ANTES de gastar (`decisions run --dry-run`, `estimate_cost`
 // do MCP, rodapé da UI). É ESTIMATIVA: o dinheiro real sai de `usage.cost`.
 //
-// Modelo de custo do Jev (medido ao vivo): US$ 0,042/Mtok de ENTRADA, saída
+// Modelo de custo dos modelos de decisão (medido ao vivo no liquid/d1.3-ultra e
+// no antigo Jev): US$ 0,042/Mtok de ENTRADA, saída
 // grátis, piso de ~270–400 tokens por request mesmo com estado vazio — o nº de
 // requests pesa mais que o tamanho do estado. Preço vem do catálogo de
 // DECISÕES; sem ele, a constante abaixo (rotulada "estimativa").
@@ -15,7 +16,7 @@ import { projectState, wireQuestionsOf } from './wire.js';
 import { estimateVisualTokens, splitMedia } from './media.js';
 import { renderLlmDecisionMessages } from './llmRender.js';
 
-/** Fallback SÓ da estimativa quando o catálogo de decisões não pôde ser lido (jev-1.13). */
+/** Fallback SÓ da estimativa quando o catálogo de decisões não pôde ser lido (liquid/d1.3-ultra). */
 export const JEV_FALLBACK_PROMPT_PRICE = 0.042e-6;
 /** Expansão desconhecida do corpo pelo provedor (Solar mediu ×2,7 do mesmo corpo). */
 export const JEV_HIGH_FACTOR = 1.5;

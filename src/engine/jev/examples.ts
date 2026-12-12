@@ -1,4 +1,4 @@
-// Modo JEV — exemplos embarcados (`jev example`, "Carregar exemplo" da UI e o
+// Modo JEV — exemplos embarcados (`decisions example`, "Carregar exemplo" da UI e o
 // `docs-lint`). Casos ROTULADOS À MÃO (nunca por IA: o modo mede — D-14).
 //
 //   triagem    — pt-BR, 40 tickets de suporte: time (choice), defeito (noul),
@@ -261,7 +261,7 @@ export function jevExample(kind: JevExampleKind = 'triagem', mode: JevMode = 'ev
   };
   if (mode === 'compare') {
     if (b.variant) cfg.variants = [clone(b.variant)];
-    else cfg.models = { decision: [DEFAULT_DECISION_MODEL, '~typesafe/jev-latest'] };
+    else cfg.models = { decision: [DEFAULT_DECISION_MODEL, 'liquid/d1.2'] };
   }
   if (mode === 'train') {
     const alvo = Object.keys((b.spec as { questions: Record<string, unknown> }).questions)[0];

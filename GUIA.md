@@ -18,7 +18,7 @@ com evidência, não com impressão. O ciclo inteiro tem 4 figuras:
 Tudo corre com um **teto de gasto** que você define: a run para sozinha antes de o passar.
 No treino, o **relatório de ciclos** (§8) mostra quanto o prompt melhorou e quanto a mudança
 muda o custo de cada chamada. Para decisões tipadas em alto volume (classificar, rotear,
-triar), há também o **modo JEV** (§9).
+triar), há também o **modo de decisões** (§9).
 
 ---
 
@@ -49,8 +49,8 @@ modelos funciona sem ela.
 
 ## 3. A configuração guiada
 
-No topo da **Nova run** fica o seletor **LLM | JEV**: *LLM* é o benchmark de modelos e prompts
-descrito aqui; *JEV* é o modo de decisões tipadas (§9). O modo LLM abre por default no
+No topo da **Nova run** fica o seletor **LLM | Decisões**: *LLM* é o benchmark de modelos e prompts
+descrito aqui; *Decisões* é o modo de decisões tipadas (§9). O modo LLM abre por default no
 **Guiado**: 5 passos, uma pergunta de cada vez, em linguagem natural. Nada é obrigatório até ao
 «Iniciar» — o rodapé diz sempre o que falta.
 
@@ -85,7 +85,9 @@ sabe o que quer afinar:
 - **Cenários** — tema, gerador, cenários importados (seed) e o briefing opcional;
 - **Prompts/Modelos** — competidores (ou configs do mesmo modelo com temperatura/esforço
   diferentes), técnicas de prompt × variantes manuais, reescritor;
-- **Juízes** — painel de juízes, modelo de referência (gabarito), juiz em 2 ordens;
+- **Juízes** — painel de juízes, modelo de referência (gabarito), juiz em 2 ordens e o **motor do
+  juiz** (default *Decisão*: o modelo de decisão `liquid/d1.3-ultra` julga cada resposta e só o que
+  fica em dúvida escala para o painel; *LLM* = só o painel);
 - **Avançado** (recolhido por default) — finalistas/duelos, tokens/timeout/concorrência,
   gates do treino (margem mínima, holdout), conformidade LGPD, dado pessoal (só sintético ×
   redigir), filtros de preço e o que só entra por arquivo JSON.
@@ -174,11 +176,11 @@ Plannotator para você anotar.
 
 ---
 
-## 9. Modo JEV (decisões tipadas)
+## 9. Modo de decisões (decisões tipadas)
 
 Para perguntas de **resposta fechada** em alto volume — classificar, rotear, triar, moderar, dar
-uma nota numa régua —, escolha **JEV** no seletor do topo da Nova run (ou abra `/new?tipo=jev`).
-Em vez de gerar texto, o modelo de decisão (Jev, da TypeSafe, e outros) recebe um **estado** e
+uma nota numa régua —, escolha **Decisões** no seletor do topo da Nova run (ou abra `/new?tipo=jev`).
+Em vez de gerar texto, o modelo de decisão (default `liquid/d1.3-ultra`, da LiquidAI, e outros) recebe um **estado** e
 **perguntas tipadas** — *sim/não*, *uma de N opções* ou *nível numa régua* — e devolve
 probabilidades. O modo **mede** essas decisões contra casos que **você rotulou** e pode **evoluir** a
 definição (as instruções e os critérios de cada opção).
@@ -187,14 +189,15 @@ definição (as instruções e os critérios de cada opção).
   por IA não serve — o modo mede contra o ouro.
 - O resultado mostra **acurácia**, **calibração** (Brier, ECE), as **bandas de confiança** (o que
   pode ser decidido sozinho e o que deve escalar), **custo e latência por decisão** e, se quiser, a
-  comparação com um LLM e a **cascata** (o Jev decide o que cai na banda; o LLM, o resto).
+  comparação com um LLM e a **cascata** (o modelo de decisão decide o que cai na banda; o LLM, o resto).
 - Custo típico: frações de centavo por decisão. Com um LLM na run o **teto de gasto** é
   obrigatório.
 - Roda **na aba**. Se a rede bloquear o endpoint de decisões (VPN, bloqueador, rede corporativa), a
   tela mostra o diagnóstico e o caminho reserva: rodar o **mesmo JSON** no terminal
-  (`prompt-builder jev run -c <arquivo>`) e trazer o resultado por «Histórico → JEV → Importar do
-  terminal».
-- O Jev **não** é ZDR: em área LGPD sensível o modo fica indisponível.
+  (`prompt-builder decisions run -c <arquivo>`) e trazer o resultado por «Histórico → Decisões →
+  Importar do terminal».
+- A allowlist ZDR do produto **não** cobre modelos de decisão: em área LGPD sensível o modo fica
+  indisponível.
 
 ---
 
@@ -245,8 +248,8 @@ Tudo o que a interface faz também é dirigível por **CLI/MCP**, de qualquer di
 - **MCP** — `claude mcp add --transport stdio arena -- npx -y prompt-builder-cli mcp`; as runs
   são **jobs** (`start_run` → `run_status` → `get_result`), com `idempotencyKey` obrigatória;
   `get_session_report` traz o relatório de ciclos.
-- **Relatório e JEV no terminal** — `sessions report <id>` (`--html`, `--annotate`) e
-  `jev example|validate|run|train …` (`docs report`, `docs jev`).
+- **Relatório e decisões no terminal** — `sessions report <id>` (`--html`, `--annotate`) e
+  `decisions example|validate|run|train …` (`docs report`, `docs decisions`).
 - **Códigos de saída:** `0` ok · `2` uso · `3` config · `4` auth · `5` sem crédito · `6` run
   inconclusiva · `7` parcial por orçamento · `8` rede · `9` espera esgotada · `10` portão recusou
   (ex.: holdout regredido no handoff) · `130` interrompido.
@@ -267,7 +270,7 @@ Tudo o que a interface faz também é dirigível por **CLI/MCP**, de qualquer di
 | Run “interrompida” ao voltar | A aba que executava fechou/recarregou | Reabra a run no histórico; o parcial está guardado |
 | Treino “convergiu” sem campeã nova | Nenhuma versão ganhou com margem **e** significância | Normal com poucos cenários: suba os cenários (10+) antes de baixar a margem — ou a original já é boa |
 | “Confirmação fraca” / sem holdout | Menos de 20 cenários: a fatia reservada ficaria abaixo de 10 | Suba os cenários; sem holdout o ganho é otimista (o relatório avisa) |
-| JEV: “Esta aba não alcançou o endpoint de decisões” | Rede/VPN/bloqueador barrou a chamada da aba | Rode o mesmo JSON no terminal e use «Importar do terminal» |
+| Decisões: “Esta aba não alcançou o endpoint de decisões” | Rede/VPN/bloqueador barrou a chamada da aba | Rode o mesmo JSON no terminal e use «Importar do terminal» |
 
 Precisa de mais detalhe? [`README.md`](./README.md) tem o motor, a API e a arquitetura; a memória
 CoALA do projeto (`coala.py search`) tem as decisões e pesquisas por trás de cada escolha.

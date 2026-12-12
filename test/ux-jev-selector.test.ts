@@ -167,13 +167,14 @@ describe('(a) seletor LLM | JEV em /new', () => {
     const html = await render('', memoria());
     expect(html).toContain('aria-label="Tipo de benchmark"');
     expect(html).toContain('data-value="llm"');
-    expect(html).toContain('JEV (decisões)');
+    expect(html).toContain('Decisões');
+    expect(html).not.toContain('JEV (decisões)');
     expect(html).toContain('data-bench="llm"');
     expect(html).not.toContain('data-bench="jev"');
     // O guiado LLM continua o mesmo (passo de objetivo + rodapé).
     expect(html).toContain('O que você quer descobrir?');
     expect(html).toContain('Iniciar a run');
-    expect(html).not.toContain('Nova run JEV');
+    expect(html).not.toContain('Nova run de decisões');
     // O seletor vem ANTES do formulário (primeira escolha da página).
     expect(html.indexOf('Tipo de benchmark')).toBeLessThan(html.indexOf('<form'));
   });
@@ -182,8 +183,9 @@ describe('(a) seletor LLM | JEV em /new', () => {
     const html = await render('?tipo=jev', 'throws');
     expect(html).toContain('data-bench="jev"');
     expect(html).not.toContain('data-bench="llm"');
-    expect(html).toContain('Nova run JEV');
+    expect(html).toContain('Nova run de decisões');
     expect(html).toContain('Mede e evolui decisões tipadas');
+    expect(html).toContain('liquid/d1.3-ultra');
   });
 
   it.skipIf(!temWebDeps)('escolha lembrada (pb.benchKind=jev) abre o JEV', async () => {
@@ -213,7 +215,7 @@ describe('(b) Nova run JEV — guiado e completo', () => {
   it.skipIf(!temWebDeps)('guiado: 5 passos, objetivos, exemplos e rodapé', async () => {
     const html = await render('?tipo=jev', memoria());
     for (const passo of ['Objetivo', 'Decisão', 'Casos', 'Participantes', 'Limites e revisão']) expect(html).toContain(passo);
-    expect(html).toMatch(/role="tablist" aria-label="Passos da configuração JEV"/);
+    expect(html).toMatch(/role="tablist" aria-label="Passos da configuração de decisões"/);
     // left#16: o trilho JEV QUEBRA em linhas a 390 px (como o do guiado LLM) —
     // nada de rolagem horizontal escondendo passo/pista de pendência.
     expect(/<div[^>]*role="tablist"[^>]*>/.exec(html)![0]).toContain('flex-wrap');
@@ -222,16 +224,16 @@ describe('(b) Nova run JEV — guiado e completo', () => {
     // Rodapé: pendência (sem casos) + custo + Iniciar.
     expect(html).toContain('Importe ou cole os casos rotulados');
     expect(html).toContain('custo estimado');
-    expect(html).toContain('aria-label="Iniciar a run JEV"');
-    // A expectativa honesta (§1.3): o JEV mede, não promete acurácia de LLM.
-    expect(html).toMatch(/o JEV <strong[^>]*>mede<\/strong>/);
+    expect(html).toContain('aria-label="Iniciar a run de decisões"');
+    // A expectativa honesta (§1.3): o modo de decisões mede, não promete acurácia de LLM.
+    expect(html).toMatch(/o modo de decisões <strong[^>]*>mede<\/strong>/);
   });
 
   it.skipIf(!temWebDeps)('completo (pb.formStyle=complete): 5 seções-âncora, sem abas', async () => {
     const html = await render('?tipo=jev', memoria({ 'pb.formStyle': 'complete' }));
     for (const s of ['objetivo', 'decisao', 'casos', 'participantes', 'limites']) expect(html).toContain(`id="jev-sec-${s}"`);
-    expect(html).not.toMatch(/aria-label="Passos da configuração JEV"/);
-    expect(html).toContain('aria-label="Iniciar a run JEV"');
+    expect(html).not.toMatch(/aria-label="Passos da configuração de decisões"/);
+    expect(html).toContain('aria-label="Iniciar a run de decisões"');
   });
 });
 

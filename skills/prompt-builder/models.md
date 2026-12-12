@@ -1,4 +1,4 @@
-# Modelos sugeridos por papel (defaults do dono, 2026-09-27)
+# Modelos sugeridos por papel (defaults do dono, 2026-09-27; juiz de decisão 2026-12-12)
 
 Listas por ORDEM de preferência. Os defaults da interface e do `config example`
 usam o início de cada lista (juízes = 2 primeiros; compare = os 3 competidores;
@@ -37,9 +37,24 @@ Obrigatório e ≠ juiz ≠ modelo sob teste (IMPL-048). Default sugerido:
 `z-ai/glm-5.3-flash` (o 1º livre quando os juízes são os 2 primeiros e o modelo
 sob teste é o `xiaomi/mimo-v2.6-pro`).
 
-## Motor do juiz (default: JEV)
+## Juiz de decisão — motor do juiz (default: `decision`, 2026-12-12)
 
-- `typesafe/jev-1.13` — snapshot FIXADO (nunca `~typesafe/jev-latest`); troca por
-  `--jev-judge-model`/`judging.jev.model`.
-- A lista de **Juízes** acima vira a camada de ESCALADA: o Jev decide a banda `auto`
-  (confiança ≥ 0,90) e o resto vai para o painel LLM. `--judge-engine llm` = só o painel.
+- `liquid/d1.3-ultra` — modelo de DECISÃO (LiquidAI; `text+image->decisions`,
+  contexto 65.536, US$ 0,042/M tokens de entrada, saída grátis; sem think level:
+  não aceita esforço/temperatura). Snapshot FIXADO (nunca alias `~…-latest`); troca
+  por `--judge-decision-model`/`judging.decision.model`. Alternativa mais barata:
+  `liquid/d1.2`. Liste os modelos de decisão com `decisions models` (o `models show`
+  só conhece o catálogo de chat).
+- A lista de **Juízes** acima vira a camada de ESCALADA: o modelo de decisão decide a
+  banda `auto` (confiança ≥ 0,90) e o resto vai para o painel LLM.
+  `--judge-engine llm` = só o painel.
+- O JEV (`typesafe/jev-*`) saiu do produto: `--judge-engine jev`,
+  `--jev-judge-model`, `judging.jev` e o comando `jev` falham com a troca a fazer.
+
+## Modo de decisões (`decisions …`, default: o 1º)
+1. `liquid/d1.3-ultra` — o `models.decision` default do `jev-config@1`.
+2. `liquid/d1.2` — o 2º do `decisions example --mode compare`.
+
+Em área LGPD sensível os dois papéis de decisão ficam indisponíveis (a allowlist
+ZDR do produto não cobre modelos de decisão): o juiz cai no painel LLM e o modo de
+decisões recusa no pré-voo.

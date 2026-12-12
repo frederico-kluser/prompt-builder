@@ -463,7 +463,7 @@ export function splitCounts(cases: readonly JevCase[]): Record<JevSplit, number>
   return out;
 }
 
-/** Serializa casos em JSONL (o `jev import -o casos.jsonl`). */
+/** Serializa casos em JSONL (o `decisions import -o casos.jsonl`). */
 export function toJsonl(cases: readonly JevCase[]): string {
   return cases.map((c) => JSON.stringify({ id: c.id, state: c.state, expected: c.expected, ...(c.split ? { split: c.split } : {}), ...(c.tags?.length ? { tags: c.tags } : {}), ...(c.language ? { language: c.language } : {}) })).join('\n') + (cases.length ? '\n' : '');
 }

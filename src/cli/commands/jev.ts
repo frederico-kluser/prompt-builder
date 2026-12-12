@@ -1,6 +1,9 @@
-// `prompt-builder jev …` (alias `decisions`) — o MODO JEV no terminal: mede e
-// evolui definições de DECISÃO TIPADA (noul/choice/score) do Jev (e de outros
-// modelos de decisão) em casos rotulados. O motor é o de `src/engine/jev/`
+// `prompt-builder decisions …` — o MODO DE DECISÕES no terminal: mede e evolui
+// definições de DECISÃO TIPADA (noul/choice/score) de modelos de decisão
+// (default `liquid/d1.3-ultra`) em casos rotulados. O antigo comando `jev`
+// foi removido com o JEV (falha alto em src/cli/index.ts, com a troca). Os
+// identificadores de máquina continuam `jev-*@1`/`jev.*` (formatos gravados,
+// eventos NDJSON e códigos de erro — contratos estáveis). O motor é o de `src/engine/jev/`
 // (o mesmo da SPA); aqui só mora o que é de terminal: arquivos, flags,
 // orçamento, guardas de gasto, SIGINT e o contrato de saída (stdout =
 // payload, stderr = narração).
@@ -134,7 +137,7 @@ const issuesText = (issues: readonly JevLintIssue[], n = 4): string =>
 function configError(message: string, issues: readonly JevLintIssue[], code: string, hint?: string): CliError {
   return new CliError(message, EXIT.CONFIG, { issues: issues.slice(0, 50) }, {
     code,
-    hint: hint ?? 'Valide com `prompt-builder jev validate <arquivo>`; `prompt-builder jev example -o jev.json` gera um exemplo válido.',
+    hint: hint ?? 'Valide com `prompt-builder decisions validate <arquivo>`; `prompt-builder decisions example -o decisions.json` gera um exemplo válido.',
   });
 }
 
@@ -151,7 +154,7 @@ async function loadJevConfigFile(file: string): Promise<LoadedJevConfig> {
     const f = isPlainObject(raw) && typeof raw.format === 'string' ? raw.format : 'desconhecido';
     throw new CliError(`"${file}" não é ${JEV_CONFIG_FORMAT} (formato ${f}).`, EXIT.CONFIG, { path: file, format: f }, {
       code: 'jev.config_invalid',
-      hint: '`prompt-builder jev example -o jev.json` gera um jev-config@1 válido.',
+      hint: '`prompt-builder decisions example -o decisions.json` gera um jev-config@1 válido.',
     });
   }
   const p = parseJevConfig(raw);
@@ -177,7 +180,7 @@ async function loadJevConfigFile(file: string): Promise<LoadedJevConfig> {
 function resolveOrThrow(loaded: LoadedJevConfig, opts: { mode?: JevMode; repeats?: number; allowPii?: boolean }): { resolved: ResolvedJevConfig; issues: JevLintIssue[] } {
   const datasetErros = loaded.caseIssues.filter((i) => i.level === 'error');
   if (datasetErros.length) {
-    throw configError(`dataset inválido: ${issuesText(datasetErros)}`, datasetErros, 'jev.dataset_invalid', 'Confira `prompt-builder jev import --from <arquivo> --spec <config>` (erros com linha/coluna).');
+    throw configError(`dataset inválido: ${issuesText(datasetErros)}`, datasetErros, 'jev.dataset_invalid', 'Confira `prompt-builder decisions import --from <arquivo> --spec <config>` (erros com linha/coluna).');
   }
   const r = resolveJevConfig(loaded.cfg, {
     ...(opts.mode ? { mode: opts.mode } : {}),
@@ -221,7 +224,7 @@ async function preflightCompliance(resolved: ResolvedJevConfig): Promise<JevComp
     if (isLgpdPolicyError(err)) {
       throw new CliError(err.message, EXIT.CONFIG, { violations: err.violations }, {
         code: 'lgpd.refused',
-        hint: 'Em área sensível o modo JEV fica indisponível na v1 (nenhum modelo de decisão está na allowlist ZDR). Rode com dados sintéticos em área livre.',
+        hint: 'Em área sensível o modo de decisões fica indisponível na v1 (nenhum modelo de decisão está na allowlist ZDR). Rode com dados sintéticos em área livre.',
       });
     }
     if (isPiiPolicyError(err)) {
@@ -306,9 +309,9 @@ async function cmdRunJev(argv: string[], forcedMode?: JevMode): Promise<number> 
   const { out, values } = ctx;
   const file = values.config ?? parsed.positionals[0];
   if (typeof file !== 'string') {
-    throw new CliError('Uso: prompt-builder jev run -c <jev-config.json> --budget <usd>', EXIT.USAGE, undefined, {
+    throw new CliError('Uso: prompt-builder decisions run -c <jev-config.json> --budget <usd>', EXIT.USAGE, undefined, {
       code: 'usage.missing_config',
-      hint: '`prompt-builder jev example -o jev.json` gera um config de exemplo (com casos inline).',
+      hint: '`prompt-builder decisions example -o decisions.json` gera um config de exemplo (com casos inline).',
     });
   }
   const mode = forcedMode ?? modeOf(values.mode);
@@ -322,7 +325,7 @@ async function cmdRunJev(argv: string[], forcedMode?: JevMode): Promise<number> 
   });
   const resolved: ResolvedJevConfig = { ...r0, ...(budget.kind === 'usd' ? { budgetUsd: budget.usd } : {}) };
   if (budget.kind !== 'usd') delete (resolved as { budgetUsd?: number }).budgetUsd;
-  const label = `jev.${forcedMode ?? 'run'}`;
+  const label = `decisions.${forcedMode ?? 'run'}`;
 
   // --dry-run: a MESMA sequência de recusas da execução real, sem gastar.
   if (values['dry-run'] === true) {
@@ -398,7 +401,7 @@ async function cmdRunJev(argv: string[], forcedMode?: JevMode): Promise<number> 
   const guards: SpendGuards = openSpendGuards({
     dataDir: ctx.dataDir,
     config: jevGuardConfig(resolved),
-    command: `jev ${resolved.mode}`,
+    command: `decisions ${resolved.mode}`,
     models: [...chatCatalog, ...decisionCatalog],
     signal: ac.signal,
     lock: values['allow-concurrent'] !== true,
@@ -425,7 +428,7 @@ async function cmdRunJev(argv: string[], forcedMode?: JevMode): Promise<number> 
   };
   const id = randomUUID();
   guards.lock?.update(resolved.mode === 'train' ? { sessionId: id } : { runId: id });
-  guards.machine.setLabel(`jev ${resolved.mode} ${id}`);
+  guards.machine.setLabel(`decisions ${resolved.mode} ${id}`);
   let run: JevRunRecord | undefined;
   let session: JevSessionRecord | undefined;
   try {
@@ -455,30 +458,30 @@ async function cmdRunJev(argv: string[], forcedMode?: JevMode): Promise<number> 
   }
 
   if (session) {
-    const resumo = { ...summarizeJevSession(session), ...(guards.machine.capHit ? { dailyCapReached: true } : {}), next: `prompt-builder jev report ${session.id}` };
+    const resumo = { ...summarizeJevSession(session), ...(guards.machine.capHit ? { dailyCapReached: true } : {}), next: `prompt-builder decisions report ${session.id}` };
     if (out.isText) renderSessionText(out, session);
     const code = exitFor(session.stoppedReason, session.budgetExhausted);
     out.result(true, label, resumo);
     return code;
   }
   const rec = run!;
-  const resumo = { ...summarizeJevRun(rec), ...(guards.machine.capHit ? { dailyCapReached: true } : {}), next: `prompt-builder jev report ${rec.id}` };
+  const resumo = { ...summarizeJevRun(rec), ...(guards.machine.capHit ? { dailyCapReached: true } : {}), next: `prompt-builder decisions report ${rec.id}` };
   if (out.isText) renderRunText(out, rec);
   if (rec.status === 'error') {
     const recusada = rec.stoppedReason === 'spec-rejected';
-    throw new CliError(rec.error ?? 'run JEV falhou', recusada ? EXIT.CONFIG : EXIT.ERROR, { ...resumo, spentUsd: rec.totalCostUsd }, {
+    throw new CliError(rec.error ?? 'run de decisões falhou', recusada ? EXIT.CONFIG : EXIT.ERROR, { ...resumo, spentUsd: rec.totalCostUsd }, {
       code: recusada ? 'jev.spec_rejected' : 'run.failed',
       hint: recusada
-        ? 'A API recusou a definição (400): veja details.rejected e rode `prompt-builder jev validate` — o gasto até a recusa está em details.spentUsd.'
-        : `Veja \`prompt-builder jev show ${rec.id} --json\`.`,
+        ? 'A API recusou a definição (400): veja details.rejected e rode `prompt-builder decisions validate` — o gasto até a recusa está em details.spentUsd.'
+        : `Veja \`prompt-builder decisions show ${rec.id} --json\`.`,
     });
   }
   const code = exitFor(rec.stoppedReason, rec.budgetExhausted);
   // Orçamento (7) vence inconclusivo (6): o parcial é o desfecho principal.
   if (code === EXIT.OK && rec.status === 'inconclusive') {
-    throw new CliError(`Run JEV ${rec.id} inconclusiva: ${(rec.inconclusiveReasons ?? []).join('; ')}.`, EXIT.INCONCLUSIVE, resumo, {
+    throw new CliError(`Run de decisões ${rec.id} inconclusiva: ${(rec.inconclusiveReasons ?? []).join('; ')}.`, EXIT.INCONCLUSIVE, resumo, {
       code: 'run.inconclusive',
-      hint: `Não conclua com base nela; veja \`prompt-builder jev show ${rec.id} --json\`.`,
+      hint: `Não conclua com base nela; veja \`prompt-builder decisions show ${rec.id} --json\`.`,
     });
   }
   out.result(true, label, resumo);
@@ -523,7 +526,7 @@ async function cmdValidate(argv: string[]): Promise<number> {
   const ctx = buildContext(parsed);
   const { out, values } = ctx;
   const file = parsed.positionals[0];
-  if (!file) throw new CliError('Uso: prompt-builder jev validate <arquivo> [--strict] [--spec <config>]', EXIT.USAGE, undefined, { code: 'usage.missing_file' });
+  if (!file) throw new CliError('Uso: prompt-builder decisions validate <arquivo> [--strict] [--spec <config>]', EXIT.USAGE, undefined, { code: 'usage.missing_file' });
   const strict = values.strict === true;
   let kind: string;
   let issues: JevLintIssue[] = [];
@@ -575,7 +578,7 @@ async function cmdValidate(argv: string[]): Promise<number> {
     out.line(erros.length ? `${erros.length} erro(s): nada seria enviado.` : `OK (${kind}) — ${issues.length} aviso(s)/nota(s).`);
   }
   if (erros.length) throw configError(`${kind} inválido: ${issuesText(erros)}`, issues, 'jev.lint');
-  out.result(true, 'jev.validate', { kind, ok: true, issues, ...resumo });
+  out.result(true, 'decisions.validate', { kind, ok: true, issues, ...resumo });
   return EXIT.OK;
 }
 
@@ -592,11 +595,11 @@ async function cmdExample(argv: string[]): Promise<number> {
   if (typeof values.output === 'string') {
     await fs.writeFile(values.output, texto, 'utf-8');
     out.info(`exemplo gravado em ${values.output}`);
-    out.result(true, 'jev.example', { path: values.output, kind, mode: cfg.mode, cases: (cfg.cases as unknown[]).length });
+    out.result(true, 'decisions.example', { path: values.output, kind, mode: cfg.mode, cases: (cfg.cases as unknown[]).length });
     return EXIT.OK;
   }
   if (out.isText) out.raw(texto);
-  out.result(true, 'jev.example', { kind, config: cfg });
+  out.result(true, 'decisions.example', { kind, config: cfg });
   return EXIT.OK;
 }
 
@@ -605,7 +608,7 @@ async function cmdImport(argv: string[]): Promise<number> {
   const ctx = buildContext(parsed);
   const { out, values } = ctx;
   const from = values.from ?? parsed.positionals[0];
-  if (typeof from !== 'string') throw new CliError('Uso: prompt-builder jev import --from <csv|jsonl|json> [--spec <config>] -o <casos.jsonl>', EXIT.USAGE, undefined, { code: 'usage.missing_file' });
+  if (typeof from !== 'string') throw new CliError('Uso: prompt-builder decisions import --from <csv|jsonl|json> [--spec <config>] -o <casos.jsonl>', EXIT.USAGE, undefined, { code: 'usage.missing_file' });
   const texto = await fs.readFile(from, 'utf-8').catch(() => {
     throw new CliError(`Não consegui ler "${from}".`, EXIT.USAGE, { path: from }, { code: 'usage.file_unreadable' });
   });
@@ -618,7 +621,7 @@ async function cmdImport(argv: string[]): Promise<number> {
   const jsonl = toJsonl(r.cases);
   if (typeof values.output === 'string') await fs.writeFile(values.output, jsonl, 'utf-8');
   else if (out.isText) out.raw(jsonl);
-  out.result(true, 'jev.import', {
+  out.result(true, 'decisions.import', {
     format: r.format,
     cases: r.cases.length,
     issues,
@@ -653,7 +656,7 @@ async function cmdModels(argv: string[]): Promise<number> {
       out.line(`${r.id.padEnd(28)} ctx ${String(r.contextLength ?? '?').padStart(7)}  entrada $${num(r.promptUsdPerMTok, 3)}/Mtok  saída $${num(r.completionUsdPerMTok, 3)}/Mtok  ${r.snapshot ?? ''}${r.alias ? '  (alias: fixe a versão para calibrar)' : ''}`);
     }
   }
-  out.result(true, 'jev.models', { count: rows.length, models: rows });
+  out.result(true, 'decisions.models', { count: rows.length, models: rows });
   return EXIT.OK;
 }
 
@@ -662,13 +665,13 @@ async function cmdTechniques(argv: string[]): Promise<number> {
   const { out } = buildContext(parsed);
   const ops = Object.values(JEV_OPERATORS);
   if (out.isText) {
-    out.line('OPERADORES DO MODO JEV (evolução da definição)');
+    out.line('OPERADORES DO MODO DE DECISÕES (evolução da definição)');
     for (const o of ops) out.line(`  ${o.id.padEnd(17)} ${o.ref.padEnd(4)} ${o.kind.padEnd(13)} ${o.available ? '' : '(adiado) '}${o.what}`);
     out.line('');
-    out.line('AS 19 TÉCNICAS DE PROMPT LLM NO JEV (T = transfere · T± = muda de lugar · NA = não se aplica)');
+    out.line('AS 19 TÉCNICAS DE PROMPT LLM NO MODO DE DECISÕES (T = transfere · T± = muda de lugar · NA = não se aplica)');
     for (const t of JEV_TECHNIQUE_MAP) out.line(`  ${t.id.padEnd(15)} ${t.verdict.padEnd(3)} ${t.jev}`);
   }
-  out.result(true, 'jev.techniques', { operators: ops, techniques: JEV_TECHNIQUE_MAP });
+  out.result(true, 'decisions.techniques', { operators: ops, techniques: JEV_TECHNIQUE_MAP });
   return EXIT.OK;
 }
 
@@ -682,12 +685,12 @@ async function cmdList(argv: string[]): Promise<number> {
   const { out, values } = ctx;
   const kind = values.kind === 'run' || values.kind === 'session' ? values.kind : 'all';
   const todos = await listJevRecords(kind);
-  const rows = limitList(todos, parseListLimit(values), out, 'registros JEV');
+  const rows = limitList(todos, parseListLimit(values), out, 'registros de decisões');
   if (out.isText) {
     for (const r of rows) out.line(`${r.id}  ${r.kind.padEnd(7)} ${r.mode.padEnd(7)} ${r.status.padEnd(12)} ${r.startedAt.slice(0, 19).replace('T', ' ')}  ${usd(r.totalCostUsd)}  ${r.theme}`);
-    if (!rows.length) out.info('nenhuma run/sessão JEV neste data-dir.');
+    if (!rows.length) out.info('nenhuma run/sessão de decisões neste data-dir.');
   }
-  out.result(true, 'jev.list', { items: rows, total: todos.length });
+  out.result(true, 'decisions.list', { items: rows, total: todos.length });
   return EXIT.OK;
 }
 
@@ -695,9 +698,9 @@ async function achar(id: string | undefined, uso: string): Promise<NonNullable<A
   if (!id) throw new CliError(`Uso: ${uso}`, EXIT.USAGE, undefined, { code: 'usage.missing_id' });
   const r = await findJevRecord(id);
   if (!r) {
-    throw new CliError(`Run/sessão JEV "${id}" não encontrada neste data-dir.`, EXIT.USAGE, { id }, {
+    throw new CliError(`Run/sessão de decisões "${id}" não encontrada neste data-dir.`, EXIT.USAGE, { id }, {
       code: 'jev.not_found',
-      hint: '`prompt-builder jev list` mostra as runs e sessões (confira --data-dir).',
+      hint: '`prompt-builder decisions list` mostra as runs e sessões (confira --data-dir).',
     });
   }
   return r;
@@ -707,13 +710,13 @@ async function cmdShow(argv: string[]): Promise<number> {
   const parsed = parse(argv, { full: { type: 'boolean' } });
   const ctx = buildContext(parsed);
   const { out, values } = ctx;
-  const r = await achar(parsed.positionals[0], 'prompt-builder jev show <id> [--full] [--json]');
+  const r = await achar(parsed.positionals[0], 'prompt-builder decisions show <id> [--full] [--json]');
   if (r.kind === 'run') {
     if (out.isText) renderRunText(out, r.rec);
-    out.result(true, 'jev.show', values.full === true ? { kind: 'jev-run', record: r.rec } : summarizeJevRun(r.rec));
+    out.result(true, 'decisions.show', values.full === true ? { kind: 'jev-run', record: r.rec } : summarizeJevRun(r.rec));
   } else {
     if (out.isText) renderSessionText(out, r.rec);
-    out.result(true, 'jev.show', values.full === true ? { kind: 'jev-session', record: r.rec } : summarizeJevSession(r.rec));
+    out.result(true, 'decisions.show', values.full === true ? { kind: 'jev-session', record: r.rec } : summarizeJevSession(r.rec));
   }
   return EXIT.OK;
 }
@@ -722,7 +725,7 @@ async function cmdReport(argv: string[]): Promise<number> {
   const parsed = parse(argv, { markdown: { type: 'string' }, 'requests-per-month': { type: 'string' } });
   const ctx = buildContext(parsed);
   const { out, values } = ctx;
-  const r = await achar(parsed.positionals[0], 'prompt-builder jev report <id> [--json | --markdown <arq>]');
+  const r = await achar(parsed.positionals[0], 'prompt-builder decisions report <id> [--json | --markdown <arq>]');
   const rpm = intOf(values['requests-per-month'], '--requests-per-month', 1, 1e12);
   let report: Record<string, unknown>;
   let md: string;
@@ -739,7 +742,7 @@ async function cmdReport(argv: string[]): Promise<number> {
     await fs.writeFile(values.markdown, md, 'utf-8');
     out.info(`relatório gravado em ${values.markdown}`);
   } else if (out.isText) out.raw(md);
-  out.result(true, 'jev.report', { ...report, ...(typeof values.markdown === 'string' ? { markdownPath: values.markdown } : {}) });
+  out.result(true, 'decisions.report', { ...report, ...(typeof values.markdown === 'string' ? { markdownPath: values.markdown } : {}) });
   return EXIT.OK;
 }
 
@@ -747,7 +750,7 @@ async function cmdExport(argv: string[]): Promise<number> {
   const parsed = parse(argv, { request: { type: 'boolean' }, output: { type: 'string', short: 'o' }, override: { type: 'string' }, contestant: { type: 'string' } });
   const ctx = buildContext(parsed);
   const { out, values } = ctx;
-  const r = await achar(parsed.positionals[0], 'prompt-builder jev export <id> [--request] [-o <arq>] [--override "<motivo>"]');
+  const r = await achar(parsed.positionals[0], 'prompt-builder decisions export <id> [--request] [-o <arq>] [--override "<motivo>"]');
   const override = typeof values.override === 'string' ? values.override : undefined;
   let handoff;
   try {
@@ -777,7 +780,7 @@ async function cmdExport(argv: string[]): Promise<number> {
     await fs.writeFile(values.output, texto, 'utf-8');
     out.info(`handoff gravado em ${values.output}`);
   } else if (out.isText) out.raw(texto);
-  out.result(true, 'jev.export', { ...(typeof values.output === 'string' ? { path: values.output } : {}), handoff: payload });
+  out.result(true, 'decisions.export', { ...(typeof values.output === 'string' ? { path: values.output } : {}), handoff: payload });
   return EXIT.OK;
 }
 
@@ -792,8 +795,8 @@ export async function cmdJev(argv: string[]): Promise<number> {
   // famílias — exit 2 `usage.unknown_subcommand` ANTES de parse/disco/rede, com
   // os aceitos em `details` e "você quis dizer".
   if (sub && !sub.startsWith('-')) {
-    assertKnownSubcommand('jev', sub, JEV_SUBCOMMANDS, {
-      usage: `jev ${JEV_SUBCOMMANDS.join('|')} (ver \`prompt-builder jev --help\`)`,
+    assertKnownSubcommand('decisions', sub, JEV_SUBCOMMANDS, {
+      usage: `decisions ${JEV_SUBCOMMANDS.join('|')} (ver \`prompt-builder decisions --help\`)`,
       aliases: { ls: 'list', get: 'show', lint: 'validate', evaluate: 'eval', catalog: 'models' },
     });
   }
@@ -824,7 +827,7 @@ export async function cmdJev(argv: string[]): Promise<number> {
       return cmdTechniques(rest);
     default:
       throw new CliError(
-        sub ? `Subcomando desconhecido: "jev ${sub}".` : 'Uso: prompt-builder jev <subcomando> — veja `prompt-builder jev --help`.',
+        sub ? `Subcomando desconhecido: "decisions ${sub}".` : 'Uso: prompt-builder decisions <subcomando> — veja `prompt-builder decisions --help`.',
         EXIT.USAGE,
         { subcommands: JEV_SUBCOMMANDS },
         { code: 'usage.unknown_command', hint: `Subcomandos: ${JEV_SUBCOMMANDS.join(', ')}.` },

@@ -29,6 +29,7 @@ import { formatGateSummary, formatSignificance } from '../../stats.js';
 import { holdoutSkipReasonText } from '../../holdout.js';
 import { holdoutSkipReasonOf } from '../../engine/sessionDecision.js';
 import { TRAINING_DEFAULT_STAGES } from '../../engine/trainingPolicy.js';
+import { JEV_ENGINE_REMOVED_MESSAGE } from '../../engine/judgeEngine.js';
 import { CliError, DEFAULT_HINT, EXIT, failAndExit, fmtUsd, renderSpend, toCliError, type Output } from '../output.js';
 import { fatalGatewayErrorFromRecord } from '../../openrouter.js';
 import { effectiveRoleTimeouts } from '../../roleLimits.js';
@@ -117,10 +118,14 @@ const OPTIONS = {
   languages: { type: 'string' },
   // IMPL-115: modo ECONÔMICO do juiz — `barato1,barato2:forte`.
   'judge-cascade': { type: 'string' },
-  // Juiz JEV (DEFAULT): `jev` = modelo de decisão tipada (com cascata para os
-  // `--judge`) | `llm` = painel de juízes puro. Ver `src/jevJudge.ts`.
+  // Juiz de decisão (DEFAULT): `decision` = modelo de decisão tipada (com
+  // cascata para os `--judge`) | `llm` = painel de juízes puro. Ver
+  // `src/decisionJudge.ts`.
   'judge-engine': { type: 'string' },
-  // Modelo de decisão do juiz JEV (default `typesafe/jev-1.13`, snapshot fixado).
+  // Modelo de decisão do juiz (default `liquid/d1.3-ultra`, snapshot fixado).
+  'judge-decision-model': { type: 'string' },
+  // REMOVIDA (o JEV saiu do produto): só existe para falhar com a solução
+  // (`--judge-decision-model`) em vez do genérico "flag desconhecida".
   'jev-judge-model': { type: 'string' },
   // IMPL-063: dedup SEMÂNTICO dos cenários gerados (embeddings; custo no datagen).
   'semantic-dedup': { type: 'boolean' },
@@ -175,14 +180,42 @@ function piiModeFlag(v: unknown): 'redact' | 'synthetic' | undefined {
   });
 }
 
-/** `--judge-engine` validado (uso errado = exit 2, nada gasto). Ausente = `jev` (default). */
-function judgeEngineFlag(v: unknown): 'jev' | 'llm' | undefined {
+/** `--judge-engine` validado (uso errado = exit 2, nada gasto). Ausente = `decision` (default). */
+function judgeEngineFlag(v: unknown): 'decision' | 'llm' | undefined {
   if (v === undefined) return undefined;
-  if (v === 'jev' || v === 'llm') return v;
-  throw new CliError('--judge-engine deve ser "jev" ou "llm".', EXIT.USAGE, { flag: '--judge-engine', value: v }, {
+  if (v === 'decision' || v === 'llm') return v;
+  if (v === 'jev') {
+    throw new CliError(`--judge-engine ${JEV_ENGINE_REMOVED_MESSAGE}`, EXIT.USAGE, { flag: '--judge-engine', value: v }, {
+      code: 'usage.removed_flag_value',
+      hint: 'Troque por `--judge-engine decision` (ou omita: é o default) e, para outro modelo, `--judge-decision-model <id>`.',
+    });
+  }
+  throw new CliError('--judge-engine deve ser "decision" ou "llm".', EXIT.USAGE, { flag: '--judge-engine', value: v }, {
     code: 'usage.invalid_flag_value',
-    hint: '`jev` (default) = modelo de decisão tipada com cascata para os juízes; `llm` = painel de juízes puro.',
+    hint: '`decision` (default) = modelo de decisão tipada (liquid/d1.3-ultra) com cascata para os juízes; `llm` = painel de juízes puro.',
   });
+}
+
+/**
+ * `--judge-decision-model <id>` (modelo de decisão do juiz). A flag antiga
+ * `--jev-judge-model` foi REMOVIDA com o JEV: falha alto (exit 2, nada gasto)
+ * com a troca exata — nunca é aceita nem ignorada em silêncio.
+ */
+function judgeDecisionModelFlag(values: Record<string, unknown>): string | undefined {
+  if (values['jev-judge-model'] !== undefined) {
+    throw new CliError(
+      'a flag --jev-judge-model foi removida (o JEV saiu do produto) — Solução: use --judge-decision-model <id> ' +
+        '(default liquid/d1.3-ultra; `prompt-builder decisions models` lista os modelos de decisão).',
+      EXIT.USAGE,
+      { flag: '--jev-judge-model', value: values['jev-judge-model'] },
+      {
+        code: 'usage.removed_flag',
+        hint: 'Troque `--jev-judge-model <id>` por `--judge-decision-model <id>` (ou omita para o default liquid/d1.3-ultra).',
+      },
+    );
+  }
+  const v = values['judge-decision-model'];
+  return typeof v === 'string' && v.trim() ? v.trim() : undefined;
 }
 
 /**
@@ -565,11 +598,9 @@ export async function buildFromFlags(
       : {}),
     ...(list(values.languages) ? { languages: list(values.languages) } : {}),
     ...(judgeCascadeFlag(values['judge-cascade']) ? { judgeCascade: judgeCascadeFlag(values['judge-cascade']) } : {}),
-    // Juiz JEV (default): ausente = `jev`; `--judge-engine llm` volta ao painel.
+    // Juiz de decisão (default): ausente = `decision`; `--judge-engine llm` volta ao painel.
     ...(judgeEngineFlag(values['judge-engine']) ? { judgeEngine: judgeEngineFlag(values['judge-engine']) } : {}),
-    ...(typeof values['jev-judge-model'] === 'string' && values['jev-judge-model'].trim()
-      ? { jevJudge: { decisionModelId: values['jev-judge-model'].trim() } }
-      : {}),
+    ...(judgeDecisionModelFlag(values) ? { decisionJudge: { decisionModelId: judgeDecisionModelFlag(values) } } : {}),
     ...(values['semantic-dedup'] === true ? { scenarioDedup: { semantic: true } } : {}),
     ...(Object.keys(reasoning).length ? { reasoning } : {}),
     ...(piiModeFlag(values['pii-mode']) ? { piiMode: piiModeFlag(values['pii-mode']) } : {}),
@@ -1195,6 +1226,11 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   // publico antes e so exige a key no fim — e o dry-run roda sem ela.
   const base = buildContext(parsed);
   const { out, values, dataDir } = base;
+  // O JEV saiu do produto: o valor `--judge-engine jev` e a flag
+  // `--jev-judge-model` falham ANTES de ler config ou gastar — com ou sem
+  // `--config` (nunca são aceitos nem ignorados em silêncio).
+  judgeEngineFlag(values['judge-engine']);
+  judgeDecisionModelFlag(values);
   // `command` = o VERBO digitado: so rotula os envelopes de antes da run
   // (pre-voo, 2º Ctrl-C). O que roda — e o `result` — segue o mode do ARQUIVO.
   const command = COMMAND_BY_MODE[mode];

@@ -1,4 +1,4 @@
-// Modo JEV — MÍDIA no `state` (image_url/video_url) e contabilização HONESTA.
+// Modo de decisões — MÍDIA no `state` (image_url/video_url) e contabilização HONESTA.
 //
 // Por que existe: o tokenizador do produto conta CARACTERES (chars/4). Num caso
 // com imagem, o Data URL Base64 tem dezenas de milhares de caracteres — o
@@ -29,7 +29,7 @@ export interface JevMediaPart {
   topLevel: boolean;
 }
 
-/** Limites por ADAPTADOR, não por nome de modelo (documentado em agent-docs/jev.md). */
+/** Limites por ADAPTADOR, não por nome de modelo (documentado em agent-docs/decisions.md). */
 export interface JevMediaProfile {
   id: string;
   /** Imagens aceitas por pedido (null = sem teto conhecido → validação só estrutural). */
@@ -54,6 +54,23 @@ export const UNKNOWN_IMAGE_TOKENS = 1800;
 export const VIDEO_TOKENS_ESTIMATE = 12_000;
 
 export const MEDIA_PROFILES: Readonly<Record<string, JevMediaProfile>> = Object.freeze({
+  /**
+   * Adaptador Liquid (`liquid/d1*` — o `liquid/d1.3-ultra` é o default do
+   * produto): `image_url` SÓ no topo do `state[]` (aninhado = 400), até 8
+   * imagens por pedido, Data URL PNG/JPEG/WebP (http = 400) e o corpo inteiro
+   * ≤ 4,5 MB — o teto por imagem abaixo é o do corpo (guia de decisões
+   * multimodais da OpenRouter).
+   */
+  liquid: {
+    id: 'liquid',
+    maxImages: 8,
+    maxImageBytes: 4_500_000,
+    minAxis: null,
+    maxAxis: null,
+    nested: false,
+    kinds: ['image'],
+    mimes: ['image/png', 'image/jpeg', 'image/webp'],
+  },
   typesafe: {
     id: 'typesafe',
     maxImages: 64,
@@ -90,6 +107,7 @@ export const MEDIA_PROFILES: Readonly<Record<string, JevMediaProfile>> = Object.
 /** Perfil do adaptador para o id do modelo (alias móvel fica no perfil genérico). */
 export function mediaProfileFor(modelId?: string): JevMediaProfile {
   const id = (modelId ?? '').trim();
+  if (/^liquid\/d1(?:[.-][\w.-]*)?$/.test(id)) return MEDIA_PROFILES.liquid;
   if (/^(?:typesafe\/)?jev-(?:1\.1[34])(?:\.0|-\d{8})?$/.test(id)) return MEDIA_PROFILES.typesafe;
   if (id === 'cloudflare/clef-omni') return MEDIA_PROFILES['cloudflare-omni'];
   return MEDIA_PROFILES.generic;

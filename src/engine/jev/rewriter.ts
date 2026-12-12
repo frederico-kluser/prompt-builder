@@ -137,7 +137,7 @@ export function addExamples(
 // Proponente (LLM)
 // ---------------------------------------------------------------------------
 
-export const JEV_REWRITER_SYSTEM_PROMPT = `You edit ONE typed decision question for Jev, a NON-generative decision model (it never writes text; it only picks among the given options/levels and returns probabilities).
+export const JEV_REWRITER_SYSTEM_PROMPT = `You edit ONE typed decision question for a NON-generative decision model (it never writes text; it only picks among the given options/levels and returns probabilities).
 Apply ONLY the operator requested, surgically. Everything else stays byte-identical.
 Hard rules (a violation discards your edit):
 - Keep the question type. Keep EVERY option key of a "choice" exactly (same keys, same set). Keep the NUMBER and ORDER of "score" levels.

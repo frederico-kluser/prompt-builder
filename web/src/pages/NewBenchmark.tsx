@@ -26,7 +26,7 @@ const NewJevRun = lazy(async () => ({ default: (await import('./jev/NewJevRun'))
 
 const HELP: Record<BenchKind, string> = {
   llm: 'Compara modelos e evolui system prompts que geram texto.',
-  jev: 'Mede e evolui decisões tipadas (sim/não, escolha, escala) do Jev em casos rotulados.',
+  jev: 'Mede e evolui decisões tipadas (sim/não, escolha, escala) de modelos de decisão (default liquid/d1.3-ultra) em casos rotulados.',
 };
 
 function storage(): Storage | null {
@@ -71,7 +71,7 @@ export function NewBenchmark() {
               LLM
             </SegmentedToggleOption>
             <SegmentedToggleOption value="jev" className="flex-1 justify-center px-4 py-1.5 text-[13px] whitespace-nowrap">
-              JEV (decisões)
+              Decisões
             </SegmentedToggleOption>
           </SegmentedToggle>
           <p className="text-[13px] text-muted-foreground" data-bench-help={kind}>
@@ -103,7 +103,7 @@ export function NewBenchmark() {
         <div hidden={kind !== 'jev'} data-bench="jev">
           <Suspense
             fallback={
-              <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-5 sm:px-6" role="status" aria-label="Carregando o formulário JEV…">
+              <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-5 sm:px-6" role="status" aria-label="Carregando o formulário de decisões…">
                 <div className="h-10 w-2/3 animate-pulse rounded-lg bg-muted" />
                 <div className="h-72 w-full animate-pulse rounded-xl bg-muted" />
               </div>

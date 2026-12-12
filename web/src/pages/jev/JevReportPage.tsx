@@ -24,7 +24,7 @@ import { CYCLE_DECISION_LABEL } from '../../jev/view';
 
 /**
  * Relatório de CICLOS do treino JEV (`prompt-builder-jev-report@1`, o MESMO
- * que o `jev report` do CLI gera): quanto melhorou (holdout, pareado), quanto
+ * que o `decisions report` do CLI gera): quanto melhorou (holdout, pareado), quanto
  * a mudança mexe no custo de USAR (só tokens de entrada — a saída é grátis),
  * quanto custou otimizar e quando se paga. Baixa em Markdown, HTML e JSON.
  */
@@ -92,7 +92,7 @@ export function JevReportPage() {
   if (s === null || !report) {
     return (
       <Screen wide>
-        <EmptyState>Treino JEV não encontrado neste navegador.</EmptyState>
+        <EmptyState>Treino de decisões não encontrado neste navegador.</EmptyState>
       </Screen>
     );
   }
@@ -188,7 +188,7 @@ export function JevReportPage() {
         </label>
       </div>
       <p className="mt-2 text-[13px] text-muted-foreground">
-        Base: {report.cost.basis}. A saída do Jev é grátis: só os tokens de entrada (rubricas maiores, exemplos, estado) mudam o custo de usar.
+        Base: {report.cost.basis}. A saída do modelo de decisão é grátis: só os tokens de entrada (rubricas maiores, exemplos, estado) mudam o custo de usar.
         {report.cost.paybackRequests !== null && ` A otimização se paga em ${report.cost.paybackRequests.toLocaleString('pt-BR')} requests.`}
         {report.cost.extraUsdPer1kPerPp !== null && ` Custo extra: ${fmtUsd(report.cost.extraUsdPer1kPerPp)} por 1k requests por p.p. de Brier ganho.`}
       </p>

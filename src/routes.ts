@@ -133,7 +133,8 @@ function refuseUnknownKeys(body: unknown, parsed: unknown, res: Response): boole
   if (issues.length === 0) return false;
   res.status(400).json({
     error: unknownKeysMessage(issues),
-    code: 'config.unknown_key',
+    // Chave REMOVIDA (ex.: `jevJudge`, o JEV saiu do produto) não é typo.
+    code: issues.some((i) => i.removed) ? 'config.removed_key' : 'config.unknown_key',
     unknownKeys: issues,
   });
   return true;

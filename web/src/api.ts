@@ -84,19 +84,19 @@ export type {
   JudgeVote,
   VerbosityDiag,
 } from '../../src/types.js';
-// Juiz JEV (modelo de decisão como juiz — src/jevJudge.ts): fonte única em src/types.ts.
+// Juiz de decisão (modelo de decisão como juiz — src/decisionJudge.ts): fonte única em src/types.ts.
 import type {
-  JevJudgeCell,
-  JevJudgeConfig,
-  JevJudgeFallback,
+  DecisionJudgeCell,
+  DecisionJudgeConfig,
+  DecisionJudgeFallback,
   JudgeEngine,
 } from '../../src/types.js';
 export type {
   JudgeEngine,
-  JevJudgeBand,
-  JevJudgeCell,
-  JevJudgeConfig,
-  JevJudgeFallback,
+  DecisionJudgeBand,
+  DecisionJudgeCell,
+  DecisionJudgeConfig,
+  DecisionJudgeFallback,
 } from '../../src/types.js';
 export type { PromptContracts } from '../../src/engine/contracts.js';
 import type { ModelLifecycleSnapshot } from '../../src/engine/modelLifecycle.js';
@@ -355,12 +355,13 @@ export interface RunConfig {
    */
   judgeCascade?: JudgeCascadeConfig;
   /**
-   * Motor de julgamento: `jev` (DEFAULT — modelo de decisão tipada, com cascata
-   * para o painel `judgeModelIds`) ou `llm` (painel puro). Ausente = `jev`.
+   * Motor de julgamento: `decision` (DEFAULT — modelo de decisão tipada, por
+   * padrão `liquid/d1.3-ultra`, com cascata para o painel `judgeModelIds`) ou
+   * `llm` (painel puro). Ausente = `decision`.
    */
   judgeEngine?: JudgeEngine;
-  /** Config do juiz JEV (modelo de decisão, bandas, decomposição de rubrica). */
-  jevJudge?: JevJudgeConfig;
+  /** Config do juiz de decisão (modelo de decisão, bandas, decomposição de rubrica). */
+  decisionJudge?: DecisionJudgeConfig;
   /** Contratos never-break do prompt base (pos-rewriter rejeita o que quebrar). */
   contracts?: PromptContracts;
   /** IMPL-075: modo auditável (juiz + duelo + gabarito com provedor travado) — ver src/types.ts. */
@@ -549,10 +550,10 @@ export interface JudgeResult {
   judges: SingleJudgeResult[];
   blindMap: Record<string, string>;
   rawJudgeText: string;
-  /** Juiz JEV (src/jevJudge.ts): célula de decisão por contestant. */
-  jevByContestant?: Record<string, JevJudgeCell>;
-  /** Fallback do juiz JEV ao painel LLM (LGPD/indisponível). */
-  jevFallback?: JevJudgeFallback;
+  /** Juiz de decisão (src/decisionJudge.ts): célula de decisão por contestant. */
+  decisionByContestant?: Record<string, DecisionJudgeCell>;
+  /** Fallback do juiz de decisão ao painel LLM (LGPD/indisponível). */
+  decisionFallback?: DecisionJudgeFallback;
   inconclusive?: boolean;
 }
 
@@ -590,10 +591,10 @@ export interface ReferenceJudgeResult {
    */
   judgeVotesByContestant?: Record<string, JudgeVote[]>;
   judgeModelId: string;
-  /** Juiz JEV (src/jevJudge.ts): célula de decisão por contestant. */
-  jevByContestant?: Record<string, JevJudgeCell>;
-  /** Fallback do juiz JEV ao painel LLM (LGPD/indisponível). */
-  jevFallback?: JevJudgeFallback;
+  /** Juiz de decisão (src/decisionJudge.ts): célula de decisão por contestant. */
+  decisionByContestant?: Record<string, DecisionJudgeCell>;
+  /** Fallback do juiz de decisão ao painel LLM (LGPD/indisponível). */
+  decisionFallback?: DecisionJudgeFallback;
   inconclusive?: boolean;
 }
 

@@ -26,13 +26,52 @@ export function contestantsFromConfig(config: RunConfig): Contestant[] {
 }
 
 /**
+ * Records/sessões gravados quando o juiz se chamava JEV (o JEV saiu do
+ * produto): `judgeEngine: 'jev'` vira `'decision'` e `jevJudge` vira
+ * `decisionJudge` — mesma semântica, nome novo. Migração-NA-LEITURA (nada é
+ * reescrito em disco); config NOVA com os nomes antigos é recusada no parse,
+ * com a troca (src/engine/judgeEngine.ts, src/configKeys.ts).
+ */
+export function migrateLegacyJudgeConfig<T>(config: T): T {
+  if (!config || typeof config !== 'object') return config;
+  const c = config as Record<string, unknown>;
+  if (c.judgeEngine === 'jev') c.judgeEngine = 'decision';
+  if (c.jevJudge !== undefined) {
+    if (c.decisionJudge === undefined) c.decisionJudge = c.jevJudge;
+    delete c.jevJudge;
+  }
+  return config;
+}
+
+/** Campos do resultado de julgamento com os nomes antigos do juiz (JEV → decisão). */
+function migrateLegacyJudgeResult(judge: any): any {
+  if (!judge || typeof judge !== 'object') return judge;
+  if (!('jevByContestant' in judge) && !('jevFallback' in judge) && !judge.verdictSourceByContestant) return judge;
+  const { jevByContestant, jevFallback, ...rest } = judge;
+  const out: any = { ...rest };
+  const celulas = rest.decisionByContestant ?? jevByContestant;
+  if (celulas && typeof celulas === 'object') {
+    out.decisionByContestant = Object.fromEntries(
+      Object.entries(celulas).map(([k, c]: [string, any]) => [k, c?.source === 'jev' ? { ...c, source: 'decision' } : c]),
+    );
+  }
+  if (rest.decisionFallback === undefined && jevFallback !== undefined) out.decisionFallback = jevFallback;
+  if (rest.verdictSourceByContestant && typeof rest.verdictSourceByContestant === 'object') {
+    out.verdictSourceByContestant = Object.fromEntries(
+      Object.entries(rest.verdictSourceByContestant).map(([k, v]) => [k, v === 'jev' ? 'decision' : v]),
+    );
+  }
+  return out;
+}
+
+/**
  * Migracao-na-leitura: aceita um RunRecord em formato antigo (sem `mode`,
  * `contestants`, `contestantId`, `rankedContestantIds`, etc.) e devolve um
  * RunRecord no formato atual. Em runs antigas, `contestantId === modelId`,
  * entao nada e reescrito em disco — apenas preenchemos os campos derivados.
  */
 export function normalizeRunRecord(raw: any): RunRecord {
-  const config = raw?.config ?? {};
+  const config = migrateLegacyJudgeConfig(raw?.config ?? {});
   const mode: RunMode = raw?.mode ?? config.mode ?? 'compare';
   config.mode = config.mode ?? mode;
   // Retrocompat: juiz unico (judgeModelId: string) -> judgeModelIds: string[].
@@ -153,5 +192,17 @@ function normalizeStage(raw: any): StageRecord {
     };
   }
 
-  return { ...raw, responses, judge, evaluation, live, ...(duels ? { duels } : {}) };
+  // Juiz de decisão (ex-JEV): células, fallback e origem `jev` → `decision`.
+  judge = migrateLegacyJudgeResult(judge);
+  const referenceJudge = migrateLegacyJudgeResult(raw?.referenceJudge);
+
+  return {
+    ...raw,
+    responses,
+    judge,
+    ...(referenceJudge ? { referenceJudge } : {}),
+    evaluation,
+    live,
+    ...(duels ? { duels } : {}),
+  };
 }
