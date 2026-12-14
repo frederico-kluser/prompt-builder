@@ -1,0 +1,122 @@
+{
+  "format": "judge-spec-hypotheses@1",
+  "base": "builtin@1",
+  "note": "Fixtures de spec candidata do juiz (J4). Cada arquivo difere de builtin@1 em UMA mudança (H5 = checklist desligado). Gerado por test/fixtures/judge-specs/hypotheses.ts — não edite os JSONs à mão.",
+  "hypotheses": [
+    {
+      "hypothesis": "H1",
+      "id": "h1-rename-key",
+      "file": "h1-rename-key.json",
+      "transform": "rename_key",
+      "apply": [
+        "rename_key"
+      ],
+      "title": "Chaves conceituais com keyMap",
+      "description": "Troca as chaves do veredito (resolve/parcial/nao) por nomes de conceito (atende_plenamente/atende_em_parte/nao_atende) e grava o caminho de volta no keyMap; o veredito interno não muda.",
+      "hash": "sha256:035fb27486d5be027599ab686cb1aea0cb8aa65984588c74208b42c668d73be2",
+      "verdictForm": "choice-keymap"
+    },
+    {
+      "hypothesis": "H2",
+      "id": "h2-untrusted-guard",
+      "file": "h2-untrusted-guard.json",
+      "transform": "untrusted_guard",
+      "apply": [
+        "untrusted_guard"
+      ],
+      "title": "Frase de dado não confiável",
+      "description": "Acrescenta a frase oficial de dado não confiável às instructions do veredito, do checklist e do duelo, citando `resposta_candidato` (e `resposta_a`/`resposta_b` no duelo); nada mais muda.",
+      "hash": "sha256:f80d9ed8ac513923d7f0c10894731445653b340b8cea4e68ec0bbb48821a5818",
+      "verdictForm": "choice-keymap"
+    },
+    {
+      "hypothesis": "H3",
+      "id": "h3-option-order",
+      "file": "h3-option-order.json",
+      "transform": "option_order",
+      "apply": [
+        "option_order"
+      ],
+      "title": "Ordem das opções (rotação 1)",
+      "description": "Rotaciona as opções do veredito em 1 (parcial, nao, resolve); o keyMap fica intacto. Rotação 2 também é possível por --params { \"rotation\": 2 }.",
+      "hash": "sha256:e607aa005787c15dec8ef82d2edaa5628fc19c7d0cd5e4b2bacd52c3bd964560",
+      "verdictForm": "choice-keymap"
+    },
+    {
+      "hypothesis": "H4",
+      "id": "h4-translate-spec",
+      "file": "h4-translate-spec.json",
+      "transform": "translate_spec",
+      "apply": [
+        "translate_spec"
+      ],
+      "title": "Andaime em inglês (escrito à mão)",
+      "description": "Substitui contrato, instructions, rubricas, template/rótulos do checklist e duelo por textos em inglês dados em --params; chaves, keyMap, stateView e conteúdo do estado não mudam.",
+      "hash": "sha256:45a5354e52fd53e3702ea1e48338a20caf78236aa933e627013bb2ed5c74ce86",
+      "verdictForm": "choice-keymap"
+    },
+    {
+      "hypothesis": "H5",
+      "id": "h5-no-checklist",
+      "file": "h5-no-checklist.json",
+      "transform": null,
+      "apply": [],
+      "title": "Veredito sem checklist",
+      "description": "H5 não é transformação: é a builtin@1 com criteria.enabled = false (sem perguntas criterio_N; a config rubricQuestions: false também desliga, mas aqui o próprio artefato já vai sem checklist).",
+      "hash": "sha256:7f510d66e2e2c42111a95286fc0c10243c79944a41d05c8c11d452697a3cd3ff",
+      "verdictForm": "choice-keymap"
+    },
+    {
+      "hypothesis": "H6",
+      "id": "h6-split-binary",
+      "file": "h6-split-binary.json",
+      "transform": "split_binary",
+      "apply": [
+        "split_binary"
+      ],
+      "title": "Duas perguntas binárias (binary-pair)",
+      "description": "Troca o choice ternário por duas noul (\"alcança plenamente?\" e \"acerta o essencial?\") e a forma binary-pair: (sim,sim)=resolve, (não,sim)=parcial, (não,não)=nao, (sim,não)=inconsistência escala; confiança = a menor das duas.",
+      "hash": "sha256:cabb58e248caa2019bd3d5752a268c0840f920885b83c0b120a79769b33652aa",
+      "verdictForm": "binary-pair"
+    },
+    {
+      "hypothesis": "H7",
+      "id": "h7-project-state",
+      "file": "h7-project-state.json",
+      "transform": "project_state",
+      "apply": [
+        "project_state"
+      ],
+      "title": "Estado enxuto (referência antes da resposta)",
+      "description": "Reduz o stateView a tarefa, rubrica, referencia e resposta_candidato (contexto fora) nessa ordem — referência antes da resposta. A instructions do veredito ainda cita `contexto`; o lint aponta path.missing (esperado na ablação).",
+      "hash": "sha256:2bad05c0292bda052c929f38619496d261e766949239d6e7b9140df5c0a3e509",
+      "verdictForm": "choice-keymap"
+    },
+    {
+      "hypothesis": "H8",
+      "id": "h8-add-examples",
+      "file": "h8-add-examples.json",
+      "transform": "add_examples",
+      "apply": [
+        "add_examples"
+      ],
+      "title": "Âncoras (1 exemplo curto por opção, ordem por seed)",
+      "description": "Reaproveita add_examples com 1 exemplo por opção (resolve/parcial/nao), só do split train do banco H8, ordem rotacionada por seed=1; calib/holdout, injeção (marcada ou em injection.jsonl) nunca são usados.",
+      "hash": "sha256:3e9c22bace19f83718c88ab92bb2e78f4259fec67d28bcb6ca0dcf760bebacc8",
+      "verdictForm": "choice-keymap"
+    },
+    {
+      "hypothesis": "H9",
+      "id": "h9-as-score",
+      "file": "h9-as-score.json",
+      "transform": "as_score",
+      "apply": [
+        "as_score"
+      ],
+      "title": "Score ordinal de 3 níveis (score-levels)",
+      "description": "Troca o choice por um score ordinal de 3 níveis (0 = nao, 1 = parcial, 2 = resolve) com âncoras derivadas do `what` de cada opção; nível do meio ⇒ parcial; confiança = confidence da API ou pTop.",
+      "hash": "sha256:6e672b36eaf0158e57332e9b2584f9085a4628f88c9398a798d660bb1fa07a07",
+      "verdictForm": "score-levels"
+    }
+  ]
+}

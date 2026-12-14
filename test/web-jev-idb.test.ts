@@ -66,11 +66,12 @@ function runJevMinima(id: string, status: JevRunRecord['status'] = 'finished'): 
 
 afterEach(() => vi.resetModules());
 
-describe('IndexedDB v3 (modo JEV)', () => {
-  it('DB_VERSION = 4 e as stores do JEV e da visão estão na lista', async () => {
+describe('IndexedDB v3/v4/v5 (modo JEV, visão e runs grandes)', () => {
+  it('DB_VERSION = 5 e as stores do JEV, da visão e do sidecar de respostas estão na lista', async () => {
     const { idb } = await modulos(new FakeIdb());
-    expect(idb.DB_VERSION).toBe(4);
+    expect(idb.DB_VERSION).toBe(5);
     for (const s of ['jevRuns', 'jevSessions', 'jevSummaries', 'visionRuns', 'visionSummaries']) expect(idb.STORES).toContain(s);
+    expect(idb.STORES).toContain('runResponses');
     // As antigas continuam (a biblioteca e o histórico LLM não podem sumir).
     for (const s of ['runs', 'sessions', 'runSummaries', 'sessionSummaries', 'prompts']) expect(idb.STORES).toContain(s);
   });

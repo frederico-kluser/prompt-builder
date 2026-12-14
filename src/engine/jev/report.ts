@@ -82,6 +82,8 @@ export interface JevContestantRow {
   flipRate: number | null;
   nScored: number;
   nNoScore: number;
+  /** Recusas declaradas pelo modelo (`answer.refusal`), já contadas em `nInvalid`; só presente quando > 0. */
+  nRefused?: number;
   calibrated?: { brierScore: number | null; ece: number; coverageAtAuto: number; precisionAtAuto: number | null };
   rejected?: boolean;
 }
@@ -111,6 +113,7 @@ function rowOf(run: JevRunRecord, id: string): JevContestantRow | null {
     flipRate: h.flipRate,
     nScored: m.nScored,
     nNoScore: m.nNoScore,
+    ...(m.nRefused ? { nRefused: m.nRefused } : {}),
     ...(m.calibrated
       ? {
           calibrated: {
@@ -126,6 +129,7 @@ function rowOf(run: JevRunRecord, id: string): JevContestantRow | null {
 }
 
 export function summarizeJevRun(run: JevRunRecord): Record<string, unknown> {
+  const refused = run.contestants.reduce((s, c) => s + (run.metrics[c.id]?.nRefused ?? 0), 0);
   return {
     runId: run.id,
     kind: 'jev-run',
@@ -138,6 +142,7 @@ export function summarizeJevRun(run: JevRunRecord): Record<string, unknown> {
     ...(run.inconclusiveReasons?.length ? { inconclusiveReasons: run.inconclusiveReasons } : {}),
     cases: run.cases.length,
     incompleteCases: run.incompleteCaseIds.length,
+    ...(refused > 0 ? { refused } : {}),
     questions: run.questionIds,
     resolvedModels: run.resolvedModels,
     contestants: run.contestants.map((c) => rowOf(run, c.id)).filter(Boolean),

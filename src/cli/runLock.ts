@@ -82,6 +82,15 @@ export function lockFileFor(dataDir: string, hash: string): string {
   return path.join(locksDir(dataDir), `run-${hash.slice(0, 24)}.lock`);
 }
 
+/** D6 — arquivo da trava de retomada de UMA sessão (`session-<id>.lock`). */
+export function sessionLockFileFor(dataDir: string, sessionId: string): string {
+  const id = String(sessionId ?? '');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) {
+    throw new CliError('Id de sessão inválido para a trava de retomada.', EXIT.USAGE, { sessionId: id }, { code: 'usage.invalid_id' });
+  }
+  return path.join(locksDir(dataDir), `session-${id}.lock`);
+}
+
 export interface LockInspection {
   file: string;
   /** `null` = arquivo ilegível (editado à mão). */
@@ -105,11 +114,29 @@ export function inspectRunLock(dataDir: string, hash: string): LockInspection | 
   return inspectFile(lockFileFor(dataDir, hash));
 }
 
+/** D6 — inspeção da trava de retomada de uma sessão. */
+export function inspectSessionLock(dataDir: string, sessionId: string): LockInspection | null {
+  return inspectFile(sessionLockFileFor(dataDir, sessionId));
+}
+
 /** Todos os locks do data-dir (doctor / `limits show`). */
 export function listRunLocks(dataDir: string): LockInspection[] {
   let nomes: string[] = [];
   try {
     nomes = fs.readdirSync(locksDir(dataDir)).filter((n) => n.startsWith('run-') && n.endsWith('.lock'));
+  } catch {
+    return [];
+  }
+  return nomes
+    .map((n) => inspectFile(path.join(locksDir(dataDir), n)))
+    .filter((x): x is LockInspection => x !== null);
+}
+
+/** D6 — todas as travas de retomada de sessão (doctor / `limits show`). */
+export function listSessionLocks(dataDir: string): LockInspection[] {
+  let nomes: string[] = [];
+  try {
+    nomes = fs.readdirSync(locksDir(dataDir)).filter((n) => n.startsWith('session-') && n.endsWith('.lock'));
   } catch {
     return [];
   }
@@ -151,6 +178,41 @@ export function runLockedError(insp: LockInspection): CliError {
           : 'Aguarde a outra terminar. ') +
         'Para retentar com segurança, use SEMPRE a mesma `--idempotency-key <k>`: a repetição se anexa à run ' +
         'em vez de gastar de novo. Réplica intencional em paralelo: `--allow-concurrent`.',
+    },
+  );
+}
+
+/**
+ * D6 — erro de trava da retomada de sessão (`session.locked`), no padrão do
+ * `run.locked`: a 2ª retomada simultânea recebe este erro e não gasta nada.
+ */
+export function sessionLockedError(insp: LockInspection, sessionId: string): CliError {
+  const h = insp.holder;
+  return new CliError(
+    `Já existe uma retomada ATIVA desta sessão neste data-dir` +
+      (h ? ` (pid ${h.pid}@${h.host}, \`${h.command}\`)` : '') +
+      '. Retomar em paralelo gastaria o mesmo trabalho em dobro.',
+    EXIT.USAGE,
+    {
+      sessionId,
+      lockFile: insp.file,
+      holder: h
+        ? {
+            pid: h.pid,
+            host: h.host,
+            command: h.command,
+            sessionId: h.sessionId,
+            startedAt: h.startedAt,
+          }
+        : null,
+      heartbeatAgeMs: Math.round(insp.heartbeatAgeMs),
+      staleAfterMs: LOCK_STALE_MS,
+    },
+    {
+      code: 'session.locked',
+      hint:
+        `Aguarde a outra retomada terminar (\`prompt-builder sessions show ${sessionId} --json\`). ` +
+        'A retomada é exclusiva por sessão; para acompanhar o andamento, use `prompt-builder runs status <sessionId>`.',
     },
   );
 }
@@ -245,6 +307,44 @@ export function acquireRunLock(dataDir: string, meta: RunLockMeta): RunLock {
   const insp = inspectFile(file);
   if (insp) throw runLockedError(insp);
   throw new CliError(`Não consegui o lock de run em ${file}.`, EXIT.ERROR, { lockFile: file }, { code: 'run.lock_failed' });
+}
+
+/**
+ * D6 — trava EXCLUSIVA de retomada de sessão (`locks/session-<id>.lock`). A
+ * criação é atômica (link): de duas retomadas simultâneas exatamente uma
+ * vence; a outra recebe `session.locked`. Lock velho (PID morto nesta máquina
+ * ou heartbeat parado há mais de 2 min) é quebrado, como no lock de run.
+ */
+export function acquireSessionLock(
+  dataDir: string,
+  meta: { sessionId: string; command: string; configHash?: string },
+): RunLock {
+  const file = sessionLockFileFor(dataDir, meta.sessionId);
+  const owner: RunOwner = {
+    pid: process.pid,
+    host: hostName(),
+    token: randomUUID(),
+    command: meta.command,
+    configHash: meta.configHash ?? '',
+    runId: null,
+    sessionId: meta.sessionId,
+    startedAt: new Date().toISOString(),
+    idempotencyKey: null,
+  };
+  const conteudo = JSON.stringify(owner, null, 2);
+  for (let tentativa = 0; tentativa < 5; tentativa++) {
+    if (createExclusiveSync(file, conteudo)) return new RunLock(file, owner);
+    const insp = inspectFile(file);
+    if (!insp) continue;
+    if (!insp.stale) throw sessionLockedError(insp, meta.sessionId);
+    withMutexSync(`${file}.guard`, () => {
+      const again = inspectFile(file);
+      if (again?.stale && again.holder?.token === insp.holder?.token) unlinkQuietSync(file);
+    });
+  }
+  const insp = inspectFile(file);
+  if (insp) throw sessionLockedError(insp, meta.sessionId);
+  throw new CliError(`Não consegui o lock de sessão em ${file}.`, EXIT.ERROR, { lockFile: file }, { code: 'session.lock_failed' });
 }
 
 // --- idempotency-key --------------------------------------------------------------

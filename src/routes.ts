@@ -469,6 +469,7 @@ router.get('/sessions/:id/report', ah(async (req, res) => {
       return;
     }
     const ids = new Set<string>(session.runIds);
+    for (const rid of session.reevalRunIds ?? []) ids.add(rid);
     for (const it of session.bestPromptByIteration) {
       const rid = it.gate?.reeval?.runId;
       if (rid) ids.add(rid);

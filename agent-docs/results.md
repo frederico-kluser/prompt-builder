@@ -72,6 +72,7 @@ O CLI sempre diz qual usou. Se as finais não rodaram (`--no-duels`,
 | `needsHumanReview` / `itemSaturation` | fila de revisão humana do gabarito (validação que discordou) e itens 100% `resolve`/`nao` entre os contestants — nunca descarte automático |
 | `costLedger` / `callLog` | gasto `spent`/`committed`/`pending`, BYOK medido (`costLedger.byok`) e o registo por chamada (id `gen-…`, provedor, custo, conciliação) — `docs troubleshooting` |
 | `repeats` (compare) | `record.stages.length === cenários × repeats` — cópias são observações independentes |
+| `plan`, `stoppedAfterBlock`, `stages[].skipped`, `uncertainty`, `judgeAudit`, `ppi`, `labelAudit` | novos do roadmap: plano de rigor (`docs rigor-profiles`), blocos/paradas (`skipped: 'early-stop'`; `docs rigor`), incerteza (`docs uncertainty`), sombra (`docs judge-audit`), ouro parcial (`docs ppi`) e rótulos suspeitos (`docs report`); `runs show`/`export` os expõem |
 
 Uma etapa `incomplete` é o que separa "parou cedo, honesto" de "terminou,
 mentindo": ela não vira veredito `parcial` nem entra na média.
@@ -114,6 +115,7 @@ investigue o papel que falhou antes de confiar no ranking.
 | `stoppedAtIteration` | onde o orçamento interrompeu |
 | `pool` | front Pareto final (com `paretoPool` > 1) |
 | `judgeDrift` | `true` = o **contrato do juiz mudou** no meio da sessão (calibration drift — deltas podem ser do juiz) |
+| `plan` / `outcome` / `holdout.looks` / `reused` / `pRequired` / `championDeclaration` | plano de rigor e resultado ("sem ganho detectável" / "sem poder para concluir"; `docs rigor-profiles`), holdout contado (`docs holdout`) e declaração de campeão sob âncora humana (`curatedItems` vs `minCuratedItems`) |
 
 `regressed: true` significa que o campeão foi **pior** que a base no holdout —
 o ganho do treino era ruído ou sobreajuste. Não promova esse prompt: o
@@ -144,6 +146,7 @@ produção: backup `<destino>.bak-<ts>` antes de sobrescrever, diff sempre.
 | Sinal na sessão | Efeito |
 |---|---|
 | `holdout.regressed` | **BLOQUEIA**: exit `10`, `error.kind: "gate"`, `error.code: "handoff.holdout_regressed"`; o destino não é tocado (nem backup, nem commit) |
+| `champion.undeclared` | **BLOQUEIA**: exit `10`, `error.code: "handoff.champion_undeclared"`; itens curados (âncora humana) < `minCuratedItems` — o prompt é o melhor do bootstrap, não um campeão declarado |
 | `holdoutSkipped` / sem `holdout` | aviso — campeão não validado contra sobreajuste |
 | IC95% contendo 0 (ou abaixo de 0, ou sem IC) | aviso — ganho indistinguível de ruído |
 | `judgeDrift` | aviso — parte do ganho pode ser do juiz |

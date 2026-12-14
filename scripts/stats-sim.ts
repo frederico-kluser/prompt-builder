@@ -2,6 +2,14 @@
 // `npm run stats:sim`. Reprodutível: cada célula tem seed própria derivada de
 // (modo, n, K, flip), então o resultado não depende da ordem nem do paralelismo.
 //
+// ⚠️ Este é o harness ANTIGO (regime n 5–50 × K 1–8, modelo binário/ternário
+// legado). Para o regime novo do ROADMAP (n até 1.600, K até 24, paradas
+// intermediárias, eliminação de candidatos, 2 variantes nulas + 1 com efeito e
+// modelo de ruído calibrado por acerto da base + troca teste-reteste), use
+// `npm run gate:lab` (`scripts/gate-lab.ts` + `src/engine/gateLab/`). O núcleo
+// deste script permanece o mesmo; a F1 re-exporta o laboratório novo por
+// `scripts/stats-sim-core.ts`.
+//
 //   npm run stats:sim                      # grade de aceite completa (20.000 ensaios/célula)
 //   npm run stats:sim -- --trials 2000     # mais rápida, mesma grade
 //   npm run stats:sim -- --sparse          # + H1 esparso (só 1 variante real), informativo

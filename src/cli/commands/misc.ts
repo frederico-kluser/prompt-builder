@@ -8,8 +8,10 @@ import {
   ensurePrivateDataDir,
   listRuns,
   loadRun,
+  loadRunDetailed,
   listSessions,
   loadSession,
+  resolveNoiseCalibration,
   getDataDir,
   setDataDir,
   sweepOrphanRecords,
@@ -18,7 +20,7 @@ import {
 import { LOCKLESS_ORPHAN_AFTER_MS } from '../../jobs.js';
 import { recordTelemetryEvent } from './telemetry.js';
 import { runsCancel, runsStatus, runsWait } from './runsJobs.js';
-import { runsResume } from './runsResume.js';
+import { runsResume, sessionsResume } from './runsResume.js';
 import { isValidRecordId } from '../../pathSafety.js';
 import { z } from 'zod';
 import { listTechniques } from '../../techniques.js';
@@ -33,7 +35,14 @@ import {
 } from '../../configFile.js';
 import { loadAgentConfigFile } from './agents.js';
 import { arenaConfigToRunConfig } from '../../arenaConfig.js';
-import { estimateInputFromConfig, estimateRunCost, formatAssumptions, formatRoleBreakdown } from '../../estimate.js';
+import {
+  attachRigorCost,
+  estimateInputFromConfig,
+  estimateRunCost,
+  formatAssumptions,
+  formatRoleBreakdown,
+  formatShadowSummary,
+} from '../../estimate.js';
 import { exampleRegistryJson, parseRegistry, validateRegistry } from '../../registry.js';
 import { sampleSizeWarning } from '../../engine/judgeCalibration.js';
 import {
@@ -47,17 +56,33 @@ import {
   formatSignificanceOrigin,
   planPower,
   runCompleteness,
+  sigmaFromPilot,
   type ContestantRepetitionReport,
 } from '../../stats.js';
 import {
   convergenceReasonText,
   sessionConfirmationText,
+  sessionOutcomeText,
   sessionRecommendationOf,
 } from '../../engine/sessionDecision.js';
 import { plannedTrainingStages, trainingPromotionPower } from '../../engine/trainingPolicy.js';
 import { judgeScaleWarning } from '../../engine/verdictAggregate.js';
-import { winnerFromStandings } from '../../engine/duelCore.js';
+// E4 — plano de repetições por cenário (`sampling.repeats` em train/vary).
+import { formatRepeatsPlanLines, type RepeatsPlan } from '../../engine/repeats.js';
+import {
+  auditLabelSuspects,
+  formatLabelSuspectLine,
+  type LabelAuditReport,
+} from '../../engine/labelAudit.js';
 import { groupVerdictFailures, verdictFailuresFromStages } from '../../refJudge.js';
+// E6 — incerteza e empate estatístico em compare/vary (runs show/winner).
+import {
+  formatUncertaintyLines,
+  formatWinnerSeparationLines,
+  runUncertainty,
+  runWinnerUncertainty,
+  separationHeadline,
+} from '../../engine/uncertainty.js';
 import { replayRun, replayUnsupportedReason } from '../replay.js';
 import { buildReproduceArtifact, buildRunArtifact, configFileForRun } from '../../runArtifact.js';
 import {
@@ -97,11 +122,36 @@ import {
   type HandoffAuditEntry,
 } from '../handoff.js';
 import type { RunRecord, SessionRecord } from '../../types.js';
-import { buildSessionReport, renderSessionReportMarkdown } from '../../engine/sessionReport.js';
+import {
+  buildSessionReport,
+  formatPpiBlockLines,
+  formatShadowMatrixLines,
+  labelAuditHeadlineText,
+  renderSessionReportMarkdown,
+} from '../../engine/sessionReport.js';
 import { renderSessionReportHtml } from '../../engine/sessionReportHtml.js';
-import { readConfigFile, resolveArenaLibrary, type LibraryCuration } from './run.js';
+import {
+  featurePendingCliError,
+  readConfigFile,
+  resolveArenaLibrary,
+  rigorFlag,
+  targetDeltaFlag,
+  type LibraryCuration,
+} from './run.js';
+import { resolveJudgeSpecRefsInConfig } from '../judgeSpecIo.js';
+import { resolveJudgePolicyRefsInConfig } from '../judgePolicyIo.js';
+import { FEATURE_PENDING_CODE } from '../../engine/featureGate.js';
 import { loadPilot } from '../pilot.js';
 import { DECISION_MODEL_DEFAULT } from '../../engine/judgeEngine.js';
+import {
+  applyRigorPlan,
+  formatRigorPlan,
+  resolveRigor,
+  rigorActive,
+  rigorConfigIssues,
+  type RigorPlan,
+} from '../../engine/rigor.js';
+import { stageCountMessage } from '../../engine/stageCount.js';
 import {
   approvalTrailers,
   buildPromptApproval,
@@ -130,13 +180,22 @@ import {
 function sessionDecisionOf(record: SessionRecord): {
   confirmation: string;
   recommendation: ReturnType<typeof sessionRecommendationOf>;
+  /** E1 — desfecho de sessão sem promoção com plano (ausente nas demais). */
+  outcome: SessionRecord['outcome'] | undefined;
+  outcomeText: string | undefined;
 } {
   // IMPL-050: "validado" só com holdout forte que RODOU e CONFIRMOU (sem
   // regressão, p do próprio holdout ≤ 0,05); sem holdout, a frase traz o motivo.
   const confirmation = sessionConfirmationText(record);
   // Fonte única com a TrainingView (braços rotulados, nunca `holdout-control`).
   const recommendation = sessionRecommendationOf(record);
-  return { confirmation, recommendation };
+  // E1 — o MESMO texto de `train`/relatório: "sem ganho detectável acima de X pp"
+  // ou "sem poder para concluir" (com o n que faltaria).
+  const outcomeText = sessionOutcomeText(record);
+  const outcome = outcomeText
+    ? record.outcome ?? (outcomeText.startsWith('sem ganho') ? 'no-detectable-gain' : 'insufficient-power')
+    : undefined;
+  return { confirmation, recommendation, outcome, outcomeText };
 }
 
 /**
@@ -151,19 +210,45 @@ function repetitionReportOf(record: RunRecord): {
   repeats: number;
   contestants: ContestantRepetitionReport[];
   lines: string[];
+  plan?: RepeatsPlan;
 } | null {
   const mFlat =
     record.config.mode === 'compare' ? Math.max(1, Math.round(record.config.repeats ?? 1)) : 1;
   const mAgent = record.config.agent
     ? Math.max(1, Math.round(record.config.agent.repetitions ?? 1))
     : 1;
-  if (mFlat <= 1 && mAgent <= 1) return null;
+  // E4 — `sampling.repeats` em train/vary: o record guarda o m resolvido em
+  // `config.sampling.repeats` (e o plano em `repeatsPlan`); records antigos/
+  // diretos com `'auto'` caem no plano ou no tamanho de `verdictsByRep`/`rep`.
+  let mE4 = 1;
+  if (record.config.mode !== 'compare') {
+    const raw = record.config.sampling?.repeats;
+    if (typeof raw === 'number') mE4 = Math.max(1, Math.round(raw));
+    else if (raw === 'auto' && record.repeatsPlan) mE4 = record.repeatsPlan.m;
+    else {
+      for (const st of record.stages) {
+        for (const vs of Object.values(st.referenceJudge?.verdictsByRep ?? {})) {
+          mE4 = Math.max(mE4, vs.length);
+        }
+        if (st.referenceJudge?.meanScoreByContestant) mE4 = Math.max(mE4, 2);
+        for (const r of st.responses) mE4 = Math.max(mE4, (r.rep ?? 0) + 1);
+      }
+    }
+  }
+  const m = Math.max(mFlat, mAgent, mE4);
+  if (m <= 1) return null;
+  // Geometrias: compare clona cenários (mFlat grupos de clones consecutivos);
+  // agente/E4 mantêm 1 etapa por cenário com `verdictsByRep` dentro dela.
+  const repeatsPerScenario = mFlat > 1 ? mFlat : 1;
   const contestants = contestantRepetitionReports(record.stages, record.contestants, {
-    repeatsPerScenario: mFlat,
+    repeatsPerScenario,
   });
   const lines: string[] = [
-    `repetições (m=${Math.max(mFlat, mAgent)}): repetição ≠ observação independente — o par analítico é o cenário`,
+    `repetições (m=${m}): repetição ≠ observação independente — o par analítico é o cenário`,
   ];
+  if (record.repeatsPlan) {
+    for (const l of formatRepeatsPlanLines(record.repeatsPlan)) lines.push(`  ${l}`);
+  }
   for (const rep of contestants) {
     lines.push(`  ${rep.label}:`);
     for (const l of formatRepetitionReport(rep.diagnostics, rep.pass)) lines.push(`    ${l}`);
@@ -172,7 +257,7 @@ function repetitionReportOf(record: RunRecord): {
       `    sensibilidade (${sens.ruleDefinition}): pass@${sens.k}=${(sens.passAtK * 100).toFixed(1)}% · pass^${sens.k}=${(sens.passK * 100).toFixed(1)}%`,
     );
   }
-  return { repeats: Math.max(mFlat, mAgent), contestants, lines };
+  return { repeats: m, contestants, lines, ...(record.repeatsPlan ? { plan: record.repeatsPlan } : {}) };
 }
 
 // --- key ---------------------------------------------------------------------
@@ -251,11 +336,14 @@ export async function cmdEstimate(argv: string[]): Promise<number> {
     // IMPL-050: σd calibrado por um piloto GRAVADO (IC95% medido), não pela tabela.
     'pilot-run': { type: 'string' },
     'pilot-session': { type: 'string' },
+    // E1 — perfil de rigor/alvo sobre o arquivo (mesmas flags de `train`/`compare`/`vary`).
+    rigor: { type: 'string' },
+    'target-delta': { type: 'string' },
   });
   assertNoPositionals(
     'estimate',
     parsed.positionals,
-    'prompt-builder estimate --config <arq> [--pilot-run <runId> | --pilot-session <id>]',
+    'prompt-builder estimate --config <arq> [--rigor <perfil>] [--target-delta <p.p.>] [--pilot-run <runId> | --pilot-session <id>]',
   );
   const file = parsed.values.config;
   if (typeof file !== 'string') {
@@ -269,20 +357,126 @@ export async function cmdEstimate(argv: string[]): Promise<number> {
   // ANTES da rede: config inválida sai com exit 3 sem baixar o catálogo. O
   // data-dir (onde mora a biblioteca) é fixado antes, como o buildContext faria.
   setDataDir(resolveHome(parsed.values));
+  // E1 — `--rigor`/`--target-delta` sobre o arquivo (validação de uso = exit 2).
+  const rigorOverride = rigorFlag(parsed.values.rigor);
+  const targetDeltaOverride = targetDeltaFlag(parsed.values['target-delta']);
   // Estimar não executa nada: config de modo agente é aceita (só roda pelo portão).
-  const config = await readConfigFile(file, {}, { inspectOnly: true });
+  let config = await readConfigFile(file, {}, {
+    inspectOnly: true,
+    ...(rigorOverride !== undefined ? { rigor: rigorOverride } : {}),
+    ...(targetDeltaOverride !== undefined ? { targetDeltaPp: targetDeltaOverride } : {}),
+  });
   // O piloto é disco local: recusa (id errado, IC ausente) ANTES da rede.
   const pilot = await loadPilot(parsed.values);
+  // F3: sem piloto, o σd vem do perfil `noise` gravado (measured) ou do
+  // histórico de sessões com a mesma chave (history); os dois são disco local
+  // e a recusa de perfil inválido/curto acontece ANTES da rede — como o piloto.
+  const noise = pilot ? undefined : await resolveNoiseCalibration(config);
+  if (noise?.error) {
+    throw new CliError(noise.error.message, EXIT.CONFIG, noise.error.details, {
+      code: 'estimate.pilot_unusable',
+      hint: noise.error.hint,
+    });
+  }
   // Estimar e ler preco do catalogo PUBLICO: nao exige key (IMPL-029).
   const ctx = await buildCatalogContext(parsed);
   const { out } = ctx;
+  if (noise) for (const w of noise.warnings) out.warn(w);
+  // Data do piloto (origem+data no plano). O `PilotCalibration` não carrega
+  // data para não mudar a forma pública de `pilotFromRun`/`pilotFromSession`;
+  // relê o registro local (o piloto acabou de ser lido do disco).
+  let pilotDate: string | undefined;
+  if (pilot) {
+    const registro = pilot.source === 'run' ? await loadRun(pilot.id) : await loadSession(pilot.id);
+    pilotDate = registro?.finishedAt ?? registro?.startedAt;
+  }
 
-  const est = estimateRunCost(estimateInputFromConfig(config), ctx.models);
+  // E1 — perfil de rigor: resolve o plano com o MESMO ruído do poder (piloto →
+  // perfil `noise` → histórico → padrão do laboratório) e aplica o patch antes
+  // da estimativa (a estimativa passa a espelhar cenários/paradas do perfil).
+  let rigorPlan: RigorPlan | undefined;
+  if (rigorActive(config)) {
+    const rigorNoise = pilot
+      ? {
+          sigmaD: sigmaFromPilot(pilot.ci95Pp, pilot.n),
+          source: 'pilot' as const,
+          ...(pilotDate ? { date: pilotDate } : {}),
+          pairs: pilot.n,
+        }
+      : noise?.calibration
+        ? {
+            sigmaD: noise.calibration.sigmaD,
+            source: noise.calibration.source,
+            ...(noise.calibration.date ? { date: noise.calibration.date } : {}),
+            ...(noise.calibration.n !== undefined ? { pairs: noise.calibration.n } : {}),
+            ...(noise.calibration.key ? { key: noise.calibration.key } : {}),
+          }
+        : undefined;
+    const resolvido = resolveRigor(config, rigorNoise);
+    if (resolvido.issues.length > 0) {
+      const issue = resolvido.issues[0]!;
+      throw new CliError(stageCountMessage(resolvido.issues), EXIT.CONFIG, {
+        issues: resolvido.issues,
+        rigor: { profile: resolvido.profile, requestedScenarios: resolvido.scenarios.requested },
+      }, {
+        code: issue.code,
+        ...(issue.hint ? { hint: issue.hint } : {}),
+      });
+    }
+    rigorPlan = resolvido;
+    config = applyRigorPlan(config, resolvido);
+  }
+  const dailyCap = resolveDailyCap(getDataDir());
+
+  // E4 — ruído da F3 para o planejador `sampling.repeats: 'auto'` (mesma
+  // ordem do poder/rigor: piloto → perfil `noise` → histórico → padrão).
+  const repeatsNoise = pilot
+    ? {
+        sigmaD: sigmaFromPilot(pilot.ci95Pp, pilot.n),
+        source: 'pilot' as const,
+        ...(pilotDate ? { date: pilotDate } : {}),
+        n: pilot.n,
+      }
+    : noise?.calibration
+      ? {
+          sigmaD: noise.calibration.sigmaD,
+          source: noise.calibration.source,
+          ...(noise.calibration.date ? { date: noise.calibration.date } : {}),
+          ...(noise.calibration.n !== undefined ? { n: noise.calibration.n } : {}),
+          ...(noise.calibration.key ? { key: noise.calibration.key } : {}),
+        }
+      : undefined;
+  const est = estimateRunCost(
+    estimateInputFromConfig(config, repeatsNoise ? { repeatsNoise } : {}),
+    ctx.models,
+  );
   // IMPL-050/IMPL-054: poder e desenho de amostra junto do custo — estimar
   // dinheiro sem estimar poder produz run cara que não decide nada.
   const power = planPower({
     n: config.stages,
-    ...(pilot ? { pilotCi95Pp: pilot.ci95Pp, pilotN: pilot.n } : {}),
+    ...(pilot
+      ? { pilotCi95Pp: pilot.ci95Pp, pilotN: pilot.n, ...(pilotDate ? { pilotDate } : {}) }
+      : {}),
+    ...(noise?.calibration?.source === 'measured'
+      ? {
+          measured: {
+            sigmaD: noise.calibration.sigmaD,
+            ...(noise.calibration.n !== undefined ? { n: noise.calibration.n } : {}),
+            ...(noise.calibration.date ? { date: noise.calibration.date } : {}),
+            ...(noise.calibration.key ? { key: noise.calibration.key } : {}),
+          },
+        }
+      : {}),
+    ...(noise?.calibration?.source === 'history'
+      ? {
+          history: {
+            sigmaD: noise.calibration.sigmaD,
+            ...(noise.calibration.n !== undefined ? { n: noise.calibration.n } : {}),
+            ...(noise.calibration.date ? { date: noise.calibration.date } : {}),
+            ...(noise.calibration.key ? { key: noise.calibration.key } : {}),
+          },
+        }
+      : {}),
   });
   // web-live#5: no treino, o gate da melhor de K precisa CONSEGUIR promover.
   const trainingPower =
@@ -293,15 +487,33 @@ export async function cmdEstimate(argv: string[]): Promise<number> {
           techniques: config.techniqueIds?.length,
         })
       : undefined;
+  // E1 — custo mínimo (para na 1ª parada) × máximo (teto do perfil) e aviso
+  // do teto diário da máquina; o plano vai completo no payload `rigor`.
+  // E4: com `sampling.repeats: 'auto'` o custo do rigor usa o MESMO m que o
+  // estimador resolveu acima (senão o plano poderia escolher outro m).
+  const configParaCustoRigor =
+    config.mode !== 'compare' && config.sampling?.repeats === 'auto'
+      ? {
+          ...config,
+          sampling: { ...(config.sampling ?? {}), repeats: Math.max(1, Math.floor(est.assumptions.repeats || 1)) },
+        }
+      : config;
+  const planoComCusto = rigorPlan
+    ? attachRigorCost(rigorPlan, configParaCustoRigor, ctx.models, { dailyCapUsd: dailyCap.capUsd })
+    : undefined;
   const reps =
     config.mode === 'compare'
       ? Math.max(1, Math.round(config.repeats ?? 1))
-      : Math.max(1, Math.round(config.agent?.repetitions ?? 1));
+      : config.agent
+        ? Math.max(1, Math.round(config.agent.repetitions ?? 1))
+        : Math.max(1, Math.round(est.assumptions.repeats ?? 1));
   if (out.isText) {
     out.line(`Estimativa: ${fmtUsd(est.low)} – ${fmtUsd(est.high)}`);
     out.line();
     // cli#11: em training o teto por papel é POR ITERAÇÃO (e o rótulo diz isso).
     for (const l of formatRoleBreakdown(est, config.mode, fmtUsd)) out.line(l);
+    // J8 — sombra do juiz em linha própria (o custo já está em judge/gabarito).
+    if (est.shadow) out.line(`  ${'sombra'.padEnd(12)} ${formatShadowSummary(est.shadow, fmtUsd)}`);
     out.line();
     out.line('Poder (IMPL-050):');
     for (const l of formatPowerPlan(power)) out.line(`  ${l}`);
@@ -316,6 +528,17 @@ export async function cmdEstimate(argv: string[]): Promise<number> {
       out.warn(
         `modo econômico (stages=${config.stages}): com n=${power.n} só se detectam efeitos ≥ ${power.deltaDetectavelPp.toFixed(1)} p.p. (poder 80%, α=0,05 unilateral) — suba --stages para decidir Δ menores`,
       );
+    }
+    if (planoComCusto) {
+      out.line();
+      out.line('Rigor (perfil e plano):');
+      for (const l of formatRigorPlan(planoComCusto)) out.line(`  ${l}`);
+    }
+    const planRepeticoes = formatRepeatsPlanLines(est.assumptions.repeatsPlan);
+    if (planRepeticoes.length > 0) {
+      out.line();
+      out.line('Repetições por cenário (E4):');
+      for (const l of planRepeticoes) out.line(`  ${l}`);
     }
     out.line();
     out.line('Amostra — cenários × repetições (IMPL-054):');
@@ -338,7 +561,9 @@ export async function cmdEstimate(argv: string[]): Promise<number> {
   }
   out.result(true, 'estimate', {
     estimate: est,
+    ...(est.assumptions.repeatsPlan ? { repeatsPlan: est.assumptions.repeatsPlan } : {}),
     power,
+    ...(planoComCusto ? { rigor: planoComCusto } : {}),
     ...(trainingPower ? { trainingPower } : {}),
     ...(pilot ? { pilot } : {}),
     sample: { stages: config.stages, repeats: reps, economicMode: config.stages <= 5 },
@@ -396,9 +621,25 @@ export async function cmdRuns(argv: string[]): Promise<number> {
     'dry-run': { type: 'boolean' },
     // IMPL-081: `runs resume <id> [--budget <usd>|none]` (teto da continuação).
     budget: { type: 'string' },
+    // E6: `runs winner <id> --require-separation` (exit 6 se o líder não se separa dos rivais).
+    'require-separation': { type: 'boolean' },
   });
   const ctx = buildContext(parsed);
   const { out } = ctx;
+
+  // E6: a flag é do `runs winner`; nas demais (show/export/...) é erro de uso
+  // (nunca ignorada em silêncio).
+  if (parsed.values['require-separation'] === true && sub !== 'winner') {
+    throw new CliError(
+      `--require-separation não se aplica a "runs ${sub}" — use em "runs winner".`,
+      EXIT.USAGE,
+      { flag: '--require-separation', command: `runs ${sub}` },
+      {
+        code: 'usage.require_separation_scope',
+        hint: 'Use `prompt-builder runs winner <id> --require-separation`: exit 6 quando o líder não se separa estatisticamente dos rivais.',
+      },
+    );
+  }
 
   // IMPL-030: acompanhamento de runs longas (`--detach` ou outro shell).
   if (sub === 'status') return runsStatus(ctx);
@@ -456,7 +697,11 @@ export async function cmdRuns(argv: string[]): Promise<number> {
     );
   }
   await sweepOrphanRecords({ only: { kind: 'run', id }, locklessAfterMs: LOCKLESS_ORPHAN_AFTER_MS });
-  const record = await loadRun(id);
+  // D3 — leitura TRANSPARENTE: textos do sidecar reidratados; `responsesInfo`
+  // diz se o sidecar está ausente/corrompido (`run.responses_missing`).
+  const loaded = await loadRunDetailed(id);
+  const record = loaded.record;
+  const responsesInfo = loaded.responses;
   // IMPL-024: sem caminho absoluto do data dir no erro (o id já passou pela regex)
   if (!record) {
     throw new CliError(
@@ -468,6 +713,19 @@ export async function cmdRuns(argv: string[]): Promise<number> {
   if (sub === 'reproduce' && parsed.values.replay === true) {
     // IMPL-117 (R-07b:REC-5): re-pontua as respostas GRAVADAS com o pipeline de
     // hoje, a US$ 0 (gateway de replay — nenhuma chamada sai para a rede).
+    // D3: sidecar ausente/corrompido = não há textos para re-pontuar → falha
+    // com código próprio (nunca um replay vazio que "confere" por acidente).
+    if (responsesInfo.state === 'missing' || responsesInfo.state === 'corrupt') {
+      throw new CliError(
+        `Replay indisponível: ${responsesInfo.message ?? 'textos das respostas indisponíveis no sidecar'}`,
+        EXIT.ERROR,
+        { runId: record.id, responses: responsesInfo },
+        {
+          code: 'run.responses_missing',
+          hint: 'Restaure `runs/<id>.responses.ndjson` (ou o data-dir de origem) — o replay re-pontua os textos gravados; sem eles não há o que re-pontuar.',
+        },
+      );
+    }
     const motivo = replayUnsupportedReason(record);
     if (motivo) throw new CliError(`Replay indisponível: ${motivo}`, EXIT.USAGE);
     out.info(`replay da run ${record.id}: re-pontuando as respostas gravadas (sem rede, US$ 0)…`);
@@ -518,12 +776,20 @@ export async function cmdRuns(argv: string[]): Promise<number> {
       out.line();
       out.line(`Comando sugerido (grave o JSON acima em ${configFileForRun(record.id)}):`);
       out.line(`  ${art.suggestedCommand}`);
+      // E1 — o plano resolvido reconstrói-se do config (rigor/sampling/candidates/
+      // holdout) e do ruído gravado no próprio plano; aqui vai a cópia do record.
+      if (art.plan) {
+        out.line();
+        out.line('Plano de rigor (E1):');
+        out.line(out.json(art.plan));
+      }
     }
     out.result(true, 'runs.reproduce', {
       runId: art.runId,
       config: art.config,
       arenaConfig: art.arenaConfig,
       suggestedCommand: art.suggestedCommand,
+      ...(art.plan ? { rigor: art.plan } : {}),
     });
     return EXIT.OK;
   }
@@ -550,6 +816,18 @@ export async function cmdRuns(argv: string[]): Promise<number> {
     }
     // Artefato auto-contido: record + etapas com gabaritos + system prompts +
     // vereditos do juiz — auditável/reproduzível sem o disco original.
+    // D3: sem os textos do sidecar o artefato NÃO seria autocontido → falha.
+    if (responsesInfo.state === 'missing' || responsesInfo.state === 'corrupt') {
+      throw new CliError(
+        `Exportação indisponível: ${responsesInfo.message ?? 'textos das respostas indisponíveis no sidecar'}`,
+        EXIT.ERROR,
+        { runId: record.id, responses: responsesInfo },
+        {
+          code: 'run.responses_missing',
+          hint: 'Restaure `runs/<id>.responses.ndjson` (ou o data-dir de origem) para exportar com os textos embutidos.',
+        },
+      );
+    }
     const artifact = buildRunArtifact(record);
     // IMPL-092: JSON compacto por padrão (--pretty formata).
     const texto = `${out.json(artifact)}\n`;
@@ -582,7 +860,13 @@ export async function cmdRuns(argv: string[]): Promise<number> {
     // (a régua que escolheu os finalistas), e o vencedor nunca é "o 1º da
     // lista" (o controle vinha 1º por ordem de cadastro). Re-ordena também os
     // records gravados antes do desempate.
-    const w = winnerFromStandings(record);
+    //
+    // E6: além do empate de nota dos duelos, o vencedor ganha a leitura
+    // estatística do judge-score: IC95 por competidor, grupo de empate
+    // estatístico (`tieGroup`), `separated` (max-T bilateral líder × rivais) e
+    // `pBest`. O exit DEFAULT continua 0; só `--require-separation` devolve 6
+    // quando o vencedor NÃO se separa dos rivais (empate estatístico).
+    const { winner: w, uncertainty: u } = runWinnerUncertainty(record);
     const vencedorId = w.contestantId;
     const vencedor = record.contestants.find((c) => c.id === vencedorId);
     const labelDe = (cid: string): string => record.contestants.find((c) => c.id === cid)?.label ?? cid;
@@ -591,26 +875,12 @@ export async function cmdRuns(argv: string[]): Promise<number> {
       : w.tie
         ? `empate nos duelos (${w.tiedIds.map(labelDe).join(', ')}) — desempate por ${w.tieBreak === 'wins' ? 'nº de vitórias' : 'judge-score'}.`
         : undefined;
-    if (parsed.values['prompt-only'] === true) {
-      // Payload puro no stdout: e o movimento final do fluxo
-      // (`… winner <id> --prompt-only > prompt.md`). O empate vai no stderr.
-      if (aviso) out.warn(aviso);
-      out.raw(vencedor?.systemPrompt ?? '');
-      return EXIT.OK;
-    }
-    if (aviso) out.warn(aviso);
-    if (out.isText) {
-      const js = vencedorId !== undefined ? record.judgeScoreByContestant?.[vencedorId] : undefined;
-      out.line(`vencedor: ${vencedor?.label ?? vencedorId ?? '—'}${typeof js === 'number' ? ` · judge-score ${js.toFixed(1)}` : ''}`);
-      out.line(
-        `régua: ${w.ruler === 'judge-score' ? 'judge-score' : w.ruler === 'duels+judge-score' ? 'duelos das finais (empate desfeito pelo judge-score)' : 'duelos das finais'}`,
-      );
-      if (vencedor?.systemPrompt) {
-        out.line();
-        out.line(vencedor.systemPrompt);
-      }
-    }
-    out.result(true, 'runs.winner', {
+    const sepLinhas = formatWinnerSeparationLines(u, labelDe);
+    const sepAviso =
+      u.leaderId !== null && !u.separated
+        ? `empate estatístico: ${separationHeadline(u, labelDe)}.`
+        : undefined;
+    const payload = {
       contestantId: vencedorId,
       label: vencedor?.label,
       systemPrompt: vencedor?.systemPrompt,
@@ -620,11 +890,72 @@ export async function cmdRuns(argv: string[]): Promise<number> {
       tieBreak: w.tieBreak,
       unresolved: w.unresolved,
       judgeScore: vencedorId !== undefined ? (record.judgeScoreByContestant?.[vencedorId] ?? null) : null,
-    });
+      // E6 — incerteza e separação (aditivos; o exit default continua 0).
+      leaderId: u.leaderId,
+      tieGroup: u.tieGroup,
+      separated: u.separated,
+      pBest: u.pBest,
+      ci95: u.ci95,
+      separationTests: u.tests,
+    };
+    const exigirSeparacao = parsed.values['require-separation'] === true;
+    const naoSepara = exigirSeparacao && !u.separated;
+    const erroSeparacao = (): CliError => {
+      const lider = u.leaderId !== null ? labelDe(u.leaderId) : (vencedor?.label ?? vencedorId ?? '—');
+      const outros = u.tieGroup.filter((cid) => cid !== u.leaderId).map(labelDe);
+      const semDados = u.leaderId === null || u.scenarios === 0;
+      const motivo = semDados
+        ? 'não há dados suficientes para separar um líder dos rivais'
+        : outros.length > 0
+          ? `o líder ${lider} não se separa de ${outros.join(', ')}`
+          : `o líder ${lider} não se separa dos rivais`;
+      return new CliError(
+        `empate estatístico: ${motivo} — --require-separation exige o líder separado de todos os rivais.`,
+        EXIT.INCONCLUSIVE,
+        payload,
+        {
+          code: 'runs.winner_not_separated',
+          hint: 'O vencedor da régua das finais não muda; rode mais cenários (ou use `rigor` para parar por separação) ou omita --require-separation para aceitar o empate com exit 0.',
+        },
+      );
+    };
+    if (parsed.values['prompt-only'] === true) {
+      // Payload puro no stdout: e o movimento final do fluxo
+      // (`… winner <id> --prompt-only > prompt.md`). O empate vai no stderr.
+      if (aviso) out.warn(aviso);
+      if (sepAviso) out.warn(sepAviso);
+      out.raw(vencedor?.systemPrompt ?? '');
+      if (naoSepara) throw erroSeparacao();
+      return EXIT.OK;
+    }
+    if (aviso) out.warn(aviso);
+    if (out.isText) {
+      const js = vencedorId !== undefined ? record.judgeScoreByContestant?.[vencedorId] : undefined;
+      out.line(`vencedor: ${vencedor?.label ?? vencedorId ?? '—'}${typeof js === 'number' ? ` · judge-score ${js.toFixed(1)}` : ''}`);
+      out.line(
+        `régua: ${w.ruler === 'judge-score' ? 'judge-score' : w.ruler === 'duels+judge-score' ? 'duelos das finais (empate desfeito pelo judge-score)' : 'duelos das finais'}`,
+      );
+      for (const l of sepLinhas) out.line(l);
+      if (vencedor?.systemPrompt) {
+        out.line();
+        out.line(vencedor.systemPrompt);
+      }
+    }
+    if (naoSepara) throw erroSeparacao();
+    out.result(true, 'runs.winner', payload);
     return EXIT.OK;
   }
 
   // show
+  // D3: sidecar ausente/corrompido → avisa e SEGUE SEM TEXTOS (placar/hashes/
+  // vereditos intactos; nunca placar parcial silencioso). `--replay`/export
+  // falham com `run.responses_missing` nos ramos acima.
+  if (responsesInfo.state === 'missing' || responsesInfo.state === 'corrupt') {
+    out.warn(
+      `run.responses_missing: ${responsesInfo.message ?? 'sidecar de respostas ausente/corrompido'} — ` +
+        'seguindo sem os textos das respostas (placar, hashes e vereditos intactos).',
+    );
+  }
   // IMPL-005: n nominal × efetivo SEMPRE visível (runs antigas: recalculado das etapas).
   const completeness = record.completeness ?? runCompleteness(record);
   // IMPL-054: ICC, design effect, nEfetivo e pass@k/pass^k sempre que há
@@ -632,13 +963,34 @@ export async function cmdRuns(argv: string[]): Promise<number> {
   const repeticao = repetitionReportOf(record);
   // IMPL-057: falhas de veredito agrupadas (derivadas das etapas — vale para runs antigas).
   const gruposDeFalha = groupVerdictFailures(verdictFailuresFromStages(record.stages));
+  // D5 — auditoria de rótulos suspeitos (PURO e só leitura): respostas gravadas
+  // de cenários com `expected` em que 2+ MODELOS distintos (ou ≥80% de um só
+  // modelo) concordam numa resposta ≠ rótulo. `null` sem `expected` → o bloco
+  // não aparece (texto nem JSON). Nunca muda placar/veredito/rótulo.
+  const labelAudit = auditLabelSuspects(record);
+  // E6 — incerteza do judge-score por competidor + empate estatístico do líder
+  // (puro e só leitura; calculado do record, como completude/rótulos suspeitos).
+  // Vale para qualquer run; em compare/vary é a leitura principal ao lado do
+  // ranking. Nunca muda o ranking, o placar nem as finais.
+  const uncertainty = runUncertainty(record);
   if (out.isText) {
     out.line(`${record.id}  ${record.status}  ${record.mode}`);
     out.line(`tema: ${record.config.theme}`);
     out.line(`etapas: ${record.stages.length} · participantes: ${record.contestants.length}`);
+    if (record.responsesSidecar) {
+      const onde = record.responsesSidecar.file ?? record.responsesSidecar.store ?? 'sidecar';
+      if (responsesInfo.state === 'ok') {
+        out.line(`respostas: ${record.responsesSidecar.count} célula(s) reidratada(s) do sidecar (${onde})`);
+      } else {
+        out.line(
+          `! respostas: ${responsesInfo.message ?? 'sidecar ausente/corrompido'} — seguindo sem os textos (run.responses_missing)`,
+        );
+      }
+    }
     const labelOf = (cid: string): string => record.contestants.find((c) => c.id === cid)?.label ?? cid;
     for (const l of formatRunCompleteness(completeness, labelOf)) out.line(l);
     for (const l of repeticao?.lines ?? []) out.line(l);
+    for (const l of formatUncertaintyLines(uncertainty, labelOf)) out.line(l);
     out.line();
     for (const l of renderSpend(
       record.costByRole,
@@ -658,6 +1010,22 @@ export async function cmdRuns(argv: string[]): Promise<number> {
       // IMPL-049/IMPL-057: o contrato comparado com a ÚLTIMA run gravada.
       if (diag.contractAudit) out.line(`${diag.contractAudit.changed ? '! ' : ''}${diag.contractAudit.line}`);
       if (diag.verbosity.warning) out.line(`! ${diag.verbosity.warning}`);
+      // J7 — política de bandas (calibrada/arquivo) e cobertura auto observada.
+      if (diag.policy) {
+        const p = diag.policy;
+        const pctv = (v: number | null): string => (v === null ? 'n/a' : `${(v * 100).toFixed(1)}%`);
+        out.line(
+          `política de bandas (${p.source}${p.applied ? '' : ', NÃO aplicada'}): auto ${
+            p.autoDisabled ? 'desligado' : p.auto
+          } / hitl ${p.hitl}` +
+            `${p.policyHash ? ` · hash ${p.policyHash.slice(0, 12)}` : ''}` +
+            `${p.targetPrecision !== null ? ` · alvo ${p.targetPrecision}` : ''}` +
+            `${p.minMainConfidence !== undefined ? ` · confiança mínima do principal ${p.minMainConfidence}` : ''}` +
+            ` · cobertura auto observada ${pctv(p.observed.autoCoverage)} ` +
+            `(${p.observed.autoCells}/${p.observed.decisionCells} célula(s))`,
+        );
+        for (const w of p.warnings) out.line(`! ${w}`);
+      }
     }
     // IMPL-057: falhas de veredito AGRUPADAS por (cenário, categoria, causa) —
     // 'degraded' (painel reduzido) nunca é falha do candidato.
@@ -689,6 +1057,25 @@ export async function cmdRuns(argv: string[]): Promise<number> {
         );
       }
       if (fila.length > 5) out.line(`  … +${fila.length - 5} item(ns) em --json (itemReviewQueue)`);
+    }
+    // D5 — fila de rótulos provavelmente errados (só leitura; o humano confere).
+    if (labelAudit) {
+      if (labelAudit.suspects.length === 0) {
+        out.line(
+          `rótulos suspeitos: nenhum em ${labelAudit.scenarios} cenário(s) com expected (${labelAudit.audited} auditado(s))`,
+        );
+      } else {
+        out.line(
+          `rótulos suspeitos: ${labelAudit.suspects.length} em ${labelAudit.scenarios} cenário(s) com expected (${labelAudit.audited} auditado(s))`,
+        );
+        for (const s of labelAudit.suspects.slice(0, 5)) out.line(`  ${formatLabelSuspectLine(s)}`);
+        if (labelAudit.suspects.length > 5) {
+          out.line(`  … +${labelAudit.suspects.length - 5} suspeito(s) no --json`);
+        }
+        out.line(
+          '  ! auditoria só leitura: nada foi corrigido — confira o cenário e edite o rótulo manualmente (a aprovação antiga caduca).',
+        );
+      }
     }
     // IMPL-063 / web-live#7 (left#4): o relatório da geração de cenários.
     const dg = record.datagenReport;
@@ -722,6 +1109,53 @@ export async function cmdRuns(argv: string[]): Promise<number> {
         out.line(`! o juiz forte falhou em ${cc.strongFailedStages} etapa(s): valeu o consenso dos baratos (degradado)`);
       }
     }
+    // J8 — auditoria contínua do juiz (sombra): bloco PRÓPRIO; o veredito de
+    // sombra nunca entrou em placar, médias ou finais.
+    const ja = record.judgeAudit;
+    if (ja) {
+      const pct = (v: number | null): string => (v === null ? 'n/a' : `${(v * 100).toFixed(1)}%`);
+      const ic = ja.wilson
+        ? ` (IC95% ${(ja.wilson.low * 100).toFixed(1)}–${(ja.wilson.high * 100).toFixed(1)}%)`
+        : '';
+      out.line(
+        `sombra do juiz (${ja.mode}${ja.truncated ? ', TRUNCADA' : ''}): n=${ja.n}/${ja.eligibleCells} célula(s) · ` +
+          `acordo ${pct(ja.agreement)}${ic} · AC2 ${ja.ac2 === null ? 'n/a' : ja.ac2.toFixed(3)} · ` +
+          `escalada ${pct(ja.escalationRate)} · custo ${fmtUsd(ja.costUsd)} ` +
+          `(${ja.calls.judge} juiz + ${ja.calls.gabarito} gabarito)`,
+      );
+      // V3 — a MATRIZ (rótulo esperado × veredito da sombra) também no texto: é
+      // o que mostra ONDE o juiz erra, não só a taxa de acordo.
+      out.line('  matriz (rótulo esperado × veredito da sombra):');
+      for (const l of formatShadowMatrixLines(ja.confusion)) out.line(`    ${l}`);
+      if (ja.errors.judge + ja.errors.pipeline > 0) {
+        out.line(`  erros: juiz=${ja.errors.judge} · pipeline=${ja.errors.pipeline}`);
+      }
+      if (ja.byMember) {
+        const membros = Object.entries(ja.byMember)
+          .map(([id, m]) => `${id} ${pct(m.agreement)} (${m.correct}/${m.n})`)
+          .join(' · ');
+        out.line(`  júri (membro): ${membros}`);
+      }
+      if (ja.gabaritoMismatchStages > 0) {
+        out.line(`  gabarito de IA não casou o rótulo em ${ja.gabaritoMismatchStages} etapa(s)`);
+      }
+      // J7 — política × sombra: precisão da banda auto medida e deriva.
+      if (ja.policy) {
+        const pp = ja.policy;
+        out.line(
+          `  política: precisão auto na sombra ${pp.autoPrecision.precision === null ? 'n/a' : `${(pp.autoPrecision.precision * 100).toFixed(1)}%`} ` +
+            `(${pp.autoPrecision.correct}/${pp.autoPrecision.n}) · alvo ${(pp.targetPrecision * 100).toFixed(1)}%` +
+            `${pp.drift ? ' · DERIVA' : ''}`,
+        );
+        if (pp.warning) out.line(`! ${pp.warning}`);
+      }
+    }
+    // E5/V3 — ouro parcial (PPI++): nota clássica × corrigida com λ, n/N e o
+    // acerto do juiz medido na sombra. Só aparece quando a run gravou `ppi`.
+    if (record.ppi) {
+      out.line();
+      for (const l of formatPpiBlockLines(record.ppi, labelOf)) out.line(l);
+    }
     for (const aviso of record.fairnessWarnings ?? []) out.line(`! ${aviso}`);
     // IMPL-056/068: política dos cenários gravada no início da run (todas as fontes).
     for (const aviso of record.languageWarnings ?? []) out.line(`! idioma: ${aviso}`);
@@ -749,16 +1183,39 @@ export async function cmdRuns(argv: string[]): Promise<number> {
     completeness,
     // IMPL-054: ICC/design effect/nEfetivo + pass@k/pass^k no payload — o
     // `--json` vê exatamente o que o texto mostra (null sem repetição).
-    repetition: repeticao ? { repeats: repeticao.repeats, contestants: repeticao.contestants } : null,
+    repetition: repeticao
+      ? {
+          repeats: repeticao.repeats,
+          contestants: repeticao.contestants,
+          ...(repeticao.plan ? { plan: repeticao.plan } : {}),
+        }
+      : null,
     judgeDiagnostics: record.judgeDiagnostics ?? null,
     // IMPL-057 (left#10): a linha de auditoria do contrato do juiz, explícita.
     judgeContractAudit: record.judgeDiagnostics?.contractAudit ?? null,
+    // E6: ci95/tieGroup/separated/pBest (e testes líder × rivais, cenários,
+    // excluded, método) — o `--json` vê exatamente o que o texto mostra.
+    uncertainty,
+    // Atalhos no topo do payload (os mesmos valores de `uncertainty.*`).
+    ci95: uncertainty.ci95,
+    tieGroup: uncertainty.tieGroup,
+    separated: uncertainty.separated,
+    pBest: uncertainty.pBest,
     // IMPL-112/IMPL-055 (left#10): as filas de revisão HUMANA do gabarito.
     itemReviewQueue: record.itemSaturation?.reviewQueue ?? [],
     needsHumanReview: record.needsHumanReview ?? [],
+    // D5: sem `expected`, `labelAudit` é null e a chave NÃO aparece no payload.
+    ...(labelAudit ? { labelAudit } : {}),
+    // D3: estado do sidecar de respostas (só em run grande; run pequena não muda o payload).
+    ...(record.responsesSidecar ? { responses: responsesInfo } : {}),
     // IMPL-063/IMPL-115 (left#4): relatório da geração e do modo econômico.
     datagenReport: record.datagenReport ?? null,
     judgeCascade: record.judgeCascade ?? null,
+    // J8: auditoria da sombra (só aparece quando a sombra rodou; sem sombra o payload é o de main).
+    ...(record.judgeAudit ? { judgeAudit: record.judgeAudit } : {}),
+    // E5/V3: bloco `ppi` (ouro parcial) — só aparece quando a run o gravou
+    // (o `record` continua no payload com o mesmo bloco; aqui vai no topo p/ leitura direta).
+    ...(record.ppi ? { ppi: record.ppi } : {}),
     // IMPL-057: falhas agrupadas (cenário × categoria × causa) no mesmo payload do texto.
     verdictFailureGroups: gruposDeFalha,
     fairnessWarnings: record.fairnessWarnings ?? [],
@@ -945,14 +1402,40 @@ async function applyPromptFile(
   return { applied: true, file, backup, committed };
 }
 
-const SESSIONS_SUBS = ['list', 'show', 'winner', 'report', 'export', 'import', 'delete'] as const;
+const SESSIONS_SUBS = ['list', 'show', 'winner', 'report', 'export', 'import', 'delete', 'resume'] as const;
+
+/**
+ * D5/V3 — auditoria de rótulos suspeitos da SESSÃO (agrega as respostas gravadas
+ * das runs: iterações, holdout e re-avaliação limpa). A MESMA agregação que o
+ * `sessions report` usa via `buildSessionReport`; sem `expected`, devolve null
+ * (nada aparece); run ausente no disco é ignorada (nunca quebra a sessão).
+ */
+async function auditSessionLabels(record: SessionRecord): Promise<LabelAuditReport | null> {
+  const idsAudit = new Set<string>(record.runIds ?? []);
+  for (const rid of record.reevalRunIds ?? []) idsAudit.add(rid);
+  for (const it of record.bestPromptByIteration ?? []) {
+    const rid = it.gate?.reeval?.runId;
+    if (rid) idsAudit.add(rid);
+  }
+  const runsAudit: RunRecord[] = [];
+  for (const rid of idsAudit) {
+    if (!isValidRecordId(rid)) continue;
+    try {
+      const run = await loadRun(rid);
+      if (run) runsAudit.push(run);
+    } catch {
+      // Run ilegível/corrompida não derruba o `sessions show`: fica fora da auditoria.
+    }
+  }
+  return auditLabelSuspects(runsAudit);
+}
 
 export async function cmdSessions(argv: string[]): Promise<number> {
   const sub = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'list';
   // Antes um subcomando desconhecido caía em silêncio no `show` (com o nome
   // do subcomando lido como id): o agente achava que rodou outra coisa.
   assertKnownSubcommand('sessions', sub, SESSIONS_SUBS, {
-    usage: 'sessions list | show <id> | winner <id> | report <id> | export <id> | import <arq> | delete <id>',
+    usage: 'sessions list | show <id> | winner <id> | report <id> | export <id> | import <arq> | delete <id> | resume <id> [--budget <usd>|none]',
     aliases: { rm: 'delete', remove: 'delete', del: 'delete', get: 'show', ls: 'list' },
     hint: (x) => (pareceId(x) ? `Para ver a sessão, use \`prompt-builder sessions show ${x}\`.` : undefined),
   });
@@ -979,9 +1462,15 @@ export async function cmdSessions(argv: string[]): Promise<number> {
     // left#9: onde gravar o registro (implica --record); default <repo>/.prompt-approvals/.
     'record-dir': { type: 'string' },
     approver: { type: 'string' },
+    // D6 — `sessions resume <id> [--budget <usd>|none]` (teto da continuação).
+    budget: { type: 'string' },
   });
   const ctx = buildContext(parsed);
   const { out } = ctx;
+
+  // D6 — a retomada tem caminho próprio (trava/recusas/orçamento/ledger);
+  // roda antes da validação comum de id/extras para receber o `ctx` completo.
+  if (sub === 'resume') return sessionsResume(ctx);
 
   if (sub === 'delete') {
     return sessionsDelete(out, parsed.positionals, { keepRuns: parsed.values['keep-runs'] === true });
@@ -1226,6 +1715,7 @@ export async function cmdSessions(argv: string[]): Promise<number> {
       out.line(`campeão da iteração ${campeao.iteration + 1}: ${campeao.winnerContestantId}`);
       // IMPL-050/IMPL-046: confirmação + veredito de recomendação antes do prompt.
       out.line(`confirmação: ${decisaoWinner.confirmation}`);
+      if (decisaoWinner.outcomeText) out.line(`resultado: ${decisaoWinner.outcomeText}`);
       if (decisaoWinner.recommendation) {
         out.line(`recomendação (${decisaoWinner.recommendation.ruler}): ${decisaoWinner.recommendation.text}`);
       }
@@ -1244,12 +1734,18 @@ export async function cmdSessions(argv: string[]): Promise<number> {
       // IMPL-046/IMPL-050: veredito estável + texto de confirmação (CLI e UI).
       confirmation: decisaoWinner.confirmation,
       recommendation: decisaoWinner.recommendation,
+      // E1 — resultado da sessão sem promoção com plano de rigor.
+      ...(decisaoWinner.outcome ? { outcome: decisaoWinner.outcome } : {}),
+      ...(decisaoWinner.outcomeText ? { outcomeText: decisaoWinner.outcomeText } : {}),
       // Laudo do gate SEM aplicar: um agente decide antes de tentar o --apply.
       handoff: { wouldBlock: guards.blocked, blocks: guards.blocks, warnings: guards.warnings },
     });
     return EXIT.OK;
   }
 
+  // D5/V3 — rótulos suspeitos da sessão também no TEXTO (o `--json` já trazia;
+  // a V3 fecha o texto e o relatório HTML com a MESMA agregação).
+  const labelAuditSessao = await auditSessionLabels(record);
   const decisao = sessionDecisionOf(record);
   if (out.isText) {
     out.line(`${record.id}  ${record.status}`);
@@ -1280,9 +1776,33 @@ export async function cmdSessions(argv: string[]): Promise<number> {
     else out.line(`significância: ${formatSignificanceOrigin(null)}`);
     // IMPL-050: confirmação do campeão — a palavra "validado" só com holdout forte.
     out.line(`confirmação: ${decisao.confirmation}`);
+    // E1 — resultado de sessão sem promoção com plano de rigor.
+    if (decisao.outcomeText) out.line(`resultado: ${decisao.outcomeText}`);
+    // D4 — consultas ao holdout e p exigido (só em sessões novas; o texto do
+    // relatório completo é da V3).
+    if (record.holdout && typeof record.holdout.looks === 'number') {
+      const h = record.holdout;
+      const pReq = typeof h.pRequired === 'number' ? h.pRequired.toFixed(h.pRequired < 0.01 ? 4 : 2).replace('.', ',') : '0,05';
+      out.line(
+        `holdout: ${h.looks} consulta(s) · p exigido ≤ ${pReq}` +
+          (h.reused ? ' · REUSADO (acima de maxLooks)' : '') +
+          (h.pinned ? ' · pinado' : '') +
+          (h.by === 'date' ? ' · por data' : ''),
+      );
+    }
     // IMPL-046: veredito de recomendação com recusa honesta (mesmo objeto na UI).
     if (decisao.recommendation) {
       out.line(`recomendação (${decisao.recommendation.ruler}): ${decisao.recommendation.text}`);
+    }
+    if (labelAuditSessao) {
+      out.line(labelAuditHeadlineText(labelAuditSessao));
+      for (const s of labelAuditSessao.suspects.slice(0, 5)) out.line(`  ${formatLabelSuspectLine(s)}`);
+      if (labelAuditSessao.suspects.length > 5) {
+        out.line(`  … +${labelAuditSessao.suspects.length - 5} suspeito(s) no --json`);
+      }
+      if (labelAuditSessao.suspects.length > 0) {
+        out.line('  ! auditoria só leitura: nada foi corrigido — confira o cenário e edite o rótulo manualmente.');
+      }
     }
     out.line();
     for (const l of renderSpend(record.costByRole, record.totalCostUsd, record.budgetUsd, record.costAccuracy, record.costLedger)) out.line(l);
@@ -1292,6 +1812,25 @@ export async function cmdSessions(argv: string[]): Promise<number> {
     // IMPL-046/IMPL-050: veredito estável + texto de confirmação (CLI e UI).
     confirmation: decisao.confirmation,
     recommendation: decisao.recommendation,
+    ...(decisao.outcome ? { outcome: decisao.outcome } : {}),
+    ...(decisao.outcomeText ? { outcomeText: decisao.outcomeText } : {}),
+    // D4 — nº de consultas ao holdout e p exigido (também em `session.holdout`);
+    // top-level para consumo direto, `null` em sessão antiga sem consulta.
+    holdout: record.holdout ?? null,
+    // Atalhos planos p/ agentes: nº de consultas e p exigido (D4).
+    holdoutLooks: record.holdout?.looks ?? null,
+    holdoutPRequired: record.holdout?.pRequired ?? null,
+    holdoutUsage: record.holdout
+      ? {
+          looks: record.holdout.looks ?? null,
+          pRequired: record.holdout.pRequired ?? null,
+          maxLooks: record.holdout.maxLooks ?? null,
+          reused: Boolean(record.holdout.reused),
+          pinned: Boolean(record.holdout.pinned),
+          by: record.holdout.by ?? null,
+        }
+      : null,
+    ...(labelAuditSessao ? { labelAudit: labelAuditSessao } : {}),
   });
   return EXIT.OK;
 }
@@ -1326,6 +1865,7 @@ async function sessionsReport(
 
   // Runs da sessão + as de re-avaliação limpa (os ids vivem no gate, não em runIds).
   const ids = new Set<string>(record.runIds);
+  for (const rid of record.reevalRunIds ?? []) ids.add(rid);
   for (const it of record.bestPromptByIteration) {
     const rid = it.gate?.reeval?.runId;
     if (rid) ids.add(rid);
@@ -1586,7 +2126,16 @@ export async function cmdConfig(argv: string[]): Promise<number> {
             // minGain ausente = margem prática default max(1; 50/n) (IMPL-002).
             // holdoutRatio 0.3 (IMPL-050): com o piso absoluto de 10 cenários, só a
             // partir de ~34 cenários o split alcança um holdout de verdade.
-            ...(mode === 'training' ? { training: { iterations: 3, holdoutRatio: 0.3 } } : {}),
+            // E1: perfil de rigor e ganho-alvo. `rapido` é o perfil compatível
+            // com o exemplo sintético (8 cenários): perfil confirmatório
+            // (`padrao`/`rigoroso`/`exaustivo`) pede 200+ cenários ANCORADOS.
+            ...(mode === 'training'
+              ? {
+                  rigor: 'rapido' as const,
+                  sampling: { targetDeltaPp: 15 },
+                  training: { iterations: 3, holdoutRatio: 0.3 },
+                }
+              : {}),
           };
     // JSON compacto por padrão (--pretty formata) — IMPL-092.
     const texto = out.json(exemplo);
@@ -1601,7 +2150,12 @@ export async function cmdConfig(argv: string[]): Promise<number> {
 
   const file = parsed.positionals[0];
   if (!file) throw new CliError('Uso: prompt-builder config validate <arquivo.json>', EXIT.USAGE);
-  const json = await readJsonFile(file);
+  let json = await readJsonFile(file);
+  // J3: `{ path }` de `judging.decision.spec` / `decisionJudge.spec` é lido
+  // relativo ao arquivo ANTES do parse (o motor é puro).
+  json = await resolveJudgeSpecRefsInConfig(json, { baseDir: path.dirname(path.resolve(file)) });
+  // J7: `{ path }` da política de bandas → objeto judge-bench-policy@1.
+  json = await resolveJudgePolicyRefsInConfig(json, { baseDir: path.dirname(path.resolve(file)) });
   const formato = (json as Record<string, unknown>)?.format;
 
   if (isArenaAgentConfigFormat(formato)) {
@@ -1619,16 +2173,41 @@ export async function cmdConfig(argv: string[]): Promise<number> {
 
   if (typeof formato === 'string') {
     const p = parseArenaConfig(json);
-    if (!p.ok) throw new CliError(p.error, EXIT.CONFIG);
+    if (!p.ok) {
+      // F2: campo reservado recusa ANTES do zod com `config.feature_pending`.
+      if (p.code === FEATURE_PENDING_CODE) throw featurePendingCliError(p.pending ?? [], p.error);
+      throw new CliError(p.error, EXIT.CONFIG, p.stageIssues ? { issues: p.stageIssues } : undefined, {
+        ...(p.code ? { code: p.code } : {}),
+        ...(p.hint ? { hint: p.hint } : {}),
+      });
+    }
     // IMPL-093: chave que o parser descartaria em silêncio é ERRO (fail-closed),
     // com caminho JSON e "você quis dizer" — nunca sumir em silêncio.
     assertNoUnknownConfigKeys(json, p.config);
     for (const w of p.warnings ?? []) out.warn(w); // chave descontinuada (IMPL-012)
     const c = arenaConfigToRunConfig(p.config);
-    if (!c.ok) throw new CliError(c.error, EXIT.CONFIG);
+    if (!c.ok) {
+      if (c.code === FEATURE_PENDING_CODE) throw featurePendingCliError(c.pending ?? [], c.error);
+      throw new CliError(c.error, EXIT.CONFIG, undefined, {
+        ...(c.code ? { code: c.code } : {}),
+        ...(c.hint ? { hint: c.hint } : {}),
+      });
+    }
     // `scenarios.from: 'library'`: mesma resolução/checagem do `vary --config`.
     let curation: LibraryCuration | undefined;
     const config = await resolveArenaLibrary(p.config, c.config, { onCuration: (x) => (curation = x) });
+    // E1 — o perfil confirmatório sem cenários ancorados (sintético) recusa já
+    // no validate com o MESMO código/exit do pré-voo (`config.synthetic_stage_cap`).
+    {
+      const issues = rigorConfigIssues(config);
+      if (issues.length > 0) {
+        const issue = issues[0]!;
+        throw new CliError(stageCountMessage(issues), EXIT.CONFIG, { issues }, {
+          code: issue.code,
+          ...(issue.hint ? { hint: issue.hint } : {}),
+        });
+      }
+    }
     out.info(`válido — ${arenaConfigSummary(p.config)}`);
     // IMPL-090: o validate já diz o k de n curados (e avisa o que a run avisaria).
     if (curation) for (const w of curation.warnings) out.warn(w);
@@ -1640,8 +2219,25 @@ export async function cmdConfig(argv: string[]): Promise<number> {
     return EXIT.OK;
   }
   const p = parseRunConfig(json);
-  if (!p.ok) throw new CliError(p.error, EXIT.CONFIG, p.details);
+  if (!p.ok) {
+    if (p.code === FEATURE_PENDING_CODE) throw featurePendingCliError(p.pending ?? [], p.error);
+    throw new CliError(p.error, EXIT.CONFIG, p.stageIssues ? { ...(p.details ?? {}), issues: p.stageIssues } : p.details, {
+      ...(p.code ? { code: p.code } : {}),
+      ...(p.hint ? { hint: p.hint } : {}),
+    });
+  }
   assertNoUnknownConfigKeys(json, p.config); // IMPL-093: fail-closed
+  // E1 — perfil confirmatório sem âncora é recusado também aqui (mesmo código).
+  {
+    const issues = rigorConfigIssues(p.config);
+    if (issues.length > 0) {
+      const issue = issues[0]!;
+      throw new CliError(stageCountMessage(issues), EXIT.CONFIG, { issues }, {
+        code: issue.code,
+        ...(issue.hint ? { hint: issue.hint } : {}),
+      });
+    }
+  }
   out.info('válido (RunConfig)');
   out.result(true, 'config.validate', { format: 'run-config', config: p.config });
   return EXIT.OK;

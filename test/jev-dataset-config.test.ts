@@ -177,9 +177,17 @@ describe('jev-config@1', () => {
     const r2 = resolveJevConfig(parseJevConfigOk({ ...t, train: { ...(t.train as object), operators: ['literalize'] } }));
     expect(r2.ok).toBe(false);
     if (!r2.ok) expect(r2.issues.map((i) => i.code)).toContain('train.rewriter');
+    // J10: `translate_spec` passou a estar disponível (proponente) — exige rewriter.
     const r3 = resolveJevConfig(parseJevConfigOk({ ...t, train: { ...(t.train as object), operators: ['translate_spec'] } }));
     expect(r3.ok).toBe(false);
-    if (!r3.ok) expect(r3.issues.map((i) => i.code)).toContain('train.operators');
+    if (!r3.ok) expect(r3.issues.map((i) => i.code)).toContain('train.rewriter');
+    // Adiado continua recusado; só-do-juiz tem recusa própria.
+    const r4 = resolveJevConfig(parseJevConfigOk({ ...t, train: { ...(t.train as object), operators: ['rewrite_levels'] } }));
+    expect(r4.ok).toBe(false);
+    if (!r4.ok) expect(r4.issues.map((i) => i.code)).toContain('train.operators');
+    const r5 = resolveJevConfig(parseJevConfigOk({ ...t, train: { ...(t.train as object), operators: ['split_binary'] } }));
+    expect(r5.ok).toBe(false);
+    if (!r5.ok) expect(r5.issues.some((i) => i.code === 'train.operators' && /só do juiz/u.test(i.message))).toBe(true);
   });
 
   it('alias móvel é aviso no treino; noul com hitl ≤ 0,5 avisa que nunca abstém', () => {

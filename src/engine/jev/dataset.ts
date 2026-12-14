@@ -8,8 +8,20 @@
 
 import { contentHash } from '../hash.js';
 import { mulberry32 } from '../../stats.js';
+import {
+  detectTabularFormat,
+  parseCsvRows,
+  parseJsonlText,
+  setFieldPath,
+  suggestLabel,
+} from '../tabular.js';
 import type { JevCase, JevExpected, JevLintIssue, JevQuestionSpec, JevSpec, JevSplit, JevState } from './types.js';
 import { canonicalLabel, canonicalLabelsOf, expectedList, isPlainObject, specFromWireQuestions, wireKeysOf } from './wire.js';
+
+// O leitor tabular (CSV/JSONL, formato e sugestão de rótulo) é FONTE ÚNICA em
+// `../tabular.js` — usado também pela importação de dados reais da biblioteca
+// (D1). Re-exportado aqui para manter a superfície pública do modo de decisões.
+export { suggestLabel };
 
 export const JEV_DATASET_FORMAT = 'jev-dataset@1';
 export type DatasetFormat = 'jsonl' | 'csv' | 'json' | 'auto';
@@ -22,37 +34,6 @@ export interface ParsedDataset {
   /** Spec extraída do arquivo (evals.json da skill traz as perguntas em cada caso). */
   spec?: Omit<JevSpec, 'id'>;
   format: 'jsonl' | 'csv' | 'jev-dataset' | 'json-array' | 'skill-evals';
-}
-
-// ---------------------------------------------------------------------------
-// Distância de edição local (NÃO o `closestMatch` de src/cli/context.ts, que
-// importa `node:*` e quebraria o grafo do navegador).
-// ---------------------------------------------------------------------------
-
-function editDistance(a: string, b: string): number {
-  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= a.length; i++) {
-    let diag = prev[0];
-    prev[0] = i;
-    for (let j = 1; j <= b.length; j++) {
-      const tmp = prev[j];
-      prev[j] = Math.min(prev[j] + 1, prev[j - 1] + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
-      diag = tmp;
-    }
-  }
-  return prev[b.length];
-}
-
-/** Candidato mais próximo (≤ 1/3 do tamanho em edições) ou `undefined`. */
-export function suggestLabel(input: string, candidates: readonly string[]): string | undefined {
-  const x = input.trim().toLowerCase();
-  let best: { c: string; d: number } | undefined;
-  for (const c of candidates) {
-    const d = editDistance(x, c.toLowerCase());
-    if (!best || d < best.d) best = { c, d };
-  }
-  if (!best) return undefined;
-  return best.d <= Math.max(1, Math.floor(best.c.length / 3)) ? best.c : undefined;
 }
 
 // ---------------------------------------------------------------------------
@@ -140,89 +121,6 @@ interface RawCase {
 
 const SPLITS = new Set(['train', 'calib', 'holdout']);
 
-function csvRows(text: string): { rows: string[][]; lines: number[] } {
-  const rows: string[][] = [];
-  const lines: number[] = [];
-  let row: string[] = [];
-  let cell = '';
-  let quoted = false;
-  let line = 1;
-  let rowLine = 1;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quoted) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          cell += '"';
-          i++;
-        } else quoted = false;
-      } else {
-        if (ch === '\n') line++;
-        cell += ch;
-      }
-      continue;
-    }
-    if (ch === '"' && cell === '') {
-      quoted = true;
-    } else if (ch === ',') {
-      row.push(cell);
-      cell = '';
-    } else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && text[i + 1] === '\n') i++;
-      row.push(cell);
-      cell = '';
-      if (row.some((c) => c.trim() !== '')) {
-        rows.push(row);
-        lines.push(rowLine);
-      }
-      row = [];
-      line++;
-      rowLine = line;
-    } else {
-      cell += ch;
-    }
-  }
-  if (cell !== '' || row.length) {
-    row.push(cell);
-    if (row.some((c) => c.trim() !== '')) {
-      rows.push(row);
-      lines.push(rowLine);
-    }
-  }
-  return { rows, lines };
-}
-
-function setDeep(obj: Record<string, unknown>, path: string, value: unknown): void {
-  const partes = path.split('.');
-  let cur = obj;
-  for (let i = 0; i < partes.length - 1; i++) {
-    const p = partes[i];
-    if (!isPlainObject(cur[p])) cur[p] = {};
-    cur = cur[p] as Record<string, unknown>;
-  }
-  cur[partes[partes.length - 1]] = value;
-}
-
-function detectFormat(text: string): 'jsonl' | 'csv' | 'json' {
-  const t = text.trimStart();
-  if (t.startsWith('[')) return 'json';
-  if (t.startsWith('{')) {
-    const linhas = t.split('\n').filter((l) => l.trim());
-    // JSONL: mais de uma linha e a PRIMEIRA já é um objeto completo (linhas
-    // quebradas depois viram erro com número de linha, não "JSON inválido").
-    if (linhas.length > 1) {
-      try {
-        const v = JSON.parse(linhas[0]) as unknown;
-        if (v && typeof v === 'object' && !Array.isArray(v)) return 'jsonl';
-      } catch {
-        return 'json';
-      }
-    }
-    return 'json';
-  }
-  return 'csv';
-}
-
 /**
  * Texto → casos. Nunca lança: problemas saem em `issues` com linha/coluna.
  * `spec` é necessária para normalizar o ouro (sem ela o ouro fica como veio
@@ -230,26 +128,23 @@ function detectFormat(text: string): 'jsonl' | 'csv' | 'json' {
  */
 export function parseJevDataset(text: string, fmt: DatasetFormat = 'auto', spec?: Omit<JevSpec, 'id'>): ParsedDataset {
   const issues: JevLintIssue[] = [];
-  const kind = fmt === 'auto' ? detectFormat(text) : fmt;
+  const kind = fmt === 'auto' ? detectTabularFormat(text) : fmt;
   let raws: { raw: RawCase; line?: number }[] = [];
   let format: ParsedDataset['format'] = 'json-array';
   let specOut: Omit<JevSpec, 'id'> | undefined;
 
   if (kind === 'jsonl') {
     format = 'jsonl';
-    text.split('\n').forEach((l, i) => {
-      if (!l.trim()) return;
-      try {
-        const v = JSON.parse(l) as unknown;
-        if (!isPlainObject(v)) throw new Error('linha não é um objeto');
-        raws.push({ raw: v as RawCase, line: i + 1 });
-      } catch (err) {
-        issues.push({ level: 'error', code: 'dataset.invalid_json', line: i + 1, column: 1, message: `linha ${i + 1}: JSON inválido (${(err as Error).message}).` });
-      }
-    });
+    const { records, errors } = parseJsonlText(text);
+    for (const e of errors) {
+      issues.push({ level: 'error', code: 'dataset.invalid_json', line: e.line, column: 1, message: `linha ${e.line}: ${e.message}` });
+    }
+    for (const r of records) {
+      raws.push({ raw: r.value as RawCase, line: r.line });
+    }
   } else if (kind === 'csv') {
     format = 'csv';
-    const { rows, lines } = csvRows(text.replace(/^﻿/, ''));
+    const { rows, lines } = parseCsvRows(text);
     if (rows.length === 0) {
       issues.push({ level: 'error', code: 'dataset.empty', message: 'CSV vazio.' });
     } else {
@@ -268,7 +163,7 @@ export function parseJevDataset(text: string, fmt: DatasetFormat = 'auto', spec?
           if (h === 'id') obj.id = cell.trim() || undefined;
           else if (h === 'state') state = cell;
           else if (h.startsWith('state.')) {
-            if (cell !== '') setDeep(stateObj, h.slice('state.'.length), cell);
+            if (cell !== '') setFieldPath(stateObj, h.slice('state.'.length), cell);
           } else if (h.startsWith('expected.')) {
             const v = cell.trim();
             if (v !== '') expected[h.slice('expected.'.length)] = v.includes('|') ? v.split('|').map((x) => x.trim()) : v;

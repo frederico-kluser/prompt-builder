@@ -117,7 +117,7 @@ const CHAVES_CANONICAS: readonly string[] = [
   // cenário / etapa
   'id', 'question', 'productContext', 'maxTokens', 'rubric', 'reference', 'expected', 'labelSet',
   'origin', 'agentTask', 'tier', 'dimensionTags', 'language', 'persona', 'difficultyEstimate',
-  'invarianceGroup', 'adversarialCategory', 'turnLabel', 'basePromptHash',
+  'invarianceGroup', 'adversarialCategory', 'turnLabel', 'basePromptHash', 'observedAt',
   // biblioteca / prompt
   'from', 'profile', 'ids', 'text', 'generateFrom', 'contracts', 'group',
   // models
@@ -125,6 +125,7 @@ const CHAVES_CANONICAS: readonly string[] = [
   // effort / variation / training / judging
   'competitor', 'judge', 'optimize', 'techniques', 'iterations', 'minGain',
   'holdoutRatio', 'feedbackDriven', 'reflection', 'paretoPool', 'passes', 'dossierTokens',
+  'libraryProfile',
   // agente
   'executor', 'executorVersion', 'install', 'provider', 'promptMode', 'thinking', 'tools',
   'repetitions', 'maxParallel', 'isolation', 'kind', 'keepWorkspace', 'image', 'runtime',
@@ -134,6 +135,14 @@ const CHAVES_CANONICAS: readonly string[] = [
   'lockfiles', 'protect',
   // contracts (IMPL-011) + preço
   'neverBreak', 'placeholders', 'minLengthRatio', 'judgeDiff', 'canaries', 'input', 'completion',
+  // F2 — nomes RESERVADOS (recusados pelo gate antes do zod com
+  // `config.feature_pending`; entram aqui só como fallback de sugestão quando
+  // o objeto não tem schema conhecido — nunca como chave aceita).
+  'rigor', 'sampling', 'scenarioSample', 'candidates', 'holdout',
+  'maxScenarios', 'targetDeltaPp', 'looks', 'spending', 'estimator',
+  'panel', 'aggregation', 'spec', 'policy', 'shadow', 'shadowRate',
+  'perIteration', 'sources', 'allocation', 'techniqueStats',
+  'pinned', 'by', 'maxLooks', 'strict', 'stratifyBy', 'seed',
 ];
 
 /**

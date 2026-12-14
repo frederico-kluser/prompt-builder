@@ -3,6 +3,7 @@ import type {
   RunConfig,
   RunMode,
   RunRecord,
+  SessionRecord,
   StageRecord,
 } from './types.js';
 import { standingsFromDuels } from './engine/duelCore.js';
@@ -107,6 +108,15 @@ export function normalizeRunRecord(raw: any): RunRecord {
   return {
     ...raw,
     ...(standings ? { standings } : {}),
+    // F5: campos de bloco/parada/eliminação sobrevivem à releitura (o `...raw`
+    // já os espalha; reafirmamos só os tipos válidos para não depender do
+    // spread). `standings[].eliminated/stagesRun` também vêm no `...raw`.
+    ...(typeof raw?.stoppedAfterBlock === 'number' && Number.isInteger(raw.stoppedAfterBlock)
+      ? { stoppedAfterBlock: raw.stoppedAfterBlock }
+      : {}),
+    ...(Array.isArray(raw?.eliminatedContestants)
+      ? { eliminatedContestants: raw.eliminatedContestants.filter((id: unknown) => typeof id === 'string') }
+      : {}),
     id: raw.id,
     status: raw.status,
     config,
@@ -123,6 +133,22 @@ export function normalizeRunRecord(raw: any): RunRecord {
     iteration: raw.iteration,
     parentRunId: raw.parentRunId,
   };
+}
+
+/**
+ * D6 — migração-na-leitura do record da sessão: aplica a migração do juiz
+ * (JEV → decisão) e PRESERVA o estado de retomada (`resumeState`) e o carimbo
+ * `resume` (o espalhamento mantém campos novos; nada de whitelist que os
+ * engula ao reler do disco/IndexedDB). Sessão antiga sem estado continua sem
+ * estado — quem recusa é `sessionResumeRefusal`.
+ */
+export function normalizeSessionRecord(raw: any): SessionRecord {
+  if (!raw || typeof raw !== 'object') return raw as SessionRecord;
+  const s: any = { ...raw };
+  if (s.config && typeof s.config === 'object') migrateLegacyJudgeConfig(s.config);
+  if (s.resumeState && typeof s.resumeState === 'object') s.resumeState = { ...s.resumeState };
+  if (s.resume && typeof s.resume === 'object') s.resume = { ...s.resume };
+  return s as SessionRecord;
 }
 
 function normalizeStage(raw: any): StageRecord {
@@ -196,8 +222,25 @@ function normalizeStage(raw: any): StageRecord {
   judge = migrateLegacyJudgeResult(judge);
   const referenceJudge = migrateLegacyJudgeResult(raw?.referenceJudge);
 
+  // F5 — etapa não executada por `stop` (`skipped: 'early-stop'`) e células
+  // não executadas por `drop` (`skippedContestants[id]: 'eliminated'`). O
+  // `...raw` abaixo já preserva; explicitamos a forma canônica.
+  const skipped = raw?.skipped === 'early-stop' ? { skipped: 'early-stop' as const } : {};
+  const skippedContestants =
+    raw?.skippedContestants && typeof raw.skippedContestants === 'object'
+      ? {
+          skippedContestants: Object.fromEntries(
+            Object.entries(raw.skippedContestants as Record<string, unknown>).filter(
+              ([, v]) => v === 'eliminated',
+            ),
+          ) as Record<string, 'eliminated'>,
+        }
+      : {};
+
   return {
     ...raw,
+    ...skipped,
+    ...skippedContestants,
     responses,
     judge,
     ...(referenceJudge ? { referenceJudge } : {}),

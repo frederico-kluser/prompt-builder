@@ -9,13 +9,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   acceptanceGrid,
+  baselineGrid as baselineGridFromCore,
   cellSeed,
+  fixedN as fixedNFromCore,
   MAX_ABS_BIAS_PP,
   MAX_FALSE_PROMOTION,
   MAX_SESSION_FALSE_PROMOTION,
+  runLabCell as runLabCellFromCore,
   simulateCell,
   simulateSession,
 } from '../scripts/stats-sim-core.js';
+import { baselineGrid, fixedN, runLabCell } from '../src/engine/gateLab/index.js';
 
 describe('stats:sim reduzido — promoção falsa sob H0', () => {
   const cells = [
@@ -119,5 +123,22 @@ describe('stats:sim — promoção falsa por SESSÃO sob H0 (IMPL-013)', () => {
     const a = simulateSession({ n: 8, K: 4, flip: 0.3, trials: 200 });
     const b = simulateSession({ n: 8, K: 4, flip: 0.3, trials: 200 });
     expect({ ...a, ms: 0 }).toEqual({ ...b, ms: 0 });
+  });
+});
+
+// F1 (ROADMAP §7) — o laboratório do gate em escala (`src/engine/gateLab/`) é a
+// fonte única do harness novo; `scripts/stats-sim-core.ts` importa as
+// primitivas (hash FNV, Wilson, arredondamento) e re-exporta o laboratório.
+// Não existe um segundo harness.
+describe('F1 — stats-sim-core re-exporta o laboratório do gate (fonte única)', () => {
+  it('fixedN, runLabCell e baselineGrid são os MESMOS objetos do gateLab', () => {
+    expect(fixedNFromCore).toBe(fixedN);
+    expect(runLabCellFromCore).toBe(runLabCell);
+    expect(baselineGridFromCore).toBe(baselineGrid);
+  });
+
+  it('a grade nova cobre n até 1.600; a antiga segue em n 5–50', () => {
+    expect(new Set(baselineGrid().map((c) => c.n))).toEqual(new Set([50, 100, 200, 400, 800, 1600]));
+    expect(new Set(acceptanceGrid(1).map((c) => c.n))).toEqual(new Set([5, 8, 10, 12, 15, 20, 30, 40, 50]));
   });
 });

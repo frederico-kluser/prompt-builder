@@ -103,6 +103,8 @@ interface SelectionStage {
   referenceJudge?: {
     verdictByContestant: Record<string, Verdict>;
     verdictsByRep?: Record<string, Verdict[]>;
+    /** E4 — nota do cenário (média das reps) em `sampling.repeats` > 1. */
+    meanScoreByContestant?: Record<string, number>;
   };
 }
 
@@ -145,17 +147,36 @@ export function selectionView<
   const comRef = stages.filter(stageCountsInJudgeScore);
   if (comRef.length > 0) {
     view.judgeScoreByContestant = Object.fromEntries(
-      run.contestants.map((c) => [
-        c.id,
-        judgeScoreFromVerdicts(
-          comRef.flatMap((s) => {
-            const porRep = s.referenceJudge!.verdictsByRep?.[c.id];
-            if (porRep) return porRep;
-            const v = s.referenceJudge!.verdictByContestant[c.id];
-            return v === undefined ? [] : [v];
-          }),
-        ),
-      ]),
+      run.contestants.map((c) => {
+        // E4 — com `meanScoreByContestant` (train/vary com sampling.repeats > 1)
+        // a nota do cenário é a MÉDIA das reps: um valor por cenário. Sem ela
+        // (agente/records antigos/m=1), o vetor por repetição de sempre.
+        if (comRef.some((s) => typeof s.referenceJudge!.meanScoreByContestant?.[c.id] === 'number')) {
+          const notas = comRef
+            .map((s) => {
+              const media = s.referenceJudge!.meanScoreByContestant?.[c.id];
+              if (typeof media === 'number' && Number.isFinite(media)) return media;
+              const v = s.referenceJudge!.verdictByContestant[c.id];
+              return v === undefined ? undefined : v === 'resolve' ? 1 : v === 'parcial' ? 0.5 : 0;
+            })
+            .filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+          return [
+            c.id,
+            notas.length > 0 ? (notas.reduce((a, b) => a + b, 0) / notas.length) * 100 : 0,
+          ];
+        }
+        return [
+          c.id,
+          judgeScoreFromVerdicts(
+            comRef.flatMap((s) => {
+              const porRep = s.referenceJudge!.verdictsByRep?.[c.id];
+              if (porRep) return porRep;
+              const v = s.referenceJudge!.verdictByContestant[c.id];
+              return v === undefined ? [] : [v];
+            }),
+          ),
+        ];
+      }),
     );
   }
   return view as R;
@@ -226,6 +247,12 @@ export function holdoutSkipLeavesUnvalidated(reason: HoldoutSkipReason): boolean
 
 const fmtSignedPp = (x: number): string => `${x >= 0 ? '+' : ''}${x.toFixed(1)}pp`;
 const fmtP = (p: number): string => (p < 0.001 ? 'p<0.001' : `p=${p.toFixed(3)}`);
+const fmtAlpha = (a: number): string =>
+  a
+    .toFixed(4)
+    .replace(/0+$/u, '')
+    .replace(/\.$/u, '')
+    .replace('.', ',');
 
 /**
  * Texto honesto da confirmação do campeão contra sobreajuste (IMPL-050).
@@ -244,24 +271,63 @@ export function holdoutConfirmationText(
     strength?: HoldoutStrength;
     skipReason?: HoldoutSkipReason;
     outcome?: HoldoutOutcome;
+    /**
+     * D4 — p exigido para validar (default α=0,05). Com `training.holdout.strict`
+     * o chamador passa `0,05 / maxLooks` (0,01 com o default 5); o texto diz o
+     * p exigido quando ele difere do α nominal.
+     */
+    pRequired?: number;
+    /** D4 — consulta acima de `maxLooks` ("validado em holdout reusado"). */
+    reused?: boolean;
+    /** D4 — nº da consulta (informativo no texto de reuso). */
+    looks?: number;
+    /** D4 — teto de consultas (`maxLooks`). */
+    maxLooks?: number;
   } = {},
 ): string {
   const strength = opts.strength ?? holdoutStrength(n);
   const motivo = opts.skipReason ? holdoutSkipReasonText(opts.skipReason) : undefined;
+  const pRequired = typeof opts.pRequired === 'number' && Number.isFinite(opts.pRequired) && opts.pRequired > 0
+    ? opts.pRequired
+    : HOLDOUT_ALPHA;
+  const strict = pRequired < HOLDOUT_ALPHA;
+  const pExigido = strict ? `; p exigido ≤ ${fmtAlpha(pRequired)} (strict: α=0,05 / maxLooks=${opts.maxLooks ?? '—'})` : '';
   if (!opts.skipped && strength === 'holdout') {
     const o = opts.outcome;
     if (!o) return `holdout (n=${n} cenários) sem resultado avaliado — campeão ainda sem confirmação contra sobreajuste`;
     const delta = `Δ ${fmtSignedPp(o.gainPp)}`;
     if (o.regressed || o.gainPp < 0) {
-      return `holdout rodado (n=${n} cenários): campeão REGREDIU (${delta}) — NÃO confirmado contra sobreajuste`;
+      return `holdout rodado (n=${n} cenários): campeão REGREDIU (${delta})${pExigido} — NÃO confirmado contra sobreajuste`;
     }
     if (o.pOrigin !== 'holdout' || typeof o.pValue !== 'number' || !Number.isFinite(o.pValue)) {
-      return `holdout rodado (n=${n} cenários): ${delta} sem p válido do próprio holdout — campeão NÃO confirmado`;
+      return `holdout rodado (n=${n} cenários): ${delta} sem p válido do próprio holdout${pExigido} — campeão NÃO confirmado`;
     }
-    if (!(o.pValue <= HOLDOUT_ALPHA)) {
+    if (!(o.pValue <= pRequired)) {
+      if (strict) {
+        return (
+          `holdout rodado (n=${n} cenários): ${delta}, ${fmtP(o.pValue)} unilateral > α=${fmtAlpha(pRequired)} — ` +
+          `exige p ≤ ${fmtAlpha(pRequired)} (strict: α=0,05 / maxLooks=${opts.maxLooks ?? '—'}) — ` +
+          'campeão NÃO confirmado (ganho indistinguível de ruído fora do treino)'
+        );
+      }
       return (
         `holdout rodado (n=${n} cenários): ${delta}, ${fmtP(o.pValue)} unilateral > α=0,05 — ` +
         'campeão NÃO confirmado (ganho indistinguível de ruído fora do treino)'
+      );
+    }
+    if (opts.reused === true) {
+      const consulta =
+        typeof opts.looks === 'number' && Number.isFinite(opts.looks)
+          ? ` — consulta ${opts.looks}${opts.maxLooks !== undefined ? ` acima de maxLooks=${opts.maxLooks}` : ''}`
+          : '';
+      return (
+        `validado em holdout reusado (n=${n} cenários, ${delta}, ${fmtP(o.pValue)} unilateral ≤ α=${fmtAlpha(pRequired)}${consulta}${pExigido})` +
+        ' — o holdout já foi consultado antes; a confirmação é mais fraca que um holdout intocado'
+      );
+    }
+    if (strict) {
+      return (
+        `validado em holdout intocado (n=${n} cenários, ${delta}, ${fmtP(o.pValue)} unilateral ≤ α=${fmtAlpha(pRequired)}${pExigido})`
       );
     }
     return `validado em holdout intocado (n=${n} cenários, ${delta}, ${fmtP(o.pValue)} unilateral ≤ α=0,05)`;

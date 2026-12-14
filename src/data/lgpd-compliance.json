@@ -319,7 +319,10 @@
     "switchpoint": "EUA",
     "rekaai": "EUA",
     "ai21": "Israel",
-    "upstage": "Coreia do Sul"
+    "upstage": "Coreia do Sul",
+    "baseten": "EUA",
+    "cloudflare": "EUA",
+    "typesafe": "EUA"
   },
   "providers": {
     "DeepInfra": { "origem": "EUA", "zdr": true, "treina": false },
@@ -329,6 +332,9 @@
     "Cerebras": { "origem": "EUA", "zdr": true, "treina": false },
     "SambaNova": { "origem": "EUA", "zdr": true, "treina": false },
     "BaseTen": { "origem": "EUA", "zdr": true, "treina": false },
+    "Liquid": { "origem": "EUA", "zdr": true, "treina": false },
+    "OpenAI": { "origem": "EUA", "zdr": true, "treina": false },
+    "TypeSafe": { "origem": "EUA", "zdr": true, "treina": false },
     "Perplexity": { "origem": "EUA", "zdr": true, "treina": false },
     "Amazon Bedrock": { "origem": "EUA", "zdr": true, "treina": false },
     "Google": { "origem": "EUA", "zdr": true, "treina": false },

@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowRight, Download, LoaderCircle, Trash2, Upload } from 'lucide-react';
+import { ArrowRight, Download, LoaderCircle, Trash2, Upload, Users } from 'lucide-react';
 import { ModelSelector, type ModelTuning } from '../components/ModelSelector';
 import { ManualVariantsEditor } from '../components/ManualVariantsEditor';
 import {
-  arenaConfigSummary,
   createRun,
   createSession,
   estimateConfigCost,
@@ -16,11 +15,11 @@ import {
   generateBasePrompt,
   getStoredKey,
   readImportFile,
-  type ArenaConfigFile,
   type ManualVariant,
   type OpenRouterModel,
   type ReasoningConfig,
   type ReasoningLevel,
+  type RigorPlan,
   type RunConfig,
   type RunMode,
   type ScenarioPack,
@@ -33,7 +32,6 @@ import {
   filterByMaxPrice,
   unestimableCostNotice,
   UNKNOWN_PRICE_LABEL,
-  parseArenaConfig,
 } from '../api';
 import {
   ARENA_JSON_ONLY_FIELDS,
@@ -50,6 +48,10 @@ import {
   parseLanguages,
   promptGroupProblem,
   stagesForModeChange,
+  juryProblem,
+  targetDeltaPpProblem,
+  TARGET_DELTA_PP_MAX,
+  TARGET_DELTA_PP_MIN,
   trainingPowerNotice,
   type ArenaFieldWarning,
   type AutoStages,
@@ -57,17 +59,24 @@ import {
   type ConfigRow,
 } from '../arenaForm';
 import { CostConfirmDialog } from '../components/CostConfirmDialog';
+import { Modal } from '../components/Modal';
 import { KeySetup } from '../components/KeySetup';
 import { AreaRow, LinkButton, NumRow, SwitchRow, TextRow, TxtNumRow } from '../components/formRows';
-import { GuidedSetup, SECTION_STEP, type GuidedStep } from '../components/GuidedSetup';
+import { GuidedSetup, JuryPicker, RigorPlanPanel, SECTION_STEP, type GuidedStep } from '../components/GuidedSetup';
+import { TerminalRecommendation } from '../components/TerminalRecommendation';
+import { arenaConfigSummary, parseArenaConfig, type ArenaConfigFile, type ArenaConfigLibraryRef } from '../engine/configFile';
+import { JURY_AGGREGATION_DEFAULT, type JuryAggregation } from '../engine/judgeJury';
 import {
+  STAGES_MAX,
   clampStages,
   defaultReferenceFor,
   effortOfTuning,
   reasoningFromTuning,
   referenceProblemTexts,
+  stageFormPlan,
   stagesProblem,
 } from '../newRunRules';
+import { stageCountMessage } from '../../../src/engine/stageCount.js';
 import {
   AREA_LIVRE,
   allowlistNotice,
@@ -275,10 +284,35 @@ export function NewRun() {
   // arquivo importado e vai para a run.
   const [judgeEngine, setJudgeEngine] = useState<ArenaFormState['judgeEngine']>(INIT.judgeEngine);
   const [decisionJudge, setDecisionJudge] = useState<ArenaFormState['decisionJudge']>(INIT.decisionJudge);
+  // W2 — Rigor (segmentado nas duas superfícies) e ganho-alvo; o plano é
+  // resolvido pelo motor (`rigorPlanForForm`), nunca recalculado no front.
+  const [rigor, setRigor] = useState<ArenaFormState['rigor']>(INIT.rigor);
+  const [samplingTargetDeltaPp, setSamplingTargetDeltaPp] = useState<ArenaFormState['samplingTargetDeltaPp']>(
+    INIT.samplingTargetDeltaPp,
+  );
+  // Plano de rigor resolvido pelo motor (assíncrono: a simulação de 1.000
+  // ensaios do perfil confirmatório custa segundos; a tela mostra "calculando").
+  const [rigorResult, setRigorResult] = useState<{ plan: RigorPlan; linhas: string[] } | null>(null);
+  const [rigorCalc, setRigorCalc] = useState(true);
+  const [rigorErro, setRigorErro] = useState<string | null>(null);
+  // Catálogo de modelos de DECISÃO (`GET /models?output_modalities=decisions`):
+  // só snapshots entram no júri; aliases móveis ficam fora.
+  const [decisionModels, setDecisionModels] = useState<OpenRouterModel[]>([]);
+  const [decisionModelsLoading, setDecisionModelsLoading] = useState(true);
+  const [decisionModelsError, setDecisionModelsError] = useState<string | null>(null);
+  // W2 — o seletor de júri abre num diálogo do topo (o mesmo nas duas
+  // superfícies): um controle novo no caminho do formulário estouraria o
+  // orçamento de Tab do IMPL-106.
+  const [juryOpen, setJuryOpen] = useState(false);
 
   // Cenários prontos: pacote importado (seed do datagen) OU etapas cruas (array
   // JSON), que substituem o gerador por completo.
   const [pack, setPack] = useState<ScenarioPack | null>(INIT.pack);
+  // D2/W1 — biblioteca (`scenarios.from: 'library'`): a SPA não a resolve; o
+  // estado guarda a referência para o export e para a recomendação do terminal.
+  // `samplingMaxScenarios` = `sampling.maxScenarios` no round-trip do arquivo.
+  const [library, setLibrary] = useState<ArenaConfigLibraryRef | undefined>(INIT.library);
+  const [samplingMaxScenarios, setSamplingMaxScenarios] = useState<number | undefined>(INIT.samplingMaxScenarios);
   // Campos SÓ-JSON (IMPL-045): sem controle na tela, chegam pelo arena-config
   // importado e vão para o RunConfig (`jsonOnlyRunPatch`). A lista visível com o
   // valor ativo de cada um fica em Avançado › "Só pelo arquivo JSON".
@@ -288,6 +322,13 @@ export function NewRun() {
   const [repeats, setRepeats] = useState<ArenaFormState['repeats']>(INIT.repeats);
   const [reflection, setReflection] = useState<ArenaFormState['reflection']>(INIT.reflection);
   const [paretoPool, setParetoPool] = useState<ArenaFormState['paretoPool']>(INIT.paretoPool);
+  // Campos só-JSON que o import/export preserva (E2/E4/D4): a tela não tem
+  // controle, mas eles precisam sobreviver ao estado para chegar ao RunConfig
+  // e ao arquivo exportado (antes sumiam no `snapshot()`).
+  const [samplingLooks, setSamplingLooks] = useState<ArenaFormState['samplingLooks']>(INIT.samplingLooks);
+  const [samplingSpending, setSamplingSpending] = useState<ArenaFormState['samplingSpending']>(INIT.samplingSpending);
+  const [samplingRepeats, setSamplingRepeats] = useState<ArenaFormState['samplingRepeats']>(INIT.samplingRepeats);
+  const [trainingHoldout, setTrainingHoldout] = useState<ArenaFormState['trainingHoldout']>(INIT.trainingHoldout);
   // Aviso NOMEANDO o que o import descartou/ajustou (ou o que o export não
   // representa) — nada some calado.
   const [fieldNotice, setFieldNotice] = useState<{ title: string; items: ArenaFieldWarning[] } | null>(null);
@@ -422,6 +463,15 @@ export function NewRun() {
       .then((data) => active && setModels(data))
       .catch(() => undefined)
       .finally(() => active && setModelsLoading(false));
+    // W2 — catálogo de modelos de decisão para o júri (`output_modalities=decisions`,
+    // público). Falha aqui não derruba a tela: o júri avisa e aceita ids do arquivo.
+    // Import dinâmico: o gateway (`openrouter.ts`, ~100 KB) não entra no chunk
+    // de entrada da Nova Run só por causa do catálogo de decisões.
+    import('../engine/openrouter')
+      .then(({ listDecisionModels }) => listDecisionModels(getStoredKey()))
+      .then((data) => active && setDecisionModels(data as unknown as OpenRouterModel[]))
+      .catch((err) => active && setDecisionModelsError(err instanceof Error ? err.message : String(err)))
+      .finally(() => active && setDecisionModelsLoading(false));
     fetchLgpd().then((d) => active && setLgpd(d)).catch(() => undefined);
     fetchTechniques().then((t) => active && setTechs(t)).catch(() => undefined);
     return () => {
@@ -540,13 +590,39 @@ export function NewRun() {
   const importedList: StageSpec[] = rawStages ?? pack?.scenarios ?? [];
   const importedCount = rawStages ? rawStages.length : seedCount;
   const importedRefs = importedList.filter((s) => s.reference?.trim()).length;
-  // Nº de cenários efetivo (inteiro 1–50): o input aceita qualquer coisa na
-  // digitação — o clamp mora AQUI, uma vez, e envio/estimativa/textos leem ele.
-  const stagesNum = clampStages(stages);
+  // D2/W1 — teto por origem, âncora e limite da aba pela FONTE ÚNICA do motor
+  // (`stageFormPlan` lê src/engine/stageCount.ts): sintético (datagen) para em
+  // 50; lista/pacote ancorado aceita >50 (até 5.000); biblioteca só no terminal;
+  // acima de `SPA_STAGE_COUNT_MAX` (200, medido) recomenda o terminal.
+  const stagePlan = stageFormPlan({
+    mode,
+    stages,
+    imported: importedList,
+    importedFixed: !!rawStages,
+    library: library ?? null,
+    samplingMaxScenarios,
+    budgetUsd: budgetNum,
+  });
+  // Nº de cenários efetivo: o campo aceita qualquer coisa na digitação — o
+  // clamp mora AQUI, uma vez, e envio/estimativa/textos leem ele. Com cenário
+  // ancorado/importado o teto é o absoluto da D2 (5.000), não 50.
+  const stagesNum = clampStages(stages, { anchored: stagePlan.anchoredField });
   // O orchestrator só gera o que falta p/ `stages`; garante etapas >= seed.
-  const plannedStages = rawStages ? rawStages.length : Math.max(stagesNum, seedCount);
+  // Biblioteca: o total é o que a D2 planeja (stages × sample.size × maxScenarios).
+  const plannedStages = rawStages
+    ? rawStages.length
+    : library
+      ? Math.max(stagesNum, stagePlan.planned)
+      : Math.max(stagesNum, seedCount);
   // Só chama o gerador quando ainda faltam cenários para completar `stages`.
-  const precisaGerar = !rawStages && plannedStages > seedCount;
+  // Biblioteca não chama datagen: quem resolve a seleção é o CLI.
+  const precisaGerar = !rawStages && !library && plannedStages > seedCount;
+  // Pendência do campo "Quantos" (vazia com etapas cruas/biblioteca) e issues
+  // da fonte única D2 (âncora, maxScenarios, absoluto, teto sintético).
+  const cenariosProblem = rawStages ? null : stagesProblem(stages, { anchored: stagePlan.anchoredField });
+  const stageIssuesText =
+    cenariosProblem ?? (stagePlan.issues.length ? stageCountMessage(stagePlan.issues) : null);
+  const terminalReady = stagePlan.issues.length === 0 ? stagePlan.terminal : null;
   // Finais (duelos) só existem em etapa COM gabarito — gerado (julgamento por
   // referência) ou importado no cenário. Sem nenhum, o duelo nunca roda
   // (web-live#10): a tela não pode prometê-lo nem oferecer controle que não age.
@@ -555,6 +631,130 @@ export function NewRun() {
   const trainingPower = mode === 'training' ? trainingPowerNotice(plannedStages, holdoutRatio) : null;
   // IMPL-056: idiomas da tela → `languages` da run (inválido = pendência).
   const languagesParsed = parseLanguages(languages);
+  // W2 — ganho-alvo efetivo (o input aceita qualquer coisa; inválido é
+  // pendência e não vira plano/estmativa) e se o rigor foi escolhido de fato.
+  const alvoEfetivo =
+    typeof samplingTargetDeltaPp === 'number' &&
+    Number.isFinite(samplingTargetDeltaPp) &&
+    samplingTargetDeltaPp >= TARGET_DELTA_PP_MIN &&
+    samplingTargetDeltaPp <= TARGET_DELTA_PP_MAX
+      ? samplingTargetDeltaPp
+      : undefined;
+  const rigorExplicit = rigor !== undefined || samplingTargetDeltaPp !== undefined;
+  const manualCount = manualVariants.filter((v) => v.systemPrompt.trim()).length;
+  const basePromptPresent = basePrompt.trim() ? 1 : 0;
+  const rawSig = rawStages
+    ? `${rawStages.length}:${rawStages.filter((s) => s.expected !== undefined).length}:${rawStages.filter((s) => s.id).length}`
+    : '';
+  const packSig = pack
+    ? `${pack.scenarios.length}:${pack.scenarios.filter((s) => s.expected !== undefined).length}:${pack.scenarios.filter((s) => s.id).length}`
+    : '';
+
+  // W2 — plano de rigor: o MESMO `resolveRigor` do `--dry-run` do CLI (via
+  // shim), sobre o estado do formulário. A simulação do perfil confirmatório
+  // custa segundos (1.000 ensaios): roda após o paint, com 120 ms de debounce,
+  // e o painel mostra "calculando" — nada de travar a digitação.
+  useEffect(() => {
+    if (modelsLoading) {
+      setRigorCalc(true);
+      return;
+    }
+    setRigorCalc(true);
+    let cancelado = false;
+    // Import DINÂMICO do planejador: o motor de rigor + o estimador são um
+    // bloco pesado e não podem entrar no chunk de entrada (`left#15`). O plano
+    // continua sendo o do motor — só o carregamento é sob demanda.
+    const timer = setTimeout(async () => {
+      try {
+        const { rigorPlanForForm } = await import('../rigorPlan');
+        const reasoning = reasoningFromTuning({
+          tuning,
+          isSingle,
+          contestant: contestantModel[0],
+          judge: judge[0],
+          reference: referenceModel[0],
+          datagen: datagen[0],
+          rewriter: rewriterModel[0],
+        });
+        const res = rigorPlanForForm({
+          state: snapshot(),
+          plannedStages,
+          ...(stagePlan.maxScenarios !== undefined ? { maxScenarios: stagePlan.maxScenarios } : {}),
+          ...(library ? { libraryAnchored: stagePlan.planned } : {}),
+          referenceJudging,
+          ...(models.length > 0 ? { models } : {}),
+          reasoning,
+          ...(budgetNum !== undefined ? { budgetUsd: budgetNum } : {}),
+        });
+        if (!cancelado) {
+          setRigorResult({ plan: res.plan, linhas: res.lines });
+          setRigorErro(null);
+          setRigorCalc(false);
+        }
+      } catch (err) {
+        if (!cancelado) {
+          setRigorErro(err instanceof Error ? err.message : String(err));
+          setRigorCalc(false);
+        }
+      }
+    }, 120);
+    return () => {
+      cancelado = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    mode,
+    rigor,
+    samplingTargetDeltaPp,
+    plannedStages,
+    stagePlan.maxScenarios,
+    stagePlan.planned,
+    library,
+    referenceJudging,
+    budgetNum,
+    models,
+    modelsLoading,
+    judgeEngine,
+    decisionJudge,
+    judge,
+    referenceModel,
+    datagen,
+    rewriterModel,
+    tuning,
+    optimize,
+    techniques,
+    manualCount,
+    competitors,
+    compareAxis,
+    competitorConfigs,
+    contestantModel,
+    rawSig,
+    packSig,
+    holdoutRatio,
+    iterations,
+    minGain,
+    feedbackDriven,
+    duelsOn,
+    finalists,
+    twoPassJudge,
+    samplingLooks,
+    samplingSpending,
+    samplingRepeats,
+    trainingHoldout,
+    repeats,
+    reflection,
+    paretoPool,
+    promptContracts,
+    promptGroup,
+    promptId,
+    basePromptPresent,
+    maxTokensNum,
+    piiMode,
+    complianceArea,
+    includeRessalvas,
+    isSingle,
+  ]);
 
   // Guard-rail anti-viés de painel (consultivo): juiz da MESMA família dos
   // modelos avaliados, ou painel pouco diverso.
@@ -592,6 +792,29 @@ export function NewRun() {
     setTuning((prev) => ({ ...prev, [modelId]: { ...prev[modelId], ...patch } }));
   }
 
+  /**
+   * Escreve no bloco `judging.decision` (júri/agregação e o que veio do
+   * arquivo). Campos undefined saem do objeto; júri vazio limpa a agregação
+   * (não há júri para agregar) — o `buildConfig` espelha o bloco inteiro.
+   */
+  function patchDecisionJudge(patch: Partial<NonNullable<ArenaFormState['decisionJudge']>>) {
+    setDecisionJudge((prev) => {
+      const next: Record<string, unknown> = { ...(prev ?? {}), ...patch };
+      for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
+      if (Array.isArray(next.panel) && next.panel.length === 0) {
+        delete next.panel;
+        delete next.aggregation;
+      }
+      return Object.keys(next).length ? (next as NonNullable<ArenaFormState['decisionJudge']>) : null;
+    });
+  }
+  function setJuryPanel(ids: string[]) {
+    patchDecisionJudge({ panel: ids, ...(ids.length === 0 ? { aggregation: undefined } : {}) });
+  }
+  function setJuryAggregation(a: JuryAggregation) {
+    patchDecisionJudge({ aggregation: a });
+  }
+
   /** Esforço ajustado no modelo ('' / ausente = padrão do provedor, não envia). */
   function effortOf(modelId?: string): ReasoningLevel | undefined {
     return effortOfTuning(tuning, modelId);
@@ -612,7 +835,9 @@ export function NewRun() {
       feedbackDriven, duelsOn, finalists, twoPassJudge, judgeEngine, decisionJudge,
       maxOutputTokens, timeoutMs, concurrency,
       complianceArea, includeRessalvas, piiMode, refJudgingChoice, promptContracts, promptGroup, promptId,
-      repeats, reflection, paretoPool,
+      repeats, reflection, paretoPool, samplingMaxScenarios, library,
+      samplingLooks, samplingSpending, samplingRepeats, trainingHoldout,
+      rigor, samplingTargetDeltaPp,
     };
   }
 
@@ -663,6 +888,14 @@ export function NewRun() {
     setRepeats(f.repeats);
     setReflection(f.reflection);
     setParetoPool(f.paretoPool);
+    setSamplingMaxScenarios(f.samplingMaxScenarios);
+    setLibrary(f.library);
+    setSamplingLooks(f.samplingLooks);
+    setSamplingSpending(f.samplingSpending);
+    setSamplingRepeats(f.samplingRepeats);
+    setTrainingHoldout(f.trainingHoldout);
+    setRigor(f.rigor);
+    setSamplingTargetDeltaPp(f.samplingTargetDeltaPp);
   }
 
   // Aplica uma configuração importada (arena-config@1) no estado da tela. A
@@ -724,15 +957,24 @@ export function NewRun() {
       return;
     }
     if (res.data.kind === 'pack') {
+      const packData = res.data.pack;
+      setLibrary(undefined);
+      setSamplingMaxScenarios(undefined);
       setCustomStages(null);
-      setPack(res.data.pack);
-      setTheme(res.data.pack.theme);
-      if (res.data.pack.prompt.text.trim()) {
-        setBasePrompt(res.data.pack.prompt.text);
+      setPack(packData);
+      // W1: pacote com mais cenários que o total da tela passa a fixar o total
+      // dele (ex.: `library export --format pack` com 300 itens ancorados) —
+      // o campo "Quantos" reflete o que a run vai usar, não o default 5.
+      setStages((atual) => Math.max(atual, packData.scenarios.length));
+      setTheme(packData.theme);
+      if (packData.prompt.text.trim()) {
+        setBasePrompt(packData.prompt.text);
         setPromptImported(true);
       }
       return;
     }
+    setLibrary(undefined);
+    setSamplingMaxScenarios(undefined);
     setPack(null);
     setCustomStages(res.data.stages);
   }
@@ -805,9 +1047,25 @@ export function NewRun() {
     })) {
       out.push({ section: 'avancado', step: 'participantes', text });
     }
-    // Cenários: só quando o campo aparece (com etapas cruas, `stages` nem vale).
-    const cenarios = rawStages ? null : stagesProblem(stages);
-    if (cenarios) out.push({ section: 'avancado', text: cenarios });
+    // Cenários (D2/W1): o teto por origem/âncora e o limite da aba vêm da
+    // fonte única (`stageFormPlan`). Ordem: campo inválido/acima do teto
+    // sintético (ex.: datagen pedindo 60) → recusas D2 (âncora, maxScenarios,
+    // absoluto) → recomendação do terminal (acima do limite da aba ou
+    // biblioteca) → poder do gate do treino.
+    if (cenariosProblem) out.push({ section: 'avancado', text: cenariosProblem });
+    else if (stagePlan.issues.length > 0) {
+      out.push({
+        section: rawStages || library ? 'cenarios' : 'avancado',
+        ...(rawStages ? { onlyComplete: true } : {}),
+        ...(library ? { step: 'limites' as const } : {}),
+        text: stageCountMessage(stagePlan.issues),
+      });
+    } else if (terminalReady) {
+      // Acima do limite da aba (ou biblioteca): o formulário ACEITA o config e
+      // recomenda o terminal; a recomendação (com o comando) fica na seção
+      // Cenários / passo Limites, e o botão de Iniciar fica pendente.
+      out.push({ section: 'cenarios', step: 'limites', text: terminalReady.message });
+    }
     // web-live#5: treino que MATEMATICAMENTE não promove nada (menor p possível
     // > α) não sai — é sessão paga sem resultado possível. O campo que resolve é
     // o nº de cenários (Avançado na completa, "Limites" no guiado); com etapas
@@ -823,6 +1081,29 @@ export function NewRun() {
           : { section: 'avancado', text: trainingPower.text },
       );
     }
+    // W2 — ganho-alvo inválido e plano de rigor (motor). O perfil confirmatório
+    // sobre cenário sintético recusa com o texto do motor (teto de 50); o plano
+    // é pendência enquanto a simulação roda. O controle mora em Avançado ›
+    // Rigor na completa e no passo "Revisão" no guiado (para onde a pendência
+    // leva: nunca a um passo que não mostra o campo).
+    const alvoProblema = targetDeltaPpProblem(samplingTargetDeltaPp);
+    if (alvoProblema) out.push({ section: 'avancado', step: 'revisao', text: alvoProblema });
+    const planoRigor = rigorResult?.plan;
+    if (rigorErro) {
+      out.push({ section: 'avancado', step: 'revisao', text: `Plano de rigor indisponível: ${rigorErro}` });
+    } else if (rigorExplicit && (rigorCalc || !planoRigor)) {
+      out.push({
+        section: 'avancado',
+        step: 'revisao',
+        text: 'Calculando o plano de rigor (simulação de 1.000 ensaios)… aguarde para ver cenários e custo.',
+      });
+    } else if (planoRigor && planoRigor.issues.length > 0) {
+      out.push({ section: 'avancado', step: 'revisao', text: stageCountMessage(planoRigor.issues) });
+    }
+    // W2 — júri inválido (alias móvel, < 2 ou id repetido) NÃO envia: a mesma
+    // regra do motor (`juryPanelIssues`), com o texto dele.
+    const juriProblema = juryProblem({ decisionJudge });
+    if (juriProblema) out.push({ section: 'juizes', text: juriProblema });
     // IMPL-056: o campo de idiomas só existe na completa (Avançado).
     if (!languagesParsed.ok) out.push({ section: 'avancado', text: languagesParsed.error, onlyComplete: true });
     const grupo = promptGroupProblem({ mode, promptGroup, promptId });
@@ -937,14 +1218,35 @@ export function NewRun() {
       timeoutMs: Math.max(1000, Math.min(300000, Math.round(timeoutMs))),
       maxOutputTokens: maxTokensNum,
       ...(rawStages ? { customStages: rawStages } : {}),
+      // D2/W1/E2/E4/W2: um único `sampling` (o mesmo que vai no config
+      // exportado): teto ancorado, ganho-alvo do rigor, paradas do treino e
+      // repetições do treino/vary.
+      ...(stagePlan.maxScenarios !== undefined ||
+      alvoEfetivo !== undefined ||
+      (mode === 'training' && (samplingLooks !== undefined || samplingSpending !== undefined)) ||
+      (mode !== 'compare' && samplingRepeats !== undefined)
+        ? {
+            sampling: {
+              ...(stagePlan.maxScenarios !== undefined ? { maxScenarios: stagePlan.maxScenarios } : {}),
+              ...(alvoEfetivo !== undefined ? { targetDeltaPp: alvoEfetivo } : {}),
+              ...(mode === 'training' && samplingLooks !== undefined ? { looks: samplingLooks } : {}),
+              ...(mode === 'training' && samplingSpending !== undefined ? { spending: samplingSpending } : {}),
+              ...(mode !== 'compare' && samplingRepeats !== undefined ? { repeats: samplingRepeats } : {}),
+            },
+          }
+        : {}),
+      // E1/W2 — perfil de rigor (ausente = comportamento de hoje; a tela mostra
+      // "Rápido"). O plano resolvido é do motor; no treino o trainer o aplica.
+      ...(rigor !== undefined ? { rigor } : {}),
       ...(isLivre ? {} : { compliance: { area: complianceArea, includeRessalvas } }),
       ...(piiMode === 'synthetic' ? { piiMode } : {}),
       ...(scenarioBrief.trim() ? { scenarioBrief: scenarioBrief.trim() } : {}),
       // IMPL-056: opt-in de idiomas (ausente = 100% pt-BR). Inválido não sai:
       // é pendência e o submit para antes.
       ...(languagesParsed.ok && languagesParsed.languages ? { languages: languagesParsed.languages } : {}),
-      // Seed do pacote: perde o `id` do arquivo (o engine re-rotula as etapas).
-      ...(seedCount > 0 && pack ? { scenarioSeed: pack.scenarios.map(({ id, ...spec }) => spec) } : {}),
+      // Seed do pacote: mantém o `id` estável (D4 — split pinado/livro-razão e
+      // o mesmo `scenarioSeed` que o CLI monta de `scenarios[]`).
+      ...(seedCount > 0 && pack ? { scenarioSeed: pack.scenarios.map((s) => ({ ...s })) } : {}),
       // Explícito: o default muda por modo/eixo, então o valor efetivo vai sempre.
       referenceJudging,
       finalists: finalistsNum,
@@ -963,6 +1265,17 @@ export function NewRun() {
               ...(decisionJudge.autoBand !== undefined ? { autoBand: decisionJudge.autoBand } : {}),
               ...(decisionJudge.hitlBand !== undefined ? { hitlBand: decisionJudge.hitlBand } : {}),
               ...(decisionJudge.rubricQuestions !== undefined ? { rubricQuestions: decisionJudge.rubricQuestions } : {}),
+              // J3: definição versionada inline (objeto judge-spec@1) segue na
+              // run da aba; o motor do navegador é o MESMO (shim base-url).
+              ...(decisionJudge.spec !== undefined ? { spec: decisionJudge.spec } : {}),
+              // J6/W2 — júri e agregação; J7 — política de bandas inline;
+              // J8 — sombra do juiz. O bloco é pass-through do estado (o
+              // import/export já o preserva; nada some no caminho da run).
+              ...(decisionJudge.panel !== undefined ? { panel: [...decisionJudge.panel] } : {}),
+              ...(decisionJudge.aggregation !== undefined ? { aggregation: decisionJudge.aggregation } : {}),
+              ...(decisionJudge.policy !== undefined ? { policy: decisionJudge.policy } : {}),
+              ...(decisionJudge.shadow !== undefined ? { shadow: decisionJudge.shadow } : {}),
+              ...(decisionJudge.shadowRate !== undefined ? { shadowRate: decisionJudge.shadowRate } : {}),
             },
           }
         : {}),
@@ -973,6 +1286,10 @@ export function NewRun() {
       // Campos só-JSON aplicados (IMPL-045): contratos never-break, grupo
       // multi-prompt, repeats (compare), reflexão/pool Pareto (training).
       ...jsonOnlyRunPatch({ mode, promptContracts, promptGroup, promptId, repeats, reflection, paretoPool }),
+      // D4 — `training.holdout` (split pinado/por data/livro-razão): o web
+      // trainer força `pinned: false` e grava no record; `by: 'date'` vale
+      // quando as specs trazem `observedAt`.
+      ...(mode === 'training' && trainingHoldout !== undefined ? { holdout: { ...trainingHoldout } } : {}),
       // Teto de gasto (IMPL-020): o ledger do motor para a run numa porta de
       // fase antes de passar dele. Em training o teto é da SESSÃO inteira.
       ...(budgetNum !== undefined ? { budgetUsd: budgetNum } : {}),
@@ -1143,6 +1460,33 @@ export function NewRun() {
     : null;
   // Valores ativos da lista "Só pelo arquivo JSON" (Avançado).
   const formSnap = snapshot();
+  // W2 — estado derivado do rigor/júri (mesmo nas duas superfícies).
+  const rigorPlan = rigorResult?.plan ?? null;
+  const rigorLinhas = rigorResult?.linhas ?? [];
+  const rigorCalculating = rigorCalc || (rigorExplicit && !rigorResult);
+  const juryPanel = decisionJudge?.panel ?? [];
+  const juryAggregation: JuryAggregation = decisionJudge?.aggregation ?? JURY_AGGREGATION_DEFAULT;
+  // Resumo NÃO interativo do plano na seção Cenários da completa (o controle e
+  // o plano completo ficam em Avançado › Rigor, fora do caminho de Tab): o
+  // plano do motor aparece sem abrir o Avançado.
+  const rigorResumo = rigorPlan
+    ? `Perfil ${rigorPlan.profile} (${rigorPlan.label})` +
+      (rigorPlan.targetDeltaPp !== null
+        ? ` — ganho-alvo +${String(rigorPlan.targetDeltaPp).replace('.', ',')} pp`
+        : ' — sem ganho-alvo') +
+      `: ${rigorPlan.scenarios.total} cenário(s)` +
+      (rigorPlan.shortfall
+        ? ` · ${rigorPlan.shortfall.message}`
+        : rigorPlan.certifiableDeltaPp !== null
+          ? ` · certifica ganhos de ${String(rigorPlan.certifiableDeltaPp).replace('.', ',')} pp ou mais`
+          : '') +
+      (rigorPlan.cost
+        ? ` · custo do plano ${fmtUsd(rigorPlan.cost.minUsd)}–${fmtUsd(rigorPlan.cost.maxUsd)}`
+        : '') +
+      '. O painel completo (segmentado e linhas do --dry-run) fica em Avançado › Rigor.'
+    : rigorCalculating
+      ? 'Calculando o plano do rigor (o mesmo do --dry-run do CLI)… Abra Avançado › Rigor para escolher o perfil.'
+      : 'Escolha o perfil de rigor em Avançado › Rigor: o plano (cenários, P(validar), custo e ruído) é o mesmo do --dry-run do CLI.';
 
   return (
     <form onSubmit={submit}>
@@ -1163,7 +1507,11 @@ export function NewRun() {
                   página) — o invólucro de ações do PageHeader não encolhe. Em
                   tela estreita Importar/Exportar ficam só com o ícone (o nome
                   acessível e o title seguem) e a fileira pode quebrar. */}
-              <RovingToolbar label="Ações da configuração" count={4} className="flex flex-wrap items-center gap-2">
+              <RovingToolbar
+                label="Ações da configuração"
+                count={judgeEngine === 'decision' ? 5 : 4}
+                className="flex flex-wrap items-center gap-2"
+              >
                 <RovingItem index={0}>
                   {(roving) => (
                     <Button
@@ -1229,6 +1577,30 @@ export function NewRun() {
                     </Button>
                   )}
                 </RovingItem>
+                {/* W2 — seletor de júri no MESMO roving (uma parada de Tab só;
+                    o controle abre um diálogo). Sem motor `decision` a chamada
+                    não usa júri: o item não é oferecido. */}
+                {judgeEngine === 'decision' && (
+                  <RovingItem index={4}>
+                    {(roving) => (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        {...roving}
+                        aria-label="Júri do juiz de decisão"
+                        title="Júri do juiz de decisão"
+                        aria-expanded={juryOpen}
+                        onClick={() => setJuryOpen(true)}
+                      >
+                        <Users aria-hidden="true" />
+                        <span className="hidden sm:inline">
+                          Júri{juryPanel.length > 0 ? ` · ${juryPanel.length}` : ''}
+                        </span>
+                      </Button>
+                    )}
+                  </RovingItem>
+                )}
               </RovingToolbar>
               <input
                 ref={importRef}
@@ -1374,6 +1746,10 @@ export function NewRun() {
             importedRefs={importedRefs}
             importedFixed={!!rawStages}
             precisaGerar={precisaGerar}
+            stageMax={stagePlan.fieldMax}
+            library={library ? { profile: library.profile, count: stagePlan.planned } : null}
+            terminal={terminalReady}
+            onExportConfig={handleExport}
             referenceJudging={referenceJudging}
             trainingPower={trainingPower}
             budget={budget}
@@ -1401,6 +1777,17 @@ export function NewRun() {
             estimate={launchEstimate ? { low: launchEstimate.low, high: launchEstimate.high } : null}
             onOpenClassic={() => setFormStyle('complete')}
             tried={tried}
+            rigor={rigor}
+            setRigor={setRigor}
+            samplingTargetDeltaPp={samplingTargetDeltaPp}
+            setSamplingTargetDeltaPp={setSamplingTargetDeltaPp}
+            rigorPlan={rigorPlan}
+            rigorLinhas={rigorLinhas}
+            rigorCalculating={rigorCalculating}
+            rigorErro={rigorErro}
+            juryPanel={juryPanel}
+            juryAggregation={juryAggregation}
+            judgeEngine={judgeEngine}
           />
         ) : (
         <div className="mt-6 flex flex-col gap-5">
@@ -1410,12 +1797,35 @@ export function NewRun() {
             title="Cenários"
             pending={pendenciaEm('cenarios')}
             status={
-              importedCount > 0
-                ? `${importedCount} importados${precisaGerar ? ` · +${plannedStages - seedCount} a gerar` : ''}`
-                : `${plannedStages} a gerar`
+              library
+                ? `${stagePlan.planned} da biblioteca`
+                : importedCount > 0
+                  ? `${importedCount} importados${precisaGerar ? ` · +${plannedStages - seedCount} a gerar` : ''}`
+                  : `${plannedStages} a gerar`
             }
           >
-                {importedCount > 0 ? (
+                {/* W2 — resumo NÃO interativo do plano de rigor (o painel com o
+                    segmentado + linhas do motor fica em Avançado › Rigor: um
+                    controle novo aqui estouraria o orçamento de Tab do
+                    IMPL-106 — a completa já vai a 10 paradas em variation). */}
+                <SettingRow label="Rigor" sub={<span data-rigor-summary="">{rigorResumo}</span>} />
+                {library ? (
+                  <>
+                    <SettingRow wide>
+                      <ImportedLine
+                        text={`biblioteca "${library.profile}"${library.sample?.size ? ` · amostra de ${library.sample.size}` : ''} · ${stagePlan.planned} cenários ancorados (resolvidos no terminal)`}
+                        action="remover"
+                        onAction={() => {
+                          setLibrary(undefined);
+                          // Volta ao campo sintético: um total ancorado (ex.: 300)
+                          // não faz sentido sem os cenários que o sustentavam.
+                          setStages((atual) => Math.min(atual, STAGES_MAX));
+                        }}
+                      />
+                    </SettingRow>
+                    <AreaRow label="Tema" value={theme} onChange={setTheme} />
+                  </>
+                ) : importedCount > 0 ? (
                   <>
                     <SettingRow wide>
                       <ImportedLine
@@ -1424,6 +1834,7 @@ export function NewRun() {
                         onAction={() => {
                           setPack(null);
                           setCustomStages(null);
+                          setStages((atual) => Math.min(atual, STAGES_MAX));
                         }}
                       />
                     </SettingRow>
@@ -1477,6 +1888,16 @@ export function NewRun() {
                       />
                     </SettingRow>
                   </>
+                )}
+                {(rawStages || library) && stagePlan.issues.length > 0 && (
+                  <SettingRow wide>
+                    <Banner tone="warn">{stageCountMessage(stagePlan.issues)}</Banner>
+                  </SettingRow>
+                )}
+                {terminalReady && (
+                  <SettingRow wide>
+                    <TerminalRecommendation recommendation={terminalReady} onExport={handleExport} />
+                  </SettingRow>
                 )}
           </SettingGroup>
 
@@ -1701,11 +2122,23 @@ export function NewRun() {
                 <span className="mb-1 block">
                   Motor do juiz:{' '}
                   <span className="font-mono text-[12px] text-foreground">
-                    {judgeEngine === 'decision' ? 'Decisão (liquid/d1.3-ultra)' : 'LLM (painel)'}
+                    {judgeEngine === 'decision'
+                      ? juryPanel.length > 0
+                        ? `Decisão · júri de ${juryPanel.length} (${juryAggregation === 'majority' ? 'maioria' : 'unânime'})`
+                        : 'Decisão (liquid/d1.3-ultra)'
+                      : 'LLM (painel)'}
                   </span>{' '}
                   — {judgeEngine === 'decision'
-                    ? 'o modelo de decisão julga cada resposta e o que ficar em dúvida escala para os juízes acima'
+                    ? juryPanel.length > 0
+                      ? 'o júri de decisão decide pelo acordo e o que ficar em dúvida escala para os juízes acima'
+                      : 'o modelo de decisão julga cada resposta e o que ficar em dúvida escala para os juízes acima'
                     : 'os juízes acima julgam tudo (comportamento clássico)'}. Troque em Avançado › Motor do juiz.
+                  {judgeEngine === 'decision' && (
+                    <>
+                      {' '}
+                      Júri de modelos de decisão: {juryPanel.length > 0 ? `${juryPanel.length} membro(s), ${juryAggregation === 'majority' ? 'maioria' : 'unânime'}` : 'sem júri (juiz único)'} — edite em «Júri», no topo.
+                    </>
+                  )}
                 </span>
                 Gerador e juízes rodam com temperatura fixa para o resultado ser reproduzível.
               </>
@@ -1730,6 +2163,9 @@ export function NewRun() {
                     </Banner>
                   ))}
                 </SettingRow>
+                {/* W2 — o seletor de júri está no diálogo «Júri» do topo (o
+                    mesmo nas duas superfícies): um controle novo aqui estouraria
+                    o orçamento de Tab do IMPL-106. O resumo fica no rodapé. */}
           </SettingGroup>
 
           {/* ----------------------------------------------------- avançado */}
@@ -1743,26 +2179,61 @@ export function NewRun() {
             onToggle={() => setAvancadoOpen((v) => !v)}
             footer="O que 9 em 10 runs não mexem. Os campos que decidem o resultado da run ficam nas seções acima."
           >
+            {/* W2 — Rigor + plano ao lado (o MESMO painel do guiado, sobre o
+                mesmo estado): o painel reúne o segmentado (Rápido | Padrão |
+                Rigoroso | Exaustivo) e as linhas do motor (`formatRigorPlan`:
+                cenários, P(validar), menor ganho certificável, custo e ruído).
+                Fica no Avançado (recolhido por default) para não somar parada
+                de Tab à página única (IMPL-106); o resumo não interativo está
+                em Cenários. */}
+            <SettingGroup title="Rigor e plano">
+              <SettingRow wide>
+                <RigorPlanPanel
+                  rigor={rigor}
+                  onRigorChange={setRigor}
+                  targetDeltaPp={samplingTargetDeltaPp}
+                  onTargetDeltaPpChange={setSamplingTargetDeltaPp}
+                  plan={rigorPlan}
+                  linhas={rigorLinhas}
+                  calculating={rigorCalculating}
+                  erro={rigorErro}
+                />
+              </SettingRow>
+            </SettingGroup>
+
             {/* Volume de cenários + geração do prompt base: opcionais, mas com
                 valor sempre à vista quando o Avançado abre. */}
             <SettingGroup title="Cenários e prompts">
-              {!rawStages && (
+              {!rawStages && !library && (
                 <NumRow
                   label="Quantos"
                   value={stages}
                   onChange={setStages}
                   min={1}
-                  max={50}
+                  max={stagePlan.fieldMax}
                   sub={
-                    importedCount > 0
+                    (importedCount > 0
                       ? precisaGerar
                         ? `Serão gerados mais ${plannedStages - seedCount} para completar ${plannedStages}.`
                         : `Os ${seedCount} cenários do arquivo já cobrem o total — nada a gerar.`
                       : mode === 'training'
                         ? `Quantos cenários o gerador cria. No treino, poucos cenários impedem a promoção (teste de significância): o padrão é ${TRAINING_DEFAULT_STAGES}.`
-                        : 'Quantos cenários o gerador cria para a run.'
+                        : 'Quantos cenários o gerador cria para a run.') +
+                    (stagePlan.anchoredField && !terminalReady && stagePlan.issues.length === 0
+                      ? ` Cenário ancorado: o total pode passar de ${STAGES_MAX} até ${stagePlan.fieldMax}.`
+                      : '') +
+                    (terminalReady
+                      ? ` Acima de ${terminalReady.limit} cenários, só o terminal roda este config — veja a recomendação em Cenários.`
+                      : '')
                   }
                 />
+              )}
+              {/* D2/W1: issues do teto por origem/âncora (ex.: datagen pedindo 60
+                  → teto sintético de 50; lista acima de sampling.maxScenarios). */}
+              {!rawStages && !library && stageIssuesText && (
+                <SettingRow wide>
+                  <Banner tone="warn">{stageIssuesText}</Banner>
+                </SettingRow>
               )}
               {/* web-live#5: poder do gate de promoção — aviso ao lado do campo
                   que o resolve (o bloqueante também vira pendência). */}
@@ -2220,6 +2691,9 @@ export function NewRun() {
       <CostConfirmDialog
         estimate={pendingLaunch?.estimate ?? null}
         mode={mode}
+        juryPanel={pendingLaunch?.config.decisionJudge?.panel ?? []}
+        juryAggregation={pendingLaunch?.config.decisionJudge?.aggregation ?? 'unanimous'}
+        judgeEngine={pendingLaunch?.config.judgeEngine ?? judgeEngine}
         onClose={() => setPendingLaunch(null)}
         onConfirm={() => {
           const p = pendingLaunch;
@@ -2227,6 +2701,39 @@ export function NewRun() {
           if (p) void launch(p.config, true);
         }}
       />
+      {/* W2 — seletor de júri num diálogo do topo (o mesmo nas duas superfícies):
+          lista só snapshots de decisão, avisos de ZDR/limite gratuito e a
+          agregação. O júri inválido vira pendência e o submit não envia. */}
+      <Modal open={juryOpen} onClose={() => setJuryOpen(false)} label="Júri do juiz de decisão">
+        <div className="flex flex-col gap-3 overflow-y-auto p-5">
+          <div className="pr-8">
+            <h2 className="font-heading text-lg font-medium tracking-tight">Júri do juiz de decisão</h2>
+            <p className="mt-1 text-sm text-muted-foreground">
+              De 2 a 5 modelos de decisão julgam a mesma célula: o acordo entre os vereditos declarados decide e a
+              divergência escala ao painel LLM. Só snapshots do catálogo de decisões entram — aliases móveis ficam de
+              fora.
+            </p>
+          </div>
+          <JuryPicker
+            panel={juryPanel}
+            onPanelChange={setJuryPanel}
+            aggregation={juryAggregation}
+            onAggregationChange={setJuryAggregation}
+            decisionModels={decisionModels}
+            decisionModelsLoading={decisionModelsLoading}
+            decisionModelsError={decisionModelsError}
+            lgpd={lgpd}
+            complianceArea={complianceArea}
+            includeRessalvas={includeRessalvas}
+            defaultOpen
+          />
+          <div className="flex justify-end border-t border-border pt-4">
+            <Button type="button" size="sm" onClick={() => setJuryOpen(false)}>
+              Concluir
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </form>
   );
 }

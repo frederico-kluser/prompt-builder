@@ -18,7 +18,8 @@ com evidência, não com impressão. O ciclo inteiro tem 4 figuras:
 Tudo corre com um **teto de gasto** que você define: a run para sozinha antes de o passar.
 No treino, o **relatório de ciclos** (§8) mostra quanto o prompt melhorou e quanto a mudança
 muda o custo de cada chamada. Para decisões tipadas em alto volume (classificar, rotear,
-triar), há também o **modo de decisões** (§9).
+triar), há também o **modo de decisões** (§9). O **rigor** (§4, §5) escolhe o tamanho da
+evidência — cenários, paradas e a chance de o ganho-alvo sair validado — antes de gastar.
 
 ---
 
@@ -58,8 +59,8 @@ descrito aqui; *Decisões* é o modo de decisões tipadas (§9). O modo LLM abre
 |---|---|---|
 | **1 · Objetivo** | O modo do benchmark: *Comparar modelos*, *Testar o meu prompt* ou *Treinar um prompt* | “Qual modelo responde melhor ao meu caso?” |
 | **2 · Teste** | O **tema** (a partir daqui nascem os cenários) e, nos modos de prompt, o seu **system prompt** atual (entra como controlo) | “Atendimento de clínica de exames — FAQs, preparo e agendamento” |
-| **3 · Participantes** | **Quem compete** (modelos ou o modelo sob teste), **quem escreve** os cenários (gerador) e **quem avalia** (juízes) | 3 modelos competidores · gerador barato · 1 juiz |
-| **4 · Limites** | **Quantos cenários** (mais = mais confiança e mais custo), o **teto de gasto** e o **duelo final** entre os melhores | 5 cenários · até US$ 2 · com duelo final (no treino o padrão sobe para **10** cenários: com menos, o teste quase nunca consegue promover uma versão) |
+| **3 · Participantes** | **Quem compete** (modelos ou o modelo sob teste), **quem escreve** os cenários (gerador) e **quem avalia** (juízes; opcionalmente o **júri** de 2–5 modelos de decisão) | 3 modelos competidores · gerador barato · 1 juiz |
+| **4 · Limites** | **Quantos cenários** (mais = mais confiança e mais custo; ou o **perfil de rigor**), o **teto de gasto** e o **duelo final** entre os melhores | 5 cenários · até US$ 2 · com duelo final (no treino o padrão sobe para **10** cenários: com menos, o teste quase nunca consegue promover uma versão) |
 | **5 · Revisão** | O **plano da run** em linguagem natural: o que vai acontecer, por ordem, quanto se estima gastar e o que falta | “O gerador cria 5 cenários… os modelos A, B e C respondem… o juiz dá o veredito… os 3 melhores duelam” |
 
 > **Modelos por default** (troque em qualquer seletor): juízes `google/gemini-3.8-flash` +
@@ -87,10 +88,13 @@ sabe o que quer afinar:
   diferentes), técnicas de prompt × variantes manuais, reescritor;
 - **Juízes** — painel de juízes, modelo de referência (gabarito), juiz em 2 ordens e o **motor do
   juiz** (default *Decisão*: o modelo de decisão `liquid/d1.3-ultra` julga cada resposta e só o que
-  fica em dúvida escala para o painel; *LLM* = só o painel);
+  fica em dúvida escala para o painel; *LLM* = só o painel), com o **júri do juiz de decisão**
+  (2–5 modelos, `unanimous`/`majority`) ao lado;
 - **Avançado** (recolhido por default) — finalistas/duelos, tokens/timeout/concorrência,
-  gates do treino (margem mínima, holdout), conformidade LGPD, dado pessoal (só sintético ×
-  redigir), filtros de preço e o que só entra por arquivo JSON.
+  gates do treino (margem mínima, holdout), **Rigor** (perfil + ganho-alvo + plano ao lado:
+  cenários, chance de validar, custo mínimo–máximo e origem do ruído), conformidade LGPD, dado
+  pessoal (só sintético × redigir), filtros de preço e o que só entra por arquivo JSON (sombra do
+  juiz, repetições, fontes de candidatos, holdout pinado, política de bandas).
 
 **Importar/Exportar JSON** (topo) guarda e repõe a configuração inteira (`arena-config`), e
 também aceita **pacotes de cenários** ou listas de cenários prontos — o import avisa sempre o
@@ -116,6 +120,21 @@ Dois ciclos seguidos sem promoção encerram o treino (convergiu — é bom sina
 fatia dos cenários (30% por padrão) fica **reservada** e só é usada no fim, no teste cego
 (holdout) campeão × original; com menos de 20 cenários essa fatia ficaria abaixo de 10 e não há
 holdout — o resultado sai como “confirmação fraca”, e a palavra “validado” não aparece.
+
+**Perfis de rigor.** Em vez de escolher o número de cenários, escolha o menor ganho que quer
+certificar: **Rápido** (exploratório, como hoje), **Padrão** (15 pp, 200 cenários), **Rigoroso**
+(10 pp, 400) ou **Exaustivo** (5 pp, 1.600). O plano mostra a chance de o ganho-alvo sair validado,
+as paradas, o custo mínimo–máximo e o ruído usado; perfis confirmatórios precisam de cenários
+**ancorados** (biblioteca ou lista com gabarito/rótulo). Com **paradas pré-registradas** o treino
+avalia em blocos, promove cedo quando a evidência sobra e encerra por futilidade quando nenhum
+candidato pode mais alcançar o ganho mínimo; acima de 6 candidatos por iteração, os que não podem
+vencer saem nas paradas. Uma sessão interrompida (queda, teto, cancelamento) pode ser **retomada**
+sem pagar de novo o que já foi pago (`sessions resume <id>`, §12).
+
+Se o treino terminar **sem promoção** e o plano prometia 80% ou mais de chance para o ganho-alvo,
+o resultado é **“sem ganho detectável acima de X pp”** (o dado basta para dizer que não há ganho
+daquele tamanho; exit 0). Abaixo de 80% de chance, o resultado é **“sem poder para concluir”** —
+com quanto dado faltaria; o caminho é subir cenários, não repetir a sessão até passar.
 
 ---
 
@@ -144,6 +163,13 @@ aba que executa a run, ela é marcada como interrompida quando a app voltar.
   e nas duas ordens — o placar final é por **taxa de vitória**. Empate em desacordo de ordem.
 - **Cenário “incompleto”** (cortado pelo orçamento, cancelado ou com resposta truncada) fica
   **fora do placar e das médias** — nunca vira nota inventada.
+- **Incerteza e empate:** a tela e o terminal mostram o intervalo de 95% da nota de cada
+  competidor e avisam quando o líder **não se separa** dos rivais (empate estatístico). No
+  terminal, `runs winner` lista o grupo de empate; `--require-separation` transforma esse empate em
+  exit 6. Em `compare`/`vary` com rigor, a run pode parar antes quando o líder já se separou de
+  todos ou quando ninguém mais pode se separar no teto de cenários.
+- **Cenário “saltado”** por parada antecipada (`skipped: 'early-stop'`) é diferente de
+  `incomplete`: não é falha; fica fora do placar e não é cobrado.
 - **Run inconclusiva** = o juiz perdeu vereditos demais para o resultado sustentar conclusão;
   os motivos aparecem no topo da run.
 - **Bloqueado ≠ recusado ≠ erro:** bloqueio é a defesa da moderação (sem veredito), recusa é o
@@ -168,6 +194,10 @@ Na tela do treino, o botão **Relatório de ciclos** abre um resumo feito para q
   chamadas a otimização se paga (ou quanto custa cada ponto ganho, se o campeão for mais caro).
 - **Quanto custou otimizar**, o **diff** do prompt e as **ressalvas** (holdout pulado, campeão que
   regrediu, juiz que mudou, custo desconhecido — nunca apresentado como “grátis”).
+- **Blocos novos** (quando o dado existe): plano de rigor e resultado (“sem ganho detectável” ou
+  “sem poder para concluir”), holdout (consultas/reuso), custo previsto × cobrado, ruído medido,
+  juiz/júri/sombra (acordo e matriz), rótulos suspeitos e nota corrigida com ouro parcial (PPI++).
+  Sessões antigas continuam saindo iguais.
 
 **Copiar** leva o Markdown; **Baixar HTML** gera o mesmo arquivo do `sessions report --html` do
 terminal. Um agente de código com a skill `plannotator-visual-explainer` (instalada pelo
@@ -190,14 +220,20 @@ definição (as instruções e os critérios de cada opção).
 - O resultado mostra **acurácia**, **calibração** (Brier, ECE), as **bandas de confiança** (o que
   pode ser decidido sozinho e o que deve escalar), **custo e latência por decisão** e, se quiser, a
   comparação com um LLM e a **cascata** (o modelo de decisão decide o que cai na banda; o LLM, o resto).
+- No treino da definição, os operadores novos atacam os erros conhecidos dos modelos de decisão:
+  exemplos do treino na rubrica, estado enxuto, frase de dado não confiável, rotação das opções,
+  nomes de conceito com `keyMap`, andaime em inglês e gate sequencial (`looks`). Uma **recusa**
+  declarada do modelo (`refusal`) conta como inválida (pior caso) e é contada à parte no resultado e
+  no `decisions show`.
 - Custo típico: frações de centavo por decisão. Com um LLM na run o **teto de gasto** é
   obrigatório.
 - Roda **na aba**. Se a rede bloquear o endpoint de decisões (VPN, bloqueador, rede corporativa), a
   tela mostra o diagnóstico e o caminho reserva: rodar o **mesmo JSON** no terminal
   (`prompt-builder decisions run -c <arquivo>`) e trazer o resultado por «Histórico → Decisões →
   Importar do terminal».
-- A allowlist ZDR do produto **não** cobre modelos de decisão: em área LGPD sensível o modo fica
-  indisponível.
+- Em área LGPD sensível, a allowlist ZDR cobre **chat e modelos de decisão**: `liquid/d1.3-ultra`
+  e `baseten/bison-1` rodam; modelos sem rota ZDR (ex.: `google/gemini-decision-1`) ficam
+  bloqueados, e a tela avisa no pré-voo (`docs decisions`).
 
 ---
 
@@ -212,6 +248,9 @@ definição (as instruções e os critérios de cada opção).
   limite — recomenda-se sempre colocar um.
 - O **custo real** vem de `usage.cost` (o valor cobrado pelo provedor), quebrado por papel
   (gerador, gabarito, competidores, juiz, duelos, reescritor) na run terminada.
+- A **estimativa** já desconta cenários com rótulo (`expected` não paga juiz nem duelo), cobra o
+  juiz de decisão por chamada + a escalada medida ao painel e, com rigor, mostra o custo mínimo
+  (parar na 1ª parada) e o máximo do perfil (`docs rigor-profiles`).
 - **Modo econômico do juiz** (terminal: `--judge-cascade`): dois juízes baratos votam e um juiz
   forte só entra onde há dúvida — o papel juiz é o que mais pesa no custo.
 
@@ -244,15 +283,21 @@ Tudo o que a interface faz também é dirigível por **CLI/MCP**, de qualquer di
   `npx prompt-builder-cli init --agent all`.
 - **CLI** — `npx prompt-builder-cli docs quickstart` (documentação embarcada, casada com a
   versão); `--budget` é obrigatório sem TTY; `--output-format ndjson` emite um evento por linha;
-  `--dry-run` faz o pré-voo inteiro sem gastar.
+  `--dry-run` faz o pré-voo inteiro sem gastar. Rigor e paradas: `--rigor`/`--target-delta`,
+  `--looks`/`--spending`, `--candidates`, `--repeats`; ruído medido: `noise`; juiz:
+  `judge bench build|run|show|fit` e `judge spec show|validate|export|derive`; banco:
+  `library add --map`, `library review --suspects`, `library gold sample|show|mark`; retomar:
+  `sessions resume <id> --budget <usd|none>` (`docs rigor-profiles`, `docs rigor`, `docs
+  calibration`, `docs judge`, `docs session-resume`).
 - **MCP** — `claude mcp add --transport stdio arena -- npx -y prompt-builder-cli mcp`; as runs
   são **jobs** (`start_run` → `run_status` → `get_result`), com `idempotencyKey` obrigatória;
-  `get_session_report` traz o relatório de ciclos.
+  `get_session_report` traz o relatório de ciclos e `resume_session` retoma uma sessão
+  interrompida.
 - **Relatório e decisões no terminal** — `sessions report <id>` (`--html`, `--annotate`) e
   `decisions example|validate|run|train …` (`docs report`, `docs decisions`).
 - **Códigos de saída:** `0` ok · `2` uso · `3` config · `4` auth · `5` sem crédito · `6` run
   inconclusiva · `7` parcial por orçamento · `8` rede · `9` espera esgotada · `10` portão recusou
-  (ex.: holdout regredido no handoff) · `130` interrompido.
+  (ex.: holdout regredido ou campeão não declarado no handoff) · `130` interrompido.
 
 ---
 
@@ -269,6 +314,11 @@ Tudo o que a interface faz também é dirigível por **CLI/MCP**, de qualquer di
 | Muitas células ✂ | Respostas truncadas no teto de tokens | Suba `maxOutputTokens` (Avançado) ou use modelo com saída mais curta |
 | Run “interrompida” ao voltar | A aba que executava fechou/recarregou | Reabra a run no histórico; o parcial está guardado |
 | Treino “convergiu” sem campeã nova | Nenhuma versão ganhou com margem **e** significância | Normal com poucos cenários: suba os cenários (10+) antes de baixar a margem — ou a original já é boa |
+| “Sem ganho detectável acima de X pp” | Sessão sem promoção, mas com plano que prometia ≥80% de chance para o ganho-alvo | Resultado **honesto**: com aquele dado, não há ganho daquele tamanho. Para certificar um ganho menor, suba o rigor/cenários; não repita a sessão até passar |
+| “Sem poder para concluir” | Sem promoção e chance planejada < 80% | Faltam cenários (`shortfall`/`neededScenarios` no relatório): suba `stages`/rigor antes de concluir |
+| “Campeão NÃO declarado” no `--apply` | Itens curados (âncora humana) abaixo de `minCuratedItems` (padrão 20) | O prompt é o melhor do bootstrap sintético, não evidência: traga itens curados (`library add`/`review`) ou use `--override "<motivo>"` só com decisão humana |
+| Rigor confirmatório recusa o config | Perfil Padrão/Rigoroso/Exaustivo exige cenários **ancorados** (biblioteca ou lista com `expected`/`reference`); datagen sintético fica em 50 | Monte a biblioteca/lista ancorada (ou use `--rigor rapido` para explorar) |
+| Sessão interrompida no meio | Queda, teto de gasto ou cancelamento | Na tela do treino, **Retomar**; no terminal, `sessions resume <id> --budget <usd>` — o já pago não é cobrado de novo |
 | “Confirmação fraca” / sem holdout | Menos de 20 cenários: a fatia reservada ficaria abaixo de 10 | Suba os cenários; sem holdout o ganho é otimista (o relatório avisa) |
 | Decisões: “Esta aba não alcançou o endpoint de decisões” | Rede/VPN/bloqueador barrou a chamada da aba | Rode o mesmo JSON no terminal e use «Importar do terminal» |
 

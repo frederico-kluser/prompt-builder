@@ -18,14 +18,32 @@
 
 import type {
   CostRole,
+  JudgeAuditAggregate,
+  JudgeAuditBandPrecision,
+  JudgeAuditCell,
+  JudgeAuditMemberSummary,
+  JudgeAuditModeSummary,
+  JudgeAuditPolicy,
+  JudgeAuditWilson,
+  JudgePolicyDiagnostics,
+  JudgeShadowAuditMode,
+  PpiBlock,
+  RigorPlan,
   RunRecord,
   SessionRecord,
+  ShadowBand,
   StageRecord,
   StoredSignificance,
+  Verdict,
 } from '../types.js';
 import { pairCoverage, reportPValue, stageScoresByContestant, type PairScore } from '../stats.js';
 import { holdoutSkipReasonText } from '../holdout.js';
-import { holdoutSkipReasonOf } from './sessionDecision.js';
+import {
+  holdoutSkipReasonOf,
+  sessionConfirmationText,
+  sessionOutcomeOf,
+  sessionOutcomeText,
+} from './sessionDecision.js';
 import { GATE_ALPHA } from './bestOfK.js';
 import {
   TRAINING_TIE_ALLOWANCE,
@@ -35,6 +53,15 @@ import {
   trainingPromotionPower,
   type TrainingPowerCheck,
 } from './trainingPolicy.js';
+// V3 — blocos novos: os números vêm das tasks donas; aqui só se LÊ o record/
+// plano e se formata a saída (o renderizador nunca recalcula estatística).
+import { auditLabelSuspects, formatLabelSuspectLine, type LabelAuditReport } from './labelAudit.js';
+export { formatLabelSuspectLine } from './labelAudit.js';
+import { aggregateShadowAudit, emptyConfusion, SHADOW_BANDS, wilsonInterval } from './judgeShadow.js';
+import { baseContestantIdOf, behaviorDeltaByContestant } from './training/failureClusters.js';
+import { formatPRequired } from './holdoutPlan.js';
+import { BUILTIN_JUDGE_SPEC, BUILTIN_SPEC_ID, JUDGE_POLICY_DEFAULT_BANDS, hashJudgeSpec } from './judgeSpec/index.js';
+import { DECISION_MODEL_DEFAULT } from './judgeEngine.js';
 
 export const SESSION_REPORT_FORMAT = 'prompt-builder-session-report@1';
 
@@ -307,6 +334,25 @@ export interface SessionReport {
   headline: string;
   /** Ressalvas que mudam a leitura (drift de juiz, holdout pulado, custo desconhecido…). */
   warnings: string[];
+  // --- V3: blocos novos (opcionais; ausentes quando o record não tem o dado) ---
+  /** E1/E2 — plano de rigor e o que rodou (paradas usadas, cenários poupados). */
+  rigor?: RigorReport;
+  /** Resultado da sessão (validado, holdout reusado, sem ganho detectável, sem poder). */
+  outcome?: OutcomeReport;
+  /** D4 — consultas ao holdout, p exigido e split pinado. */
+  holdout?: HoldoutReport;
+  /** E1+F6 — custo previsto (faixa) × cobrado por papel. */
+  costForecast?: CostForecastReport;
+  /** E1/F3/E4 — ruído: σd, taxa de troca e origem. */
+  noise?: NoiseReport;
+  /** J3/J6/J7/J8 — definição, política, júri e auditoria da sombra. */
+  judge?: JudgeReport;
+  /** D5 — rótulos suspeitos (só quando há cenário com `expected`). */
+  labels?: LabelAuditReport;
+  /** E5 — nota corrigida com ouro parcial (só quando alguma run trouxe `ppi`). */
+  ppi?: ReportPpi;
+  /** P1/P2/E3 — busca: origem de cada candidato e `behaviorDelta`. */
+  search?: SearchReport;
 }
 
 export interface SessionReportOptions {
@@ -314,6 +360,186 @@ export interface SessionReportOptions {
   generatedAt?: string;
   /** Volume da projeção mensal. Default {@link DEFAULT_CALLS_PER_MONTH}. */
   callsPerMonth?: number;
+}
+
+// ---------------------------------------------------------------------------
+// V3 — blocos novos do relatório (planos das trilhas D/E/J)
+//
+// Todos são OPCIONAIS e só entram no objeto quando o record/plano traz o dado:
+// sessão antiga (formato anterior ao roadmap) sai SEM nenhum deles e com a
+// mesma saída de antes. A estatística (P(validar), ruído, acordo da sombra,
+// PPI…) já vem calculada pelas tasks donas; o relatório só lê e formata.
+// ---------------------------------------------------------------------------
+
+/** E1/E2 — plano de rigor resolvido × o que de fato rodou. */
+export interface RigorReport {
+  profile: string;
+  label: string;
+  targetDeltaPp: number | null;
+  /** Chance planejada: P(validar) para o ganho-alvo (0..1); null sem alvo/simulação. */
+  pValidated: number | null;
+  targetPower: number | null;
+  trials: number | null;
+  certifiableDeltaPp: number | null;
+  certifiablePower: number | null;
+  shortfall: string | null;
+  variantsPerIteration: number;
+  stops: {
+    enabled: boolean;
+    scheme: string;
+    alpha: number;
+    /** Paradas planejadas por ciclo (E2). */
+    countPerIteration: number;
+    /** Paradas planejadas nos ciclos que rodaram. */
+    planned: number;
+    /** Paradas efetivamente usadas. */
+    used: number;
+    iterations: number;
+  };
+  scenarios: {
+    planned: { total: number; selection: number; holdout: number };
+    evaluated: { total: number; selection: number; holdout: number };
+    /** Planejados − avaliados (não gastos). */
+    saved: number;
+  };
+}
+
+/** Categoria estável do resultado da sessão (V3). */
+export type ReportOutcomeKind =
+  | 'validado'
+  | 'validado-reusado'
+  | 'nao-validado'
+  | 'sem-ganho-detectavel'
+  | 'sem-poder';
+
+/** Resultado da sessão em UMA frase canônica (sessionOutcomeText / sessionConfirmationText). */
+export interface OutcomeReport {
+  kind: ReportOutcomeKind;
+  text: string;
+  /** E1 — ganho-alvo (pp) e poder-alvo, quando o plano tinha alvo. */
+  targetDeltaPp?: number;
+  targetPower?: number;
+}
+
+/** D4 — holdout: consultas, p exigido e se o split é pinado. */
+export interface HoldoutReport {
+  n: number;
+  looks?: number;
+  reused?: boolean;
+  pRequired?: number;
+  maxLooks?: number;
+  strict?: boolean;
+  pinned?: boolean;
+  by?: 'hash' | 'date';
+}
+
+/** E1+F6 — faixa de custo prevista pelo plano × custo cobrado. */
+export interface CostForecastReport {
+  minUsd: number;
+  maxUsd: number;
+  chargedUsd: number;
+  /** Posição do cobrado na faixa prevista. */
+  relation: 'below' | 'within' | 'above';
+  dailyCapUsd?: number;
+  exceedsDailyCap?: boolean;
+  warning?: string;
+  unpricedModelIds?: string[];
+  unknownPriceModelIds?: string[];
+  /** Custo cobrado por papel (a mesma quebra de `optimization.byRole`). */
+  byRole: RoleCost[];
+}
+
+/** E4 — o plano de repetições que usou/mediu o ruído. */
+export interface NoiseRepeatsReport {
+  m: number;
+  source: string;
+  stdReduction: number;
+  withinShare: number;
+  pairs: number;
+  observations: number;
+}
+
+/** E1/F3/E4 — ruído medido: σd, taxa de troca e origem. */
+export interface NoiseReport {
+  sigmaD: number;
+  retestFlip: number;
+  baseAccuracy: number;
+  origin: string;
+  source: string;
+  date?: string;
+  pairs?: number;
+  key?: string;
+  repeats?: NoiseRepeatsReport;
+}
+
+/** Bandas efetivas do juiz de decisão (a "escala" de auto/hitl). */
+export interface JudgeBandsReport {
+  auto: number | null;
+  hitl: number;
+  autoDisabled: boolean;
+  source: 'policy' | 'config' | 'default';
+}
+
+/** J8 — auditoria da sombra agregada das runs da sessão. */
+export type ShadowReport = JudgeAuditAggregate & { runs: number };
+
+/** J3/J6/J7/J8 — definição, política, júri e sombra do juiz. */
+export interface JudgeReport {
+  engine: 'decision' | 'llm';
+  /** Definição versionada efetiva (J3): `builtin@1` quando não configurada. */
+  definition: { id: string; hash: string; embedded: boolean } | null;
+  /** Contrato do juiz gravado na run (hash pinado + modelos). */
+  contract: { hash: string; modelIds: string[] } | null;
+  /** Painel LLM usado na escalada (`judgeModelIds`). */
+  llmJudges: string[];
+  /** Modelo de decisão efetivo (decisão: principal do júri ou o único). */
+  decisionModel: string | null;
+  /** J6 — júri de modelos de decisão, quando configurado. */
+  jury: { models: string[]; aggregation: 'unanimous' | 'majority'; main: string } | null;
+  bands: JudgeBandsReport | null;
+  /** J7 — política de bandas resolvida + cobertura auto observada. */
+  policy: JudgePolicyDiagnostics | null;
+  /** J8 — sombra (acordo com IC, matriz, AC2, escalada, custo). */
+  shadow: ShadowReport | null;
+  /** Taxa de escalada da sombra (células escaladas / n). */
+  escalationRate: number | null;
+  /** Custo MEDIDO do papel `judge` na sessão (o mesmo de `optimization.byRole`). */
+  judgeRole?: { usd: number; calls: number };
+}
+
+/** E5 — bloco `ppi` da run que o relatório exibe, com a run de origem. */
+export interface ReportPpi extends PpiBlock {
+  runId: string;
+  /** Rótulos de exibição dos competidores (id → label), da run de origem. */
+  labels?: Record<string, string>;
+}
+
+/** P1/P2/E3 — um candidato da busca: origem e `behaviorDelta` contra a base. */
+export interface SearchCandidateReport {
+  id: string;
+  label: string;
+  role: 'control' | 'candidate';
+  /** `techniques` (default), `demos`, `failures`, `control` ou `unknown`. */
+  origin: string;
+  techniqueId?: string;
+  /** Estratégia gravada em `candidateMeta` (ex.: `cirurgico`, `amplo`, `few-shot`). */
+  strategy?: string;
+  /** Nº de cenários em que o veredito difere do da base; null sem base/pares. */
+  behaviorDelta: number | null;
+  winner: boolean;
+  promoted: boolean;
+}
+
+export interface SearchIterationReport {
+  iteration: number;
+  runId: string;
+  baseId: string | null;
+  candidates: SearchCandidateReport[];
+}
+
+/** P1/P2/E3 — origem de cada candidato e `behaviorDelta` por iteração. */
+export interface SearchReport {
+  iterations: SearchIterationReport[];
 }
 
 // ---------------------------------------------------------------------------
@@ -540,6 +766,15 @@ export function buildSessionReport(
   }
   const holdoutRun = sessionRuns.find((r) => r.contestants.some((c) => c.id === 'holdout-control'));
   const iterationRuns = sessionRuns.filter((r) => r !== holdoutRun);
+  // Runs da sessão para os blocos de auditoria (V3): as iterações + holdout +
+  // as re-avaliações limpas (cujos ids vivem no gate/`reevalRunIds`).
+  const auditIds = new Set<string>(session.runIds);
+  for (const rid of session.reevalRunIds ?? []) auditIds.add(rid);
+  for (const it of lineage) {
+    const rid = it.gate?.reeval?.runId;
+    if (rid) auditIds.add(rid);
+  }
+  const auditRuns = runs.filter((r) => auditIds.has(r.id));
 
   // ---- ciclos ------------------------------------------------------------
   let promotedAtIteration: number | null = null;
@@ -757,6 +992,31 @@ export function buildSessionReport(
     techniques: cfg.techniqueIds?.length,
   });
   const noChange = changed ? null : noChangeOf(cycles, power, session.stoppedReason);
+
+  // ---- V3: blocos novos (lidos do record/plano; ausentes quando não há dado) ----
+  // O plano de rigor é o da sessão (o mesmo que foi para as runs); quando o
+  // record não o traz, aceita-se o que as runs carregam (records intermediários).
+  const plan = session.plan ?? auditRuns.find((r) => r.plan !== undefined)?.plan;
+  const rigor = plan && plan.active ? rigorReportOf(plan, session, iterationRuns, lineage) : undefined;
+  const holdoutBlock = holdoutReportOf(session);
+  const outcome = outcomeReportOf(session, plan, holdoutBlock);
+  const costForecast = costForecastOf(plan, byRole, optimizationUsd);
+  const noise = noiseReportOf(plan, auditRuns);
+  const judge = judgeReportOf(session, auditRuns, plan);
+  const labels = auditLabelSuspects(auditRuns) ?? undefined;
+  const ppi = ppiReportOf(auditRuns, holdoutRun);
+  const search = searchReportOf(session, cycles, runs);
+  // Ressalvas dos blocos novos: só entram quando o dado novo existe (record
+  // antigo continua com a lista de ressalvas de antes).
+  if (judge?.shadow?.truncated) {
+    warnings.push('A sombra do juiz foi truncada por orçamento — o acordo cobre só as células executadas.');
+  }
+  if (judge?.shadow?.policy?.warning) warnings.push(judge.shadow.policy.warning);
+  if (labels && labels.suspects.length > 0) {
+    warnings.push(
+      `${labels.suspects.length} rótulo(s) suspeito(s) em ${labels.scenarios} cenário(s) com expected (${labels.audited} auditado(s)) — a auditoria é só leitura: confira o rótulo no cenário; nada foi corrigido.`,
+    );
+  }
   const report: SessionReport = {
     format: SESSION_REPORT_FORMAT,
     generatedAt: opts.generatedAt ?? session.finishedAt ?? session.startedAt,
@@ -817,6 +1077,15 @@ export function buildSessionReport(
     noChange,
     headline: '',
     warnings,
+    ...(rigor ? { rigor } : {}),
+    ...(outcome ? { outcome } : {}),
+    ...(holdoutBlock ? { holdout: holdoutBlock } : {}),
+    ...(costForecast ? { costForecast } : {}),
+    ...(noise ? { noise } : {}),
+    ...(judge ? { judge } : {}),
+    ...(labels ? { labels } : {}),
+    ...(ppi ? { ppi } : {}),
+    ...(search ? { search } : {}),
   };
   report.headline = headlineOf(report);
   return report;
@@ -949,6 +1218,539 @@ function isSignificant(sig: StoredSignificance): boolean {
   if (typeof sig.pValue !== 'number') return false;
   const lo = Array.isArray(sig.ci95Pp) ? sig.ci95Pp[0] : null;
   return sig.pValue <= 0.05 && sig.meanDiffPp > 0 && (lo == null || lo > 0);
+}
+
+// ---------------------------------------------------------------------------
+// V3 — leitura dos blocos novos (o dado vem das tasks donas; nada é
+// recalculado no renderizador)
+// ---------------------------------------------------------------------------
+
+/** E1/E2 — plano de rigor × execução: paradas usadas e cenários poupados saem dos looks/skips. */
+function rigorReportOf(
+  plan: RigorPlan,
+  session: SessionRecord,
+  iterationRuns: readonly RunRecord[],
+  lineage: SessionRecord['bestPromptByIteration'],
+): RigorReport {
+  const looksPerIter = lineage.map((it) => it.looks?.length ?? 0);
+  const looksTotal = looksPerIter.reduce((a, b) => a + b, 0);
+  const pendingLooks = session.pendingLooks?.looks?.length ?? 0;
+  const iterationsWithLooks = looksPerIter.filter((n) => n > 0).length + (pendingLooks > 0 ? 1 : 0);
+  const gateIterations = lineage.filter(
+    (it) =>
+      it.gate !== undefined &&
+      (it.gate.decision === 'promoted' || it.gate.decision === 'held' || it.gate.decision === 'inconclusive'),
+  ).length;
+  const stopsEnabled = plan.stops.enabled;
+  const countPerIteration = Math.max(1, plan.stops.count);
+  // `looks: 'off'`/ausente (fixed-n) = 1 parada por ciclo que chegou ao gate;
+  // com paradas pré-registradas, valem as paradas EXECUTADAS (looks gravados).
+  const iterations = stopsEnabled
+    ? Math.max(iterationsWithLooks, gateIterations, pendingLooks > 0 ? 1 : 0)
+    : Math.max(gateIterations, 1);
+  const used = stopsEnabled ? looksTotal + pendingLooks : gateIterations;
+  const planned = countPerIteration * Math.max(1, iterations);
+
+  // Cenários AVALIADOS: seleção revelada até a última parada de um ciclo (ou a
+  // run do 1º ciclo quando não há look gravado) + holdout consultado (`holdout.n`).
+  // Poupados = planejados − avaliados.
+  const revealCounts: number[] = [];
+  for (const it of lineage) {
+    const last = it.looks?.[it.looks.length - 1];
+    if (last) revealCounts.push(typeof last.nRevealed === 'number' ? last.nRevealed : last.nSelection);
+  }
+  if (session.pendingLooks?.looks?.length) {
+    const last = session.pendingLooks.looks[session.pendingLooks.looks.length - 1]!;
+    revealCounts.push(typeof last.nRevealed === 'number' ? last.nRevealed : last.nSelection);
+  }
+  const selectionRun = iterationRuns.find((r) => (r.iteration ?? 0) === 0) ?? iterationRuns[0];
+  const selectionEvaluated = Math.min(
+    plan.scenarios.selection,
+    revealCounts.length > 0
+      ? Math.max(0, ...revealCounts)
+      : selectionRun
+        ? selectionRun.stages.filter((s) => !s.skipped).length
+        : 0,
+  );
+  const holdoutEvaluated = Math.min(plan.scenarios.holdout, session.holdout ? session.holdout.n : 0);
+  const evaluatedTotal = Math.min(plan.scenarios.total, selectionEvaluated + holdoutEvaluated);
+
+  const prob = plan.probability;
+  return {
+    profile: plan.profile,
+    label: plan.label,
+    targetDeltaPp: plan.targetDeltaPp,
+    pValidated: prob?.pValidated ?? null,
+    targetPower: prob?.targetPower ?? null,
+    trials: prob?.trials ?? null,
+    certifiableDeltaPp: plan.certifiableDeltaPp,
+    certifiablePower: plan.certifiablePower,
+    shortfall: plan.shortfall?.message ?? null,
+    variantsPerIteration: plan.variantsPerIteration,
+    stops: {
+      enabled: stopsEnabled,
+      scheme: plan.stops.scheme,
+      alpha: plan.stops.alpha,
+      countPerIteration,
+      planned,
+      used,
+      iterations: Math.max(1, iterations),
+    },
+    scenarios: {
+      planned: {
+        total: plan.scenarios.total,
+        selection: plan.scenarios.selection,
+        holdout: plan.scenarios.holdout,
+      },
+      evaluated: {
+        total: evaluatedTotal,
+        selection: selectionEvaluated,
+        holdout: holdoutEvaluated,
+      },
+      saved: Math.max(0, plan.scenarios.total - evaluatedTotal),
+    },
+  };
+}
+
+/** D4 — bloco do holdout só quando o record traz os campos do livro-razão (`looks`/`pRequired`/…). */
+function holdoutReportOf(session: SessionRecord): HoldoutReport | undefined {
+  const h = session.holdout;
+  if (!h) return undefined;
+  const hasD4 =
+    h.looks !== undefined ||
+    h.reused !== undefined ||
+    h.pRequired !== undefined ||
+    h.maxLooks !== undefined ||
+    h.strict !== undefined ||
+    h.pinned !== undefined ||
+    h.by !== undefined;
+  if (!hasD4) return undefined;
+  return {
+    n: h.n,
+    ...(h.looks !== undefined ? { looks: h.looks } : {}),
+    ...(h.reused !== undefined ? { reused: h.reused } : {}),
+    ...(h.pRequired !== undefined ? { pRequired: h.pRequired } : {}),
+    ...(h.maxLooks !== undefined ? { maxLooks: h.maxLooks } : {}),
+    ...(h.strict !== undefined ? { strict: h.strict } : {}),
+    ...(h.pinned !== undefined ? { pinned: h.pinned } : {}),
+    ...(h.by !== undefined ? { by: h.by } : {}),
+  };
+}
+
+/**
+ * Resultado da sessão (V3): a frase canônica é a das fontes únicas
+ * `sessionOutcomeText` (E1: "sem ganho detectável…"/"sem poder para concluir")
+ * ou `sessionConfirmationText` (validado / validado em holdout reusado /
+ * não confirmado). Sem plano, sem desfecho e sem os campos D4 do holdout, o
+ * bloco NÃO existe (sessão antiga fica idêntica à de antes).
+ */
+function outcomeReportOf(
+  session: SessionRecord,
+  plan: RigorPlan | undefined,
+  holdout: HoldoutReport | undefined,
+): OutcomeReport | undefined {
+  if (!plan && !holdout && session.outcome === undefined) return undefined;
+  const outcomeText = sessionOutcomeText(session);
+  let kind: ReportOutcomeKind;
+  let text: string;
+  if (outcomeText) {
+    text = outcomeText;
+    kind = sessionOutcomeOf(session) === 'insufficient-power' ? 'sem-poder' : 'sem-ganho-detectavel';
+  } else {
+    text = sessionConfirmationText(session);
+    if (text.startsWith('validado em holdout reusado')) kind = 'validado-reusado';
+    else if (text.startsWith('validado em holdout intocado')) kind = 'validado';
+    else kind = 'nao-validado';
+  }
+  const targetDeltaPp = plan?.targetDeltaPp ?? null;
+  const targetPower = plan?.probability?.targetPower ?? null;
+  return {
+    kind,
+    text,
+    ...(targetDeltaPp !== null ? { targetDeltaPp } : {}),
+    ...(targetPower !== null ? { targetPower } : {}),
+  };
+}
+
+/** E1+F6 — faixa de custo do plano × valor cobrado (e a quebra cobrada por papel). */
+function costForecastOf(
+  plan: RigorPlan | undefined,
+  byRole: readonly RoleCost[],
+  chargedUsd: number,
+): CostForecastReport | undefined {
+  const c = plan?.cost;
+  if (!c) return undefined;
+  const eps = 1e-9;
+  const relation: CostForecastReport['relation'] =
+    chargedUsd > c.maxUsd + eps ? 'above' : chargedUsd < c.minUsd - eps ? 'below' : 'within';
+  return {
+    minUsd: c.minUsd,
+    maxUsd: c.maxUsd,
+    chargedUsd: round(chargedUsd, 6),
+    relation,
+    ...(c.dailyCapUsd !== undefined ? { dailyCapUsd: c.dailyCapUsd } : {}),
+    ...(c.exceedsDailyCap ? { exceedsDailyCap: true } : {}),
+    ...(c.warning ? { warning: c.warning } : {}),
+    ...(c.unpricedModelIds?.length ? { unpricedModelIds: [...c.unpricedModelIds] } : {}),
+    ...(c.unknownPriceModelIds?.length ? { unknownPriceModelIds: [...c.unknownPriceModelIds] } : {}),
+    byRole: byRole.map((r) => ({ ...r })),
+  };
+}
+
+/** E1/F3/E4 — ruído: `plan.noise` (E1) ou o `repeatsPlan.variance` (E4) das runs. */
+function noiseReportOf(plan: RigorPlan | undefined, runs: readonly RunRecord[]): NoiseReport | undefined {
+  const rpRun = [...runs].reverse().find((r) => r.repeatsPlan && r.repeatsPlan.source !== 'default');
+  const rp = rpRun?.repeatsPlan;
+  const n = plan?.noise;
+  if (!n && !rp) return undefined;
+  const repeats: NoiseRepeatsReport | undefined = rp
+    ? {
+        m: rp.m,
+        source: rp.source,
+        stdReduction: rp.variance.stdReduction,
+        withinShare: rp.variance.withinShare,
+        pairs: rp.pairs,
+        observations: rp.observations,
+      }
+    : undefined;
+  if (n) {
+    return {
+      sigmaD: round(n.sigmaD, 4),
+      retestFlip: round(n.retestFlip, 4),
+      baseAccuracy: round(n.baseAccuracy, 4),
+      origin: n.origin,
+      source: n.source,
+      ...(n.date ? { date: n.date } : {}),
+      ...(n.pairs !== undefined ? { pairs: n.pairs } : {}),
+      ...(n.key ? { key: n.key } : {}),
+      ...(repeats ? { repeats } : {}),
+    };
+  }
+  const v = rp!.variance;
+  return {
+    sigmaD: round(v.sigmaD, 4),
+    retestFlip: round(v.retestFlip, 4),
+    baseAccuracy: round(v.baseAccuracy, 4),
+    origin: v.origin,
+    source: v.source,
+    ...(repeats ? { repeats } : {}),
+  };
+}
+
+/**
+ * Combina auditorias de sombra de VÁRIAS runs quando as células de etapa não
+ * estão disponíveis (record com agregado mas sem `stage.judgeAudit.cells`).
+ * Com as células presentes, `shadowReportOf` usa `aggregateShadowAudit` (a
+ * fonte única que também calcula o AC2).
+ */
+function combineShadowFallback(audited: readonly (RunRecord & { judgeAudit: JudgeAuditAggregate })[]): JudgeAuditAggregate {
+  const sum = (f: (a: JudgeAuditAggregate) => number): number => audited.reduce((s, r) => s + f(r.judgeAudit), 0);
+  const last = audited[audited.length - 1]!.judgeAudit;
+  const n = sum((a) => a.n);
+  const correct = sum((a) => a.correct);
+  const confusion = emptyConfusion();
+  for (const r of audited) {
+    const a = r.judgeAudit;
+    for (const expected of ['resolve', 'parcial', 'nao'] as const) {
+      for (const got of ['resolve', 'parcial', 'nao', 'failed'] as const) {
+        confusion[expected][got] += a.confusion?.[expected]?.[got] ?? 0;
+      }
+    }
+  }
+  const precisionByBand = {} as Record<ShadowBand, JudgeAuditBandPrecision>;
+  for (const band of SHADOW_BANDS) {
+    const cells = audited.map((r) => r.judgeAudit.precisionByBand?.[band]).filter((x): x is JudgeAuditBandPrecision => Boolean(x));
+    const bn = cells.reduce((s, x) => s + x.n, 0);
+    const bc = cells.reduce((s, x) => s + x.correct, 0);
+    precisionByBand[band] = { n: bn, correct: bc, precision: bn > 0 ? round(bc / bn, 4) : null };
+  }
+  const byMode: Record<JudgeShadowAuditMode, JudgeAuditModeSummary> = {
+    'judge-only': { n: 0, correct: 0, errors: 0, agreement: null },
+    pipeline: { n: 0, correct: 0, errors: 0, agreement: null },
+  };
+  for (const r of audited) {
+    for (const mode of ['judge-only', 'pipeline'] as const) {
+      const m = r.judgeAudit.byMode?.[mode];
+      if (!m) continue;
+      byMode[mode].n += m.n;
+      byMode[mode].correct += m.correct;
+      byMode[mode].errors += m.errors;
+    }
+  }
+  for (const mode of ['judge-only', 'pipeline'] as const) {
+    byMode[mode].agreement = byMode[mode].n > 0 ? round(byMode[mode].correct / byMode[mode].n, 4) : null;
+  }
+  let byMember: Record<string, JudgeAuditMemberSummary> | undefined;
+  for (const r of audited) {
+    if (!r.judgeAudit.byMember) continue;
+    byMember ??= {};
+    for (const [id, m] of Object.entries(r.judgeAudit.byMember)) {
+      const cur = byMember[id] ?? { n: 0, voted: 0, correct: 0, agreement: null, wilson: null };
+      cur.n += m.n;
+      cur.voted += m.voted;
+      cur.correct += m.correct;
+      byMember[id] = cur;
+    }
+  }
+  if (byMember) {
+    for (const m of Object.values(byMember)) {
+      m.agreement = m.n > 0 ? round(m.correct / m.n, 4) : null;
+      m.wilson = wilsonInterval(m.correct, m.n);
+    }
+  }
+  const trunc = audited.find((r) => r.judgeAudit.truncatedAtStage !== undefined);
+  return {
+    mode: last.mode,
+    rate: last.rate,
+    eligibleCells: sum((a) => a.eligibleCells),
+    eligibleStages: sum((a) => a.eligibleStages),
+    n,
+    scored: sum((a) => a.scored),
+    correct,
+    agreement: n > 0 ? round(correct / n, 4) : null,
+    wilson: wilsonInterval(correct, n),
+    confusion,
+    precisionByBand,
+    escalated: sum((a) => a.escalated),
+    escalationRate: n > 0 ? round(sum((a) => a.escalated) / n, 4) : null,
+    ac2: audited.length === 1 ? last.ac2 : null,
+    ac2N: audited.length === 1 ? last.ac2N : 0,
+    errors: { judge: sum((a) => a.errors.judge), pipeline: sum((a) => a.errors.pipeline) },
+    byMode,
+    ...(byMember ? { byMember } : {}),
+    gabaritoMismatchStages: sum((a) => a.gabaritoMismatchStages),
+    costUsd: round(sum((a) => a.costUsd), 6),
+    costByRole: {
+      judge: round(sum((a) => a.costByRole.judge), 6),
+      gabarito: round(sum((a) => a.costByRole.gabarito), 6),
+    },
+    calls: {
+      judge: sum((a) => a.calls.judge),
+      gabarito: sum((a) => a.calls.gabarito),
+      total: sum((a) => a.calls.total),
+    },
+    stagesAudited: sum((a) => a.stagesAudited),
+    truncated: audited.some((r) => r.judgeAudit.truncated),
+    ...(trunc?.judgeAudit.truncatedAtStage !== undefined
+      ? { truncatedAtStage: trunc.judgeAudit.truncatedAtStage }
+      : {}),
+  };
+}
+
+/** J8 — sombra agregada das runs da sessão (com as células: aggregateShadowAudit). */
+function shadowReportOf(runs: readonly RunRecord[]): ShadowReport | null {
+  const audited = runs.filter((r): r is RunRecord & { judgeAudit: JudgeAuditAggregate } => r.judgeAudit !== undefined);
+  if (audited.length === 0) return null;
+  const cells: JudgeAuditCell[] = [];
+  for (const r of audited) {
+    for (const st of r.stages ?? []) {
+      for (const c of st.judgeAudit?.cells ?? []) cells.push(c);
+    }
+  }
+  const nFromRuns = audited.reduce((s, r) => s + r.judgeAudit.n, 0);
+  const last = audited[audited.length - 1]!.judgeAudit;
+  let agg: JudgeAuditAggregate;
+  if (cells.length === nFromRuns) {
+    const sum = (f: (a: JudgeAuditAggregate) => number): number => audited.reduce((s, r) => s + f(r.judgeAudit), 0);
+    const trunc = audited.find((r) => r.judgeAudit.truncatedAtStage !== undefined);
+    agg = aggregateShadowAudit({
+      mode: last.mode,
+      rate: last.rate,
+      cells,
+      eligibleCells: sum((a) => a.eligibleCells),
+      eligibleStages: sum((a) => a.eligibleStages),
+      stagesAudited: sum((a) => a.stagesAudited),
+      costUsd: round(sum((a) => a.costUsd), 6),
+      costByRole: {
+        judge: round(sum((a) => a.costByRole.judge), 6),
+        gabarito: round(sum((a) => a.costByRole.gabarito), 6),
+      },
+      calls: { judge: sum((a) => a.calls.judge), gabarito: sum((a) => a.calls.gabarito) },
+      truncated: audited.some((r) => r.judgeAudit.truncated),
+      ...(trunc?.judgeAudit.truncatedAtStage !== undefined
+        ? { truncatedAtStage: trunc.judgeAudit.truncatedAtStage }
+        : {}),
+    });
+  } else {
+    agg = combineShadowFallback(audited);
+  }
+  const policy = [...audited].reverse().find((r) => r.judgeAudit.policy)?.judgeAudit.policy;
+  return { ...agg, runs: audited.length, ...(policy ? { policy: { ...policy } } : {}) };
+}
+
+/**
+ * J3/J6/J7/J8 — bloco do juiz. Só aparece quando há dado NOVO de juiz (spec,
+ * política, júri, sombra ou plano de rigor): um record antigo com o contrato/
+ * verbosidade de sempre NÃO ganha o bloco.
+ */
+function judgeReportOf(
+  session: SessionRecord,
+  runs: readonly RunRecord[],
+  plan: RigorPlan | undefined,
+): JudgeReport | undefined {
+  const cfg = session.config;
+  const runWithDj = runs.find((r) => r.config?.decisionJudge !== undefined || r.config?.judgeEngine !== undefined);
+  const dj = cfg.decisionJudge ?? runWithDj?.config?.decisionJudge;
+  const engineRaw = cfg.judgeEngine ?? runWithDj?.config?.judgeEngine;
+  const engine: 'decision' | 'llm' = engineRaw === 'llm' ? 'llm' : 'decision';
+  const shadow = shadowReportOf(runs);
+  const spec = runs.map((r) => r.judgeDiagnostics?.spec).find((x): x is NonNullable<typeof x> => x !== undefined);
+  const policy = [...runs]
+    .reverse()
+    .map((r) => r.judgeDiagnostics?.policy)
+    .find((x): x is NonNullable<typeof x> => x !== undefined);
+  const panel = dj?.panel?.length ? [...dj.panel] : null;
+  const shadowActive = dj?.shadow === 'judge-only' || dj?.shadow === 'pipeline';
+  const newJudgeData =
+    shadow !== null ||
+    spec !== undefined ||
+    policy !== undefined ||
+    panel !== null ||
+    dj?.spec !== undefined ||
+    dj?.policy !== undefined ||
+    shadowActive ||
+    plan !== undefined ||
+    runs.some((r) => {
+      const c = r.config?.decisionJudge;
+      return (
+        (c?.panel?.length ?? 0) > 0 ||
+        c?.shadow === 'judge-only' ||
+        c?.shadow === 'pipeline' ||
+        c?.spec !== undefined ||
+        c?.policy !== undefined
+      );
+    });
+  if (!newJudgeData) return undefined;
+
+  const contractRaw = [...runs]
+    .reverse()
+    .map((r) => r.judgeDiagnostics?.contract)
+    .find((x): x is NonNullable<typeof x> => x !== undefined);
+  const definition: JudgeReport['definition'] = spec
+    ? { id: spec.id, hash: spec.hash, embedded: spec.embedded }
+    : engine === 'decision'
+      ? { id: BUILTIN_SPEC_ID, hash: hashJudgeSpec(BUILTIN_JUDGE_SPEC), embedded: true }
+      : null;
+  const jury: JudgeReport['jury'] = panel
+    ? {
+        models: panel,
+        aggregation: dj?.aggregation === 'majority' ? 'majority' : 'unanimous',
+        main: panel[0]!,
+      }
+    : null;
+  const decisionModel = engine === 'decision' ? (panel?.[0] ?? dj?.decisionModelId ?? DECISION_MODEL_DEFAULT) : null;
+  let bands: JudgeBandsReport | null = null;
+  if (engine === 'decision') {
+    if (policy) {
+      bands = {
+        auto: policy.auto,
+        hitl: policy.hitl,
+        autoDisabled: policy.autoDisabled,
+        source: 'policy',
+      };
+    } else if (dj && (dj.autoBand !== undefined || dj.hitlBand !== undefined)) {
+      bands = {
+        auto: dj.autoBand ?? JUDGE_POLICY_DEFAULT_BANDS.auto,
+        hitl: dj.hitlBand ?? JUDGE_POLICY_DEFAULT_BANDS.hitl,
+        autoDisabled: false,
+        source: 'config',
+      };
+    } else {
+      bands = {
+        auto: JUDGE_POLICY_DEFAULT_BANDS.auto,
+        hitl: JUDGE_POLICY_DEFAULT_BANDS.hitl,
+        autoDisabled: false,
+        source: 'default',
+      };
+    }
+  }
+  const llmJudges = [...(cfg.judgeModelIds ?? runWithDj?.config?.judgeModelIds ?? [])];
+  const judgeEntry = session.costByRole?.judge;
+  const judgeRole =
+    judgeEntry && Number.isFinite(judgeEntry.usd) && Number.isFinite(judgeEntry.calls)
+      ? { usd: round(judgeEntry.usd, 6), calls: judgeEntry.calls }
+      : undefined;
+  return {
+    engine,
+    definition,
+    contract: contractRaw ? { hash: contractRaw.hash, modelIds: [...contractRaw.modelIds] } : null,
+    llmJudges,
+    decisionModel,
+    jury,
+    bands,
+    policy: policy ? { ...policy } : null,
+    shadow,
+    escalationRate: shadow?.escalationRate ?? null,
+    ...(judgeRole ? { judgeRole } : {}),
+  };
+}
+
+/** E5 — primeiro bloco `ppi` disponível (holdout primeiro, depois das demais runs). */
+function ppiReportOf(runs: readonly RunRecord[], holdoutRun: RunRecord | undefined): ReportPpi | undefined {
+  const withPpi = holdoutRun?.ppi ? holdoutRun : [...runs].reverse().find((r) => r.ppi !== undefined);
+  if (!withPpi?.ppi) return undefined;
+  const labels: Record<string, string> = {};
+  for (const c of withPpi.contestants ?? []) {
+    if (typeof c.id === 'string' && typeof c.label === 'string' && c.label) labels[c.id] = c.label;
+  }
+  return {
+    runId: withPpi.id,
+    ...withPpi.ppi,
+    ...(Object.keys(labels).length > 0 ? { labels } : {}),
+  };
+}
+
+/**
+ * P1/P2/E3 — busca: origem de cada candidato e `behaviorDelta` contra a régua
+ * da iteração. O `behaviorDelta` vem de `candidateMeta.behaviorDelta` quando a
+ * run o gravou; senão usa a costura pura `behaviorDeltaByContestant` (a mesma
+ * do banco P2) — nunca no renderizador.
+ */
+function searchReportOf(
+  session: SessionRecord,
+  cycles: readonly CycleRow[],
+  runs: readonly RunRecord[],
+): SearchReport | undefined {
+  const cfg = session.config;
+  const newSearch =
+    cfg.candidates !== undefined ||
+    session.techniqueAllocation !== undefined ||
+    runs.some((r) =>
+      (r.contestants ?? []).some((c) => c.candidateSource !== undefined || c.candidateMeta !== undefined),
+    );
+  if (!newSearch) return undefined;
+  const iterations: SearchIterationReport[] = [];
+  for (const cy of cycles) {
+    const run = runs.find((r) => r.id === cy.runId);
+    if (!run || !run.contestants?.length) continue;
+    const baseId = baseContestantIdOf(run) ?? null;
+    const deltas = baseId ? behaviorDeltaByContestant(run, baseId) : {};
+    const candidates: SearchCandidateReport[] = run.contestants.map((c) => {
+      const isControl = c.isOriginal === true || c.id === 'original' || c.id === 'carry';
+      const origin = c.candidateSource ?? (c.techniqueId ? 'techniques' : isControl ? 'control' : 'unknown');
+      const meta = c.candidateMeta ?? {};
+      const fromMeta =
+        typeof meta.behaviorDelta === 'number' && Number.isFinite(meta.behaviorDelta) ? meta.behaviorDelta : undefined;
+      const strategyRaw = meta.strategy ?? meta.origin;
+      const strategy = typeof strategyRaw === 'string' && strategyRaw ? strategyRaw : undefined;
+      const computed = deltas[c.id];
+      const behaviorDelta = fromMeta ?? (typeof computed === 'number' ? computed : null);
+      const winner = cy.championId === c.id;
+      return {
+        id: c.id,
+        label: c.label ?? c.id,
+        role: isControl ? ('control' as const) : ('candidate' as const),
+        origin,
+        ...(c.techniqueId ? { techniqueId: c.techniqueId } : {}),
+        ...(strategy ? { strategy } : {}),
+        behaviorDelta,
+        winner,
+        promoted: winner && cy.decision === 'promoted',
+      };
+    });
+    iterations.push({ iteration: cy.iteration, runId: run.id, baseId, candidates });
+  }
+  return iterations.length > 0 ? { iterations } : undefined;
 }
 
 function costComparisonOf(args: {
@@ -1405,6 +2207,407 @@ export const ROLE_LABEL: Record<string, string> = {
   agent: 'Agente (LLM interno)',
 };
 
+// ---------------------------------------------------------------------------
+// V3 — formatadores dos blocos novos (fonte única para Markdown, HTML e SPA;
+// o JSON carrega os MESMOS números, sem formatação)
+// ---------------------------------------------------------------------------
+
+/** Fração 0..1 → "83,5%". */
+export function fmtFractionPct(x: number | null | undefined, digits = 1): string {
+  if (x == null || !Number.isFinite(x)) return '—';
+  return `${(x * 100).toFixed(digits).replace('.', ',')}%`;
+}
+
+/** Nota 0..100 → "80,0" (sem unidade). */
+export function fmtScore1(x: number | null | undefined): string {
+  if (x == null || !Number.isFinite(x)) return '—';
+  return x.toFixed(1).replace('.', ',');
+}
+
+/** Intervalo da nota (escala 0..100) → "[75,0; 85,0]". */
+export function fmtScoreInterval(i: { low: number; high: number }): string {
+  return `[${fmtScore1(i.low)}; ${fmtScore1(i.high)}]`;
+}
+
+export const OUTCOME_KIND_LABEL: Record<ReportOutcomeKind, string> = {
+  validado: 'Validado',
+  'validado-reusado': 'Validado em holdout reusado',
+  'nao-validado': 'Não validado',
+  'sem-ganho-detectavel': 'Sem ganho detectável',
+  'sem-poder': 'Sem poder para concluir',
+};
+
+/** Classe de badge do HTML para cada resultado (baixa/atenção/alto/neutro). */
+export const OUTCOME_KIND_BADGE: Record<ReportOutcomeKind, 'low' | 'med' | 'high' | 'neutral'> = {
+  validado: 'low',
+  'validado-reusado': 'med',
+  'nao-validado': 'high',
+  'sem-ganho-detectavel': 'neutral',
+  'sem-poder': 'neutral',
+};
+
+/** Linhas do plano de rigor (E1/E2): alvo, chance planejada, paradas e cenários. */
+export function rigorReportLines(rig: RigorReport): string[] {
+  const L: string[] = [];
+  const alvo = rig.targetDeltaPp !== null ? `ganho-alvo ${fmtPp(rig.targetDeltaPp)}` : 'sem ganho-alvo';
+  L.push(`perfil: ${rig.profile} (${rig.label}) · ${alvo} · ${rig.variantsPerIteration} variante(s)/iteração`);
+  if (rig.pValidated !== null) {
+    const extra = [
+      rig.targetDeltaPp !== null ? `para ${fmtPp(rig.targetDeltaPp)}` : null,
+      rig.trials !== null ? `${rig.trials} ensaios` : null,
+      rig.targetPower !== null ? `poder-alvo ${fmtFractionPct(rig.targetPower)}` : null,
+    ].filter((x): x is string => Boolean(x));
+    L.push(`chance planejada: P(validar) ${fmtFractionPct(rig.pValidated)}${extra.length ? ` (${extra.join('; ')})` : ''}`);
+  } else {
+    L.push('chance planejada: não simulada (sem ganho-alvo)');
+  }
+  const st = rig.stops;
+  L.push(
+    `paradas: ${st.used} de ${st.planned} usada(s)${st.iterations > 1 ? ` em ${st.iterations} ciclo(s)` : ''}` +
+      ` (${st.countPerIteration} por ciclo; esquema ${st.scheme}; α=${fmtAlpha(st.alpha)}` +
+      `${st.enabled ? '' : '; fixed-n, sem paradas pré-registradas'})`,
+  );
+  const sc = rig.scenarios;
+  L.push(
+    `cenários: ${sc.planned.total} planejado(s) (seleção ${sc.planned.selection} + holdout ${sc.planned.holdout}) · ` +
+      `${sc.evaluated.total} avaliado(s) (seleção ${sc.evaluated.selection} + holdout ${sc.evaluated.holdout}) · ` +
+      `${sc.saved} poupado(s)`,
+  );
+  if (rig.certifiableDeltaPp !== null) {
+    L.push(
+      `menor ganho certificável: ${fmtPp(rig.certifiableDeltaPp)} ou mais` +
+        (rig.certifiablePower !== null ? ` (poder ${fmtFractionPct(rig.certifiablePower)})` : ''),
+    );
+  }
+  if (rig.shortfall) L.push(`dado insuficiente: ${rig.shortfall}`);
+  return L;
+}
+
+/** Linhas do resultado (E1/D4): a frase canônica + o alvo/poder quando havia plano. */
+export function outcomeReportLines(o: OutcomeReport): string[] {
+  const L: string[] = [o.text];
+  if (o.targetDeltaPp !== undefined || o.targetPower !== undefined) {
+    const bits = [
+      o.targetDeltaPp !== undefined ? `ganho-alvo ${fmtPp(o.targetDeltaPp)}` : null,
+      o.targetPower !== undefined ? `poder-alvo ${fmtFractionPct(o.targetPower)}` : null,
+    ].filter((x): x is string => Boolean(x));
+    if (bits.length) L.push(bits.join(' · '));
+  }
+  return L;
+}
+
+/** Linhas do holdout (D4): consultas, p exigido e split pinado. */
+export function holdoutReportLines(h: HoldoutReport): string[] {
+  const L: string[] = [];
+  if (h.looks !== undefined) {
+    L.push(
+      `consultas ao holdout: ${h.looks}${h.maxLooks !== undefined ? ` de no máximo ${h.maxLooks}` : ''}` +
+        `${h.reused === true ? ' — REUSADO (acima de maxLooks)' : h.reused === false ? ' — intocado' : ''}`,
+    );
+  }
+  if (h.pRequired !== undefined) {
+    L.push(
+      `p exigido para validar: ≤ ${formatPRequired(h.pRequired)}` +
+        (h.strict === true
+          ? ` (strict: α=0,05 / maxLooks=${h.maxLooks ?? '—'})`
+          : h.strict === false
+            ? ' (α=0,05, sem strict)'
+            : ''),
+    );
+  }
+  if (h.pinned !== undefined || h.by !== undefined) {
+    L.push(
+      `split: ${h.pinned === true ? 'pinado' : h.pinned === false ? 'não pinado' : '—'}` +
+        (h.by !== undefined ? ` (critério ${h.by === 'date' ? 'data (observedAt)' : 'hash'})` : ''),
+    );
+  }
+  return L;
+}
+
+const COST_RELATION_LABEL: Record<CostForecastReport['relation'], string> = {
+  below: 'abaixo da faixa prevista',
+  within: 'dentro da faixa prevista',
+  above: 'ACIMA da faixa prevista',
+};
+
+/** Linhas de custo previsto × cobrado (E1+F6), com a quebra cobrada por papel. */
+export function costForecastLines(f: CostForecastReport): string[] {
+  const L: string[] = [];
+  L.push(
+    `faixa prevista: ${fmtUsd(f.minUsd)} (para na 1ª parada) – ${fmtUsd(f.maxUsd)} (teto do perfil) · ` +
+      `cobrado: ${fmtUsd(f.chargedUsd)} — ${COST_RELATION_LABEL[f.relation]}`,
+  );
+  if (f.exceedsDailyCap && f.dailyCapUsd !== undefined) {
+    L.push(`aviso: o custo máximo previsto passa do teto diário da máquina (${fmtUsd(f.dailyCapUsd)}).`);
+  }
+  if (f.warning) L.push(`aviso: ${f.warning}`);
+  if (f.unpricedModelIds?.length) {
+    L.push(`modelos sem preço no catálogo (a faixa pode ser maior): ${f.unpricedModelIds.join(', ')}`);
+  }
+  if (f.unknownPriceModelIds?.length) {
+    L.push(`modelos com preço desconhecido: ${f.unknownPriceModelIds.join(', ')}`);
+  }
+  if (f.byRole.length > 0) {
+    L.push('cobrado por papel:');
+    for (const r of f.byRole) {
+      L.push(`  ${ROLE_LABEL[r.role] ?? r.role}: ${fmtUsd(r.usd)} (${fmtPct(r.pct, false)}, ${fmtInt(r.calls)} chamada(s))`);
+    }
+  }
+  return L;
+}
+
+/** Linhas do ruído (E1/F3/E4): σd, taxa de troca, origem e (se houver) repetições. */
+export function noiseReportLines(n: NoiseReport): string[] {
+  const L: string[] = [];
+  L.push(
+    `ruído: σd ${n.sigmaD.toFixed(3).replace('.', ',')} (desvio medido da diferença pareada) · ` +
+      `taxa de troca ${fmtFractionPct(n.retestFlip)} · acerto da base ${fmtFractionPct(n.baseAccuracy)} · ` +
+      `origem: ${n.origin} [${n.source}]`,
+  );
+  const evid = [
+    n.key ? `perfil ${n.key}` : null,
+    n.pairs !== undefined ? `n=${n.pairs} par(es)` : null,
+    n.date ? `data ${n.date.slice(0, 10)}` : null,
+  ].filter((x): x is string => Boolean(x));
+  if (evid.length) L.push(`evidência do ruído: ${evid.join(' · ')}`);
+  if (n.repeats) {
+    const r = n.repeats;
+    L.push(
+      `repetições por cenário: m=${r.m} (${r.source}) — ${r.pairs} cenário(s) = ${r.pairs} par(es) analítico(s), ` +
+        `${r.observations} observação(ões) · redução prevista do desvio ${fmtFractionPct(r.stdReduction)} · ` +
+        `dentro do cenário ${fmtFractionPct(r.withinShare)} da variância`,
+    );
+  }
+  return L;
+}
+
+const BANDS_SOURCE_LABEL: Record<JudgeBandsReport['source'], string> = {
+  policy: 'política',
+  config: 'config',
+  default: 'padrão',
+};
+
+const numPt = (x: number | null): string => (x === null ? 'n/a' : String(x).replace('.', ','));
+
+/** "auto ≥ 0,90 · hitl ≥ 0,50 (política|config|padrão)". */
+export function judgeBandsText(b: JudgeBandsReport): string {
+  return (
+    `auto ${b.auto === null || b.autoDisabled ? 'desligado' : `≥ ${numPt(b.auto)}`} · ` +
+    `hitl ≥ ${numPt(b.hitl)} (${BANDS_SOURCE_LABEL[b.source]})`
+  );
+}
+
+/** Linha da política de bandas (J7) — a mesma no relatório e no `runs show`. */
+export function judgePolicyText(p: JudgePolicyDiagnostics): string {
+  return (
+    `política de bandas (${p.source}${p.applied ? '' : ', NÃO aplicada'}): auto ${
+      p.autoDisabled ? 'desligado' : numPt(p.auto)
+    } / hitl ${numPt(p.hitl)}` +
+    `${p.policyHash ? ` · hash ${p.policyHash.slice(0, 12)}` : ''}` +
+    `${p.targetPrecision !== null ? ` · alvo ${fmtFractionPct(p.targetPrecision)}` : ''}` +
+    `${p.minMainConfidence !== undefined ? ` · confiança mínima do principal ${numPt(p.minMainConfidence)}` : ''}` +
+    ` · cobertura auto observada ${fmtFractionPct(p.observed.autoCoverage)} ` +
+    `(${p.observed.autoCells}/${p.observed.decisionCells} célula(s))`
+  );
+}
+
+/** Linha-resumo da sombra (J8): n, acordo + IC95 de Wilson, AC2, escalada e custo. */
+export function shadowSummaryText(sh: ShadowReport): string {
+  const pct = (v: number | null): string => (v === null ? 'n/a' : fmtFractionPct(v));
+  const ic = sh.wilson ? ` (IC95% ${fmtFractionPct(sh.wilson.low)}–${fmtFractionPct(sh.wilson.high)})` : '';
+  return (
+    `sombra do juiz (${sh.mode}${sh.truncated ? ', TRUNCADA' : ''}) em ${sh.runs} run(s): n=${sh.n}/${sh.eligibleCells} célula(s) · ` +
+    `acordo ${pct(sh.agreement)}${ic} · AC2 ${sh.ac2 === null ? 'n/a' : sh.ac2.toFixed(3).replace('.', ',')} · ` +
+    `escalada ${pct(sh.escalationRate)} (${sh.escalated}/${sh.n}) · custo ${fmtUsd(sh.costUsd)} ` +
+    `(${sh.calls.judge} juiz + ${sh.calls.gabarito} gabarito)`
+  );
+}
+
+export const SHADOW_VERDICT_COLUMNS = ['resolve', 'parcial', 'nao', 'failed'] as const;
+
+/** Matriz de confusão da sombra em linhas de tabela (rótulo esperado × veredito). */
+export function shadowMatrixRows(
+  confusion: ShadowReport['confusion'],
+): { expected: Verdict; cells: { outcome: Verdict | 'failed'; n: number }[] }[] {
+  const expecteds: Verdict[] = ['resolve', 'parcial', 'nao'];
+  return expecteds.map((expected) => ({
+    expected,
+    cells: SHADOW_VERDICT_COLUMNS.map((outcome) => ({ outcome, n: confusion?.[expected]?.[outcome] ?? 0 })),
+  }));
+}
+
+/** "resolve → resolve 32 · parcial 8 · nao 0 · failed 0". */
+export function shadowMatrixLine(row: ReturnType<typeof shadowMatrixRows>[number]): string {
+  return `${row.expected} → ${row.cells.map((c) => `${c.outcome} ${c.n}`).join(' · ')}`;
+}
+
+/** Linhas da matriz de confusão (a mesma no `runs show` e no relatório). */
+export function formatShadowMatrixLines(confusion: ShadowReport['confusion']): string[] {
+  return shadowMatrixRows(confusion).map(shadowMatrixLine);
+}
+
+/** "auto 95,0% (19/20) · hitl ..." (só bandas com células). */
+export function shadowPrecisionText(sh: ShadowReport): string | null {
+  const parts: string[] = [];
+  for (const band of SHADOW_BANDS) {
+    const b = sh.precisionByBand?.[band];
+    if (!b || b.n === 0) continue;
+    parts.push(`${band} ${b.precision === null ? 'n/a' : fmtFractionPct(b.precision)} (${b.correct}/${b.n})`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** Linhas do bloco do juiz (J3/J6/J7/J8): definição, política, júri, sombra e custo. */
+export function judgeReportLines(j: JudgeReport): string[] {
+  const L: string[] = [];
+  const def = j.definition
+    ? `definição ${j.definition.id}${j.definition.embedded ? ' (embutida)' : ''} · hash ${j.definition.hash}`
+    : 'sem definição versionada (motor LLM)';
+  L.push(`motor do juiz: ${j.engine} · ${def}${j.decisionModel ? ` · modelo de decisão ${j.decisionModel}` : ''}`);
+  if (j.contract) {
+    L.push(`contrato do juiz: ${j.contract.hash.slice(0, 12)} (${j.contract.modelIds.join(', ') || '—'})`);
+  }
+  if (j.llmJudges.length) L.push(`painel LLM (escalada): ${j.llmJudges.join(', ')}`);
+  if (j.jury) {
+    L.push(
+      `júri (J6): ${j.jury.models.length} modelo(s) [${j.jury.models.join(', ')}] · agregação ${j.jury.aggregation} · principal ${j.jury.main}`,
+    );
+  }
+  if (j.bands) L.push(`bandas (escala): ${judgeBandsText(j.bands)}`);
+  if (j.policy) {
+    L.push(judgePolicyText(j.policy));
+    for (const w of j.policy.warnings) L.push(`! aviso da política: ${w}`);
+  }
+  if (j.judgeRole) {
+    L.push(`custo do juiz na sessão: ${fmtUsd(j.judgeRole.usd)} (${fmtInt(j.judgeRole.calls)} chamada(s))`);
+  }
+  if (j.shadow) {
+    L.push(shadowSummaryText(j.shadow));
+    L.push('matriz (rótulo esperado × veredito da sombra):');
+    for (const l of formatShadowMatrixLines(j.shadow.confusion)) L.push(`  ${l}`);
+    const prec = shadowPrecisionText(j.shadow);
+    if (prec) L.push(`precisão por banda: ${prec}`);
+    if (j.shadow.byMember) {
+      const membros = Object.entries(j.shadow.byMember)
+        .map(
+          ([id, m]) =>
+            `${id} ${m.agreement === null ? 'n/a' : fmtFractionPct(m.agreement)} (${m.correct}/${m.n}${
+              m.voted !== m.n ? `, ${m.voted} voto(s)` : ''
+            })`,
+        )
+        .join(' · ');
+      L.push(`júri (acordo por membro): ${membros}`);
+    }
+    if (j.shadow.errors.judge + j.shadow.errors.pipeline > 0) {
+      L.push(`erros da sombra por origem: juiz=${j.shadow.errors.judge} · pipeline=${j.shadow.errors.pipeline}`);
+    }
+    if (j.shadow.gabaritoMismatchStages > 0) {
+      L.push(`gabarito de IA não casou o rótulo em ${j.shadow.gabaritoMismatchStages} etapa(s) da sombra`);
+    }
+    if (j.shadow.policy) {
+      const pp = j.shadow.policy;
+      L.push(
+        `política × sombra: precisão auto ${pp.autoPrecision.precision === null ? 'n/a' : fmtFractionPct(pp.autoPrecision.precision)} ` +
+          `(${pp.autoPrecision.correct}/${pp.autoPrecision.n}) · alvo ${fmtFractionPct(pp.targetPrecision)}${pp.drift ? ' · DERIVA' : ''}`,
+      );
+      if (pp.warning) L.push(`! ${pp.warning}`);
+    }
+  } else {
+    L.push('sombra do juiz: não executada (sem auditoria contínua nesta sessão)');
+    L.push('taxa de escalada: n/a (sem sombra)');
+  }
+  return L;
+}
+
+const PPI_STATUS_LABEL: Record<PpiBlock['status'], string> = {
+  ok: 'completo',
+  classic_only: 'só a clássica',
+  disabled: 'desligado',
+};
+const GOLD_SAMPLING_LABEL: Record<PpiBlock['goldSampling'], string> = {
+  random: 'sorteio aleatório',
+  convenience: 'conveniência',
+  none: 'nenhum',
+};
+
+/** Linhas do bloco PPI++ (E5): clássica × corrigida, λ, n/N, ganho e acerto do juiz. */
+export function formatPpiBlockLines(block: PpiBlock, labelOf: (id: string) => string = (id) => id): string[] {
+  const L: string[] = [];
+  L.push(
+    `ouro parcial (PPI++): status ${block.status} (${PPI_STATUS_LABEL[block.status] ?? block.status})` +
+      `${block.reason ? ` — ${block.reason}` : ''} · ouro ${GOLD_SAMPLING_LABEL[block.goldSampling] ?? block.goldSampling}` +
+      `${block.goldProfile ? ` (perfil ${block.goldProfile})` : ''}` +
+      ` · acerto do juiz ${block.judgeAccuracy === null ? 'n/a' : fmtFractionPct(block.judgeAccuracy)} (mín. ${fmtFractionPct(block.minJudgeAccuracy)})` +
+      ` · n=${block.n} de N=${block.N} (mín. ${block.minLabeled} rotulado(s))`,
+  );
+  if (block.contestants.length === 0) {
+    L.push('  sem nota para reportar (nenhum cenário com ouro na seleção)');
+    return L;
+  }
+  for (const c of block.contestants) {
+    const base = `  ${labelOf(c.id)}: clássica ${fmtScore1(c.classic)} IC95 ${fmtScoreInterval(c.classicInterval)}`;
+    if (c.corrected !== undefined && c.correctedInterval) {
+      const extras = [
+        `corrigida ${fmtScore1(c.corrected)} IC95 ${fmtScoreInterval(c.correctedInterval)}`,
+        c.lambda !== undefined ? `λ=${c.lambda.toFixed(3).replace('.', ',')}` : null,
+        c.sampleGain !== undefined ? `ganho de amostra ${fmtFractionPct(c.sampleGain)}` : null,
+        c.effectiveN !== undefined ? `n efetivo ${fmtScore1(c.effectiveN)}` : null,
+        c.judgeOnly
+          ? `só-juiz ${fmtScore1(c.judgeOnly.estimate)} IC95 ${fmtScoreInterval(c.judgeOnly.interval)}`
+          : null,
+      ].filter((x): x is string => Boolean(x));
+      L.push(`${base} → ${extras.join(' · ')} · n=${c.n} N=${c.N}`);
+    } else {
+      L.push(`${base} · n=${c.n} N=${c.N}${c.reason ? ` — ${c.reason}` : ''}`);
+    }
+  }
+  for (const p of block.pairs ?? []) {
+    const base = `  diferença ${labelOf(p.a)} − ${labelOf(p.b)}: clássica ${fmtPp(p.classic)} IC95 ${fmtScoreInterval(p.classicInterval)}`;
+    if (p.corrected !== undefined && p.correctedInterval) {
+      L.push(
+        `${base} → corrigida ${fmtPp(p.corrected)} IC95 ${fmtScoreInterval(p.correctedInterval)}` +
+          (p.lambda !== undefined ? ` · λ=${p.lambda.toFixed(3).replace('.', ',')}` : '') +
+          (p.sampleGain !== undefined ? ` · ganho de amostra ${fmtFractionPct(p.sampleGain)}` : '') +
+          ` · n=${p.n} N=${p.N}`,
+      );
+    } else {
+      L.push(`${base} · n=${p.n} N=${p.N}`);
+    }
+  }
+  return L;
+}
+
+/** Cabeçalho da auditoria de rótulos suspeitos (D5) — o mesmo texto nas superfícies. */
+export function labelAuditHeadlineText(r: LabelAuditReport): string {
+  if (r.suspects.length === 0) {
+    return `rótulos suspeitos: nenhum em ${r.scenarios} cenário(s) com expected (${r.audited} auditado(s))`;
+  }
+  return (
+    `rótulos suspeitos: ${r.suspects.length} em ${r.scenarios} cenário(s) com expected ` +
+    `(${r.audited} auditado(s); ${r.votes} voto(s) computável(is))`
+  );
+}
+
+/** Linhas da busca (P1/P2/E3): origem de cada candidato e `behaviorDelta`. */
+export function searchReportLines(s: SearchReport): string[] {
+  const L: string[] = [];
+  for (const it of s.iterations) {
+    L.push(
+      `ciclo ${it.iteration + 1} (run ${it.runId.slice(0, 8)}): ${it.candidates.length} competidor(es) · base ${it.baseId ?? '—'}`,
+    );
+    for (const c of it.candidates) {
+      const origem =
+        `${c.origin}${c.techniqueId ? `/${c.techniqueId}` : ''}${c.strategy ? ` · estratégia ${c.strategy}` : ''}`;
+      L.push(
+        `  ${c.role === 'control' ? 'controle' : 'candidato'} ${c.label} (${c.id}) · origem ${origem} · ` +
+          `behaviorDelta ${c.behaviorDelta === null ? '—' : fmtInt(c.behaviorDelta)}` +
+          `${c.promoted ? ' · PROMOVIDO' : c.winner ? ' · vencedor' : ''}`,
+      );
+    }
+  }
+  return L;
+}
+
 function headlineOf(r: SessionReport): string {
   const q = r.quality;
   const c = r.cost;
@@ -1438,6 +2641,10 @@ export function renderSessionReportMarkdown(r: SessionReport): string {
   const L: string[] = [];
   const q = r.quality;
   const c = r.cost;
+  const labelOf = (id: string): string => r.ppi?.labels?.[id] ?? id;
+  const bullets = (lines: readonly string[]): void => {
+    for (const line of lines) L.push(line.startsWith('  ') ? `  - ${line.trim()}` : `- ${line}`);
+  };
   L.push(`# Relatório de ciclos — ${r.session.theme || r.session.id}`);
   L.push('');
   L.push(`> ${r.headline}`);
@@ -1452,6 +2659,27 @@ export function renderSessionReportMarkdown(r: SessionReport): string {
   if (q.verdicts) {
     const v = q.verdicts;
     L.push(`- Vereditos original: ${v.original.resolve} resolve · ${v.original.parcial} parcial · ${v.original.nao} não — campeão: ${v.champion.resolve} · ${v.champion.parcial} · ${v.champion.nao}`);
+  }
+  // V3 — blocos novos (só aparecem quando o record/plano traz o dado).
+  if (r.rigor) {
+    L.push('');
+    L.push('## Plano de rigor');
+    L.push('');
+    bullets(rigorReportLines(r.rigor));
+  }
+  if (r.outcome) {
+    L.push('');
+    L.push('## Resultado');
+    L.push('');
+    const oLines = outcomeReportLines(r.outcome);
+    L.push(`- **${OUTCOME_KIND_LABEL[r.outcome.kind]}:** ${oLines[0]}`);
+    for (const extra of oLines.slice(1)) L.push(`- ${extra}`);
+  }
+  if (r.holdout) {
+    L.push('');
+    L.push('## Holdout');
+    L.push('');
+    bullets(holdoutReportLines(r.holdout));
   }
   L.push('');
   L.push('## Ciclos');
@@ -1495,6 +2723,48 @@ export function renderSessionReportMarkdown(r: SessionReport): string {
   }
   for (const role of r.optimization.byRole) {
     L.push(`- ${ROLE_LABEL[role.role] ?? role.role}: ${fmtUsd(role.usd)} (${fmtPct(role.pct, false)}, ${fmtInt(role.calls)} chamada(s))`);
+  }
+  // V3 — custo previsto × cobrado, ruído, juiz/sombra, rótulos, PPI e busca.
+  if (r.costForecast) {
+    L.push('');
+    L.push('## Custo previsto × cobrado');
+    L.push('');
+    bullets(costForecastLines(r.costForecast));
+  }
+  if (r.noise) {
+    L.push('');
+    L.push('## Ruído');
+    L.push('');
+    bullets(noiseReportLines(r.noise));
+  }
+  if (r.judge) {
+    L.push('');
+    L.push('## Juiz e auditoria da sombra');
+    L.push('');
+    bullets(judgeReportLines(r.judge));
+  }
+  if (r.labels) {
+    L.push('');
+    L.push('## Rótulos suspeitos');
+    L.push('');
+    L.push(`- ${labelAuditHeadlineText(r.labels)}`);
+    for (const s of r.labels.suspects) L.push(`  - ${formatLabelSuspectLine(s)}`);
+    if (r.labels.suspects.length > 0) {
+      L.push('- Auditoria só leitura: nada foi corrigido — confira o cenário e edite o rótulo manualmente.');
+    }
+  }
+  if (r.ppi) {
+    L.push('');
+    L.push('## Nota corrigida com ouro parcial (PPI++)');
+    L.push('');
+    L.push(`- Base: run ${r.ppi.runId}`);
+    bullets(formatPpiBlockLines(r.ppi, labelOf));
+  }
+  if (r.search) {
+    L.push('');
+    L.push('## Busca: candidatos');
+    L.push('');
+    bullets(searchReportLines(r.search));
   }
   L.push('');
   L.push('## O que mudou no prompt');

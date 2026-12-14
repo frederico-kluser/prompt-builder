@@ -122,11 +122,11 @@ prompt-builder vision som --out elem.json --task elements --slots 12 \
 prompt-builder decisions run -c disc.json --budget none --output-format ndjson
 ```
 
-> **Teto de 16 perguntas por pedido**: o Drex Max devolve
-> `422 questions must be an object of 1..16 questions`. Por isso a descoberta usa
-> exatamente 16 (10 tipos + 6 regiões). Acima disso, divida em dois pedidos — o
-> mesmo `state` é cobrado uma vez por grupo no Perplexity, mas cada pedido é um
-> `state` novo.
+> **Teto de 16 perguntas por pedido**: adaptadores da família Drex (e o perfil
+> genérico) devolvem `422 questions must be an object of 1..16 questions`. Por
+> isso a descoberta usa exatamente 16 (10 tipos + 6 regiões). Acima disso,
+> divida em dois pedidos — o mesmo `state` é cobrado uma vez por grupo no
+> Perplexity, mas cada pedido é um `state` novo.
 
 Métricas: `discoveryMetrics` (P/R/F1 de tipos e de regiões) e
 `elementSetMetrics` (P/R/F1 do conjunto aceite). Ambas no barrel

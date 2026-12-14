@@ -173,13 +173,25 @@ vi.mock('../web/src/engine/storage', () => ({
   listSessions: async () => [],
 }));
 
-import { createGateway, listModels, setDefaultGateway, type OpenRouterGateway } from '../src/openrouter.js';
+import {
+  createGateway,
+  DECISION_REQUEST_OVERHEAD_TOKENS,
+  listModels,
+  setDefaultGateway,
+  type OpenRouterGateway,
+} from '../src/openrouter.js';
 import { subscribeSession as subscribeNodeSession } from '../src/events.js';
 import { getDataDir, setDataDir } from '../src/storage.js';
 import { trainToCompletion } from '../src/trainer.js';
 import { startTraining as startWebTraining } from '../web/src/engine/trainer.js';
 import { subscribeSession } from '../web/src/engine/events.js';
-import { estimateInputFromConfig, estimateRunCost, priceCall } from '../src/estimate.js';
+import {
+  DECISION_FALLBACK_PROMPT_PRICE,
+  DECISION_JUDGE_QUESTIONS_TOKENS,
+  estimateInputFromConfig,
+  estimateRunCost,
+  priceCall,
+} from '../src/estimate.js';
 import {
   pickReevalMinibatch,
   reevalDecision,
@@ -524,8 +536,19 @@ describe('IMPL-013 — estimativa pré-iteração conta as avaliações extras',
     const m = (id: string) => catalogo.find((x) => x.id === id);
     // Tetos do IMPL-016: competidor = resposta + folga do degrau; juiz = ROLE_MAX_TOKENS.judge.
     const tetoComp = competitorMaxTokens(300, input.contestantReasoningLevels?.[0], competitorModelHint(m('fake/a'), 500));
+    // F6: o default é o juiz de decisão — a re-avaliação também chama o modelo
+    // de decisão (1 por célula, entrada = estado + perguntas + overhead), além
+    // da escalada ao painel. O modelo de decisão não está no catálogo de chat
+    // do teste: vale o fallback documentado (0,042 US$/Mtok).
+    const decisionUnit =
+      (500 + 300 + 1500 + DECISION_JUDGE_QUESTIONS_TOKENS + DECISION_REQUEST_OVERHEAD_TOKENS) *
+      DECISION_FALLBACK_PROMPT_PRICE;
     const extra =
-      6 * 2 * (priceCall(m('fake/a'), 500, tetoComp) + priceCall(m('fake/judge'), 500 + 300 + 1500, ROLE_MAX_TOKENS.judge));
+      6 *
+      2 *
+      (priceCall(m('fake/a'), 500, tetoComp) +
+        priceCall(m('fake/judge'), 500 + 300 + 1500, ROLE_MAX_TOKENS.judge) +
+        decisionUnit);
     expect(extra).toBeGreaterThan(0);
     expect(com.perIteration - sem.perIteration).toBeCloseTo(extra, 12);
     expect(com.point - sem.point).toBeCloseTo(extra * cfg.iterations, 12);

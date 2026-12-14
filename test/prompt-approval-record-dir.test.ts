@@ -7,7 +7,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EXIT } from '../src/cli/output.js';
@@ -28,8 +28,9 @@ let home = '';
 let work = '';
 
 beforeAll(() => {
-  home = mkdtempSync(path.join(tmpdir(), 'pb-recdir-home-'));
-  work = mkdtempSync(path.join(tmpdir(), 'pb-recdir-work-'));
+  // macOS: o CLI resolve `/var` → `/private/var`; realpath evita divergência.
+  home = realpathSync(mkdtempSync(path.join(tmpdir(), 'pb-recdir-home-')));
+  work = realpathSync(mkdtempSync(path.join(tmpdir(), 'pb-recdir-work-')));
   const { session, runs } = fixture();
   const hoje = new Date().toISOString();
   mkdirSync(path.join(home, 'sessions'), { recursive: true });
@@ -79,7 +80,7 @@ describe('approvalFilePath / recordDirOutsideRepo (puras)', () => {
     expect(recordDirOutsideRepo(file, path.join(work, 'fora'))).not.toBeNull();
     // Destino num subdiretório que ainda não existe: o repo é o do ancestral.
     expect(recordDirOutsideRepo(path.join(dir, 'novo', 'sub', 'p.md'), path.join(dir, 'aprov'))).toBeNull();
-    const semRepo = mkdtempSync(path.join(tmpdir(), 'pb-recdir-semrepo-'));
+    const semRepo = realpathSync(mkdtempSync(path.join(tmpdir(), 'pb-recdir-semrepo-')));
     try {
       expect(recordDirOutsideRepo(path.join(semRepo, 'p.md'), path.join(work, 'qualquer'))).toBeNull();
     } finally {

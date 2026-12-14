@@ -25,6 +25,76 @@ O relatório responde, com números **medidos**:
 6. **Ressalvas** — holdout pulado, campeão que regrediu, drift de juiz, custo desconhecido ou 0,
    runs ausentes. Chamada com custo 0 nunca vira "grátis" em silêncio.
 
+## Blocos das trilhas D/E/J (V3)
+
+Cada bloco abaixo é **opcional**: só entra no relatório quando o record/plano traz o dado, e some
+inteiro quando não há dado (sem `undefined` nem zero inventado). Sessão gravada antes do roadmap
+(formato de 2026-11, sem plano/D4/sombra/PPI/`expected`) sai **idêntica** à de antes — mesmo JSON e
+mesmos arquivos Markdown/HTML. Os números são os já calculados pelas tasks donas: o relatório só lê
+e formata (JSON, Markdown e HTML trazem os MESMOS números).
+
+7. **Plano de rigor** (`rigor`) — perfil e rótulo (`exploratorio`/`confirmatorio`), ganho-alvo,
+   **chance planejada** P(validar) da simulação E1, paradas usadas de planejadas (as executadas saem
+   dos `looks` E2; `sampling.looks: off` = 1 por ciclo), variantes/iteração, menor ganho certificável
+   e o `shortfall` quando o dado não cobre o alvo. Em cenários: **planejados** (seleção + holdout),
+   **avaliados** (seleção revelada + holdout consultado) e **poupados** = planejados − avaliados.
+8. **Resultado** (`outcome`) — uma frase canônica: `validado` e `validado em holdout reusado` (do
+   `sessionConfirmationText`, com n, Δ, p unilateral e o número de consultas acima de `maxLooks`),
+   `sem ganho detectável acima de X pp (poder 80%)` ou `sem poder para concluir` (do
+   `sessionOutcomeText`, com o n que faltaria), além de `kind`, ganho-alvo e poder-alvo.
+9. **Holdout** (`holdout`) — consultas ao holdout, teto `maxLooks`, se foi **reusado**, p exigido
+   (0,05; 0,01 com `strict`), split **pinado** ou não e critério (`hash`/data).
+10. **Custo previsto × cobrado** (`costForecast`) — faixa planejada pelo `--dry-run` (mínimo para
+    parar na 1ª parada, máximo do perfil) ao lado do **cobrado medido**, com a relação
+    (abaixo/dentro/acima) e a quebra cobrada por papel; avisos de teto diário e de modelo sem preço.
+11. **Ruído** (`noise`) — σd, taxa de troca teste-reteste, acerto da base e origem (perfil `noise`
+    medido, histórico, piloto ou padrão do laboratório); com `sampling.repeats`, o `m` escolhido, a
+    redução prevista do desvio e a fração de variância dentro do cenário.
+12. **Juiz e auditoria da sombra** (`judge`) — motor (`decision`/`llm`), definição versionada
+    (`spec` + hash; `builtin@1` quando não configurada), contrato (hash + modelos), painel LLM,
+    **júri** (modelos, `unanimous`/`majority`, principal), **bandas** auto/hitl (política, config ou
+    padrão), política calibrada (alvo, cobertura `auto` observada, hash) e a **sombra** agregada das
+    runs da sessão: n, **acordo com IC95 de Wilson**, matriz de confusão, AC2 de Gwet, precisão por
+    banda, **taxa de escalada**, erros por origem (`judge` × `pipeline`), deriva da política, custo
+    da sombra e custo do papel `judge` na sessão.
+13. **Rótulos suspeitos** (`labels`) — auditoria D5 sobre as respostas gravadas da sessão (só
+    quando há cenário com `expected`): contagem e, item a item, nível (`forte`/`fraco`), rótulo,
+    consenso, apoio e modelos. É **só leitura** — nunca corrige nada; a ressalva entra em Ressalvas.
+14. **Nota corrigida com ouro parcial (PPI++)** (`ppi`) — só quando alguma run trouxe `ppi`:
+    status (`ok`/`classic_only`/`disabled`) e motivo, origem do ouro, acerto do juiz na sombra e, por
+    competidor, clássica × corrigida com IC95, λ, ganho de amostra, n efetivo, nota só-juiz e n/N,
+    mais as diferenças pareadas (A − B).
+15. **Busca: candidatos** (`search`) — por ciclo, origem de cada competidor (`techniques`, `demos`,
+    `failures`, controle), técnica/estratégia e **`behaviorDelta`** (cenários em que o veredito
+    difere da régua; lê `candidateMeta.behaviorDelta` quando gravado, senão a costura pura do
+    `failureClusters`). Só aparece quando há proveniência de fonte/candidatos (`candidates`,
+    `candidateSource`/`candidateMeta` ou alocação adaptativa).
+
+### Na run (`runs show` e `runs export`)
+
+- `runs show` (texto e `--json`) já traz a **incerteza** (E6): IC95 do judge-score por competidor,
+  `tieGroup`/`separated` do líder, `P(melhor)` e os testes líder × rivais. Com sombra (J8), o texto
+  agora imprime também a **matriz de confusão** (rótulo esperado × veredito da sombra) logo abaixo
+  do acordo com IC95; com `record.ppi` (E5), imprime o bloco de ouro parcial (clássica × corrigida,
+  λ, n/N, acerto) e o `--json` expõe `ppi` no topo.
+- `runs export` (artefato `prompt-builder-run@1`) ganhou `audit.uncertainty` (+ `uncertaintyLines`),
+  `audit.judgeAudit` (+ resumo e matriz em `judgeAuditLines`), `audit.ppi`/`ppiLines` e
+  `audit.labelAudit`. O `uncertainty` de topo e os campos antigos de `audit` (`judgeContract`,
+  `itemReviewQueue`, `needsHumanReview`) seguem iguais.
+- `sessions show` imprime os rótulos suspeitos da sessão também em **texto** (o `--json` já trazia),
+  com a mesma frase do relatório.
+
+### Onde cada bloco fica no relatório
+
+- **JSON** (`--json`): chaves top-level `rigor`, `outcome`, `holdout`, `costForecast`, `noise`,
+  `judge`, `labels`, `ppi`, `search` (todas opcionais).
+- **Markdown/HTML**: seções numeradas dinamicamente ("Plano de rigor", "Resultado", "Holdout",
+  "Custo previsto × cobrado", "Ruído", "Juiz e auditoria da sombra", "Rótulos suspeitos",
+  "Nota corrigida com ouro parcial (PPI++)", "Busca: candidatos"); a SPA
+  (`/training/<id>/report`) renderiza os mesmos blocos do mesmo objeto.
+- **HTML**: autocontido, claro/escuro (`prefers-color-scheme`). Quando há bloco novo, o CSS embute
+  os tokens de veredito medidos para AA 13 px nos dois temas (o CSS da sessão antiga não muda).
+
 ## Comandos
 
 ```bash

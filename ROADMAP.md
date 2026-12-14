@@ -1,6 +1,13 @@
 # ROADMAP: do motor rigoroso ao método definitivo
 
-> **Status:** proposta de 2026-12-14, escrita sobre `main` @ `d1c21d6`. Nada daqui está implementado.
+> **Status:** proposta de 2026-12-14, escrita sobre `main` @ `d1c21d6`.
+>
+> **Execução (2026-12-14):** 39/39 tasks implementadas na branch `feat/roadmap-metodo-definitivo`
+> (checkpoint + entrega local); relatório de execução, medições e pendências em
+> [`recaps/roadmap-metodo-definitivo-2026-12-14.md`](recaps/roadmap-metodo-definitivo-2026-12-14.md).
+> Nenhum crédito real foi gasto e nenhum dado real foi importado: os portões humanos de gasto,
+> dados, rótulos e mudança de default (G2, G3, G4, G5, G6) **não** foram acionados — J5, V2 e V5
+> entregam o harness/script e param no portão; a tabela V5 usa o banco sintético da V1.
 >
 > **Escopo:** benchmark de LLM (`compare`, `vary`, `train`) e modo de decisões (`decisions`). O benchmark de visão tem roadmap próprio em `ROADMAP-VISAO.md`.
 >

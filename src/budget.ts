@@ -1003,3 +1003,12 @@ export const PHASE_LABEL: Record<RunPhase, string> = {
   /** O grupo de orçamento G2 em modo agente: rodar os agentes de fato. */
   agents: 'execução de agentes',
 };
+
+/**
+ * Desliga o cache EXATO de vereditos no alvo (um `sink`/ledger do gateway).
+ * Helper de nome neutro para caminhos que NÃO podem reusar vereditos (a sombra
+ * do juiz J8 e as repetições da E4): o orquestrador não cita o módulo do cache.
+ */
+export function desligarCacheExato(alvo: { setVerdictCache(cache: VerdictCache | null): void }): void {
+  alvo.setVerdictCache(null);
+}

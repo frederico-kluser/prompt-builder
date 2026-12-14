@@ -19,10 +19,9 @@ datas. O modo **mede**; ele não "melhora" a acurácia de um LLM. Espere custo e
 latência muito menores. O ganho aparece na **cascata**: o modelo de decisão
 decide o que cai na banda de confiança e escala o resto para o LLM.
 
-> O antigo comando `jev` (e o tópico `docs jev`) foi **removido** com o JEV:
-> falha com exit 2 e a troca. Os identificadores de máquina ficaram: formatos
-> `jev-*@1`, eventos NDJSON `jev.*`, códigos de erro `jev.*` e as pastas
-> `jev-runs/`/`jev-sessions/` (records antigos continuam legíveis).
+> O antigo comando `jev` (e `docs jev`) foi **removido**: falha com exit 2 e a
+> troca; os identificadores de máquina ficaram (`jev-*@1`, eventos/códigos
+> `jev.*`, pastas `jev-runs/`/`jev-sessions/`).
 
 ## Começo rápido
 
@@ -97,14 +96,14 @@ Campos da raiz:
 | `bands` | limiares por TIPO. Default choice/score `auto 0,90 / hitl 0,50` sobre `confidence`; noul `auto 0,90 / hitl 0,60` sobre `max(p,1−p)`. |
 | `fit` | ajusta temperatura + limiares no split `calib` (default ligado no eval). |
 | `compare.primary` | `accuracy` (default com LLM) ou `brierScore`. |
-| `train` | `iterations`, `variantsPerIteration`, `repeats`, `targetQuestions`, `operators`, `rewriterModelId`, `metric` (`brier-cal`\|`accuracy`), `minGainPp`, `maxAccuracyDropPp`, `patience`, `targetPrecision`. |
+| `train` | `iterations`, `variantsPerIteration`, `repeats`, `targetQuestions`, `operators`, `rewriterModelId`, `metric` (`brier-cal`\|`accuracy`), `minGainPp`, `maxAccuracyDropPp`, `patience`, `targetPrecision`, `looks` (`"auto"`\|`"off"`\|lista de casos). |
 | `split` | `holdoutRatio`, `calibrationRatio`, `seed`, `stratifyBy` (estratificado e determinístico; o `split` pinado no caso vence). |
 | `budgetUsd`, `compliance`, `piiMode`, `allowPii` | como no resto do produto. |
 
 Regras do fio (verificadas ao vivo; o lint recusa antes de gastar):
 
 - `noul.criteria` é opcional, mas quando vem precisa das **duas** chaves, `true` e `false`, não nulas.
-- `choice` aceita rubrica `null` e objeto `{what, not_for, examples}`. O limite é 255 opções.
+- `choice` aceita rubrica `null` e objeto `{what, not_for, examples}`. Limite: 255 opções.
 - `score`: de 2 a 10 níveis, do mais baixo ao mais alto. Descreva **situações**, não números.
 - O **nome da opção é lido pelo modelo** e domina a rubrica (5 de 6 respostas seguiram o nome trocado). Chave como `yes`/`no` dispara aviso. Renomeie para o conceito e use `keyMap` (`{chaveNoFio: rótuloDoOuro}`).
 - O id da pergunta nunca vai ao modelo: escreva a pergunta inteira em `instructions`.
@@ -112,40 +111,13 @@ Regras do fio (verificadas ao vivo; o lint recusa antes de gastar):
 
 ## Mídia no estado (`image_url` / `video_url`)
 
-O modo aceita **mídia tipada** no `state` — é assim que se compara SOMs de imagem
-(screenshot, UI, documento digitalizado) sem transformar a imagem em texto:
+O `state` aceita **mídia tipada** (`{type:"image_url", image_url:{url:"data:image/png;base64,…"}}`; vídeo análogo) para comparar SOMs de imagem sem virar texto (texto antes da imagem no `state[]`).
 
-```json
-"state": [
-  "Use only the attached screenshot as visual evidence.",
-  { "type": "image_url", "image_url": { "url": "data:image/png;base64,iVBORw0..." } }
-]
-```
-
-- **O Base64 não é texto.** O orçamento conta os caracteres do texto e uma
-  **estimativa visual por área** (`~área/750`, máx. 4096; sem dimensões legíveis
-  no cabeçalho, 1800). Vídeo nativo conta 12 000. É estimativa: o custo real vem
-  de `usage.cost` e o teto duro continua valendo.
-- **Data URL obrigatório** (`data:image/png;base64,`). URL `http(s)` não é
-  descarregado; base64 nu não é aceito como mídia (e não deve ser enviado como
-  texto). O lint devolve `state.media_invalid`.
-- **Limites por ADAPTADOR, não por nome** (`mediaProfileFor`): Liquid (`liquid/d1*`,
-  o default) — PNG/JPEG/WebP, até 8 imagens, só no topo do `state[]`, corpo do
-  pedido ≤ 4,5 MB; Cloudflare Clef Omni — PNG/JPEG/WebP, 4 MiB, até 4, só no topo
-  (+ vídeo nativo); TypeSafe — PNG/JPEG, 280..1568 px por eixo, 16 MiB, até 64,
-  qualquer nível; demais famílias com imagem — perfil genérico (só topo, 32 MiB).
-  Erros: `state.media_axis`, `state.media_size`, `state.media_mime`,
-  `state.media_count`, `state.media_position`, `state.media_unsupported` (ex.:
-  vídeo num modelo só de imagem).
-- **Presença ≠ localização.** Uma pergunta `noul`/`choice` sobre "o controle está
-  visível?" não prova coordenada; `box` tampouco prova presença (devolve arestas
-  mesmo sem alvo). Meça presença e posição em perguntas separadas.
-- **Ouro de UI vem do DOM**, nunca de um juiz: use `expected` por caso e um split
-  por CENA (nunca a mesma tela em treino e holdout).
-- `--data-dir` isola os records; eles guardam o estado integral (inclusive o
-  Base64). Use fixtures públicas/sintéticas — nunca capturas privadas.
-
-
+- **O Base64 não é texto**: o orçamento conta o texto e uma **estimativa visual por área** (`~área/750`, máx. 4096; sem dimensões legíveis, 1800). Vídeo nativo conta 12 000. É estimativa: o custo real vem de `usage.cost`.
+- **Data URL obrigatório** (`http(s)` não é descarregado; base64 nu não é mídia): lint `state.media_invalid`.
+- **Limites por ADAPTADOR** (`mediaProfileFor`): Liquid (`liquid/d1*`): PNG/JPEG/WebP, ≤8, só topo, corpo ≤4,5 MB; Cloudflare Clef Omni: 4 MiB, ≤4, topo (+vídeo); TypeSafe: PNG/JPEG 280..1568 px, 16 MiB, ≤64, qualquer nível; demais: genérico (topo, 32 MiB). Erros `state.media_*` (`axis/size/mime/count/position/unsupported`).
+- **Presença ≠ localização**: perguntas de presença e posição em separado (`box` devolve arestas mesmo sem alvo); **ouro de UI vem do DOM** e o split é por CENA (nunca a mesma tela em treino e holdout).
+- `--data-dir` isola os records (guardam o estado integral, inclusive Base64): use fixtures públicas/sintéticas — nunca capturas privadas.
 
 | formato | forma |
 |---|---|
@@ -215,6 +187,13 @@ cascata vem de `decisions compare` com decisão + LLM: o modelo de decisão
 decide na banda auto e o resto escala. Ela reporta acurácia × % escalado × US$/1k e quanto é preciso
 escalar para empatar com o LLM.
 
+**Recusa (`type: "refusal"`).** A API devolve `type: "refusal"` por pergunta: a
+recusa vira estado próprio (`answer.refusal`), continua **inválida e pior caso**
+nas métricas (o número não muda) e é contada à parte em `nRefused` por
+competidor (agregado `refused` no `--json`; `decisions show` e NDJSON mostram o
+`nRefused`). Pergunta composta: a recusa invalida só aquela pergunta. No
+juiz, recusa é `failure: "refusal"` e escala (`docs judge`).
+
 Calibração pós-hoc (`fit`): a temperatura por pergunta é ajustada no split
 `calib` (NLL) e os limiares são escolhidos para a precisão-alvo (default 0,95).
 Os números calibrados são medidos **fora** do `calib`. `choice`/`score`
@@ -225,26 +204,52 @@ costumam sair superconfiantes; `noul`, subconfiante.
 A cada ciclo o treino gera variantes das perguntas-alvo e avalia a campeã e as
 variantes no treino inteiro, intercaladas. Uma variante é **promovida** quando:
 
-- o p ajustado (max-T, melhor de K) é ≤ 0,05;
+- o p ajustado (max-T, melhor de K) é ≤ 0,05 (ou ≤ α_k da parada, com `looks`);
 - o ganho é ≥ `minGainPp` (em 1−Brier calibrado por variante, ou em acurácia);
 - a acurácia não cai mais que `maxAccuracyDropPp`;
 - o snapshot do modelo não mudou.
 
-Operadores da v1:
+Operadores (`train.operators`; os 14 com estado em `decisions techniques`):
 
-- `add_examples` (determinístico, grátis): copia casos do **treino** para `examples` da rubrica. Esses casos saem do gate daquele ciclo.
-- `add_not_for`, `describe_option`, `literalize`: proponente LLM (`rewriterModelId`, papel `rewriter`).
+- **Determinísticos (grátis, sem proponente)**: `add_examples` (casos do
+  **treino** na rubrica, ordem rotacionada por seed; saem do gate do ciclo);
+  `project_state` (ablação do `stateView`: tira/trunca um campo, nunca citado
+  nas instruções); `untrusted_guard` (frase oficial de dado não confiável nos
+  campos `untrusted: true`; o `state.untrusted_inert` some);
+  `option_order` (uma variante por rotação restante do `choice`; `keyMap` intacto).
+- **Proponentes (`rewriterModelId`, papel `rewriter`)**: `literalize`,
+  `describe_option`, `add_not_for`, `rename_key` (nomes de conceito; o núcleo
+  grava o `keyMap` de volta ao rótulo canônico — ouro e métricas não mudam),
+  `translate_spec` (andaime em inglês; chaves, `keyMap` e estado intactos).
+- **Política**: `fit_policy` (temperatura + limiares no split `calib`) é o
+  estágio final, não variante.
+- **Adiados**: `structure_rubric`, `add_exit`, `polarity_align`,
+  `rewrite_levels`. `split_binary`/`as_score` mudam o tipo/forma da pergunta e
+  são **só do juiz**: em `train.operators` dá exit 3 ("operador só do juiz").
 
+Os determinísticos vêm antes dos proponentes na sessão. O dossiê do proponente
+traz, além do resumo, **2 casos de treino de cada um dos 3 pares mais confundidos**.
 O **contrato never-break** recusa sem gastar a variante que muda tipo, rótulos,
-nº/ordem de níveis, pergunta de guarda, pergunta congelada ou projeção.
+nº/ordem de níveis, pergunta de guarda, pergunta congelada, campos/untrusted da
+projeção ou cita caminho inexistente.
+
+`train.looks` (opcional; `"auto"`, `"off"` ou lista crescente de casos) liga o
+**gate sequencial** da E2 com o **caso como unidade**: `"auto"` faz 3 paradas
+(1/4, 1/2, 1) ou 4, a 1ª nunca abaixo de 20 casos; cada parada usa o max-T com o
+α_k pré-registrado (FWER 5%) e as guardas de hoje; futilidade (limite superior
+de 95% do ganho de todos abaixo de `minGainPp`) encerra sem gastar α.
+Ausente/`"off"` = gate de hoje. O `--dry-run` de `decisions train` mostra o
+menor ganho detectável com o **ruído medido entre repetições** (flipRate das
+runs gravadas; sem histórico, prior JEV) e recomenda `repeats` e nº de casos.
+`decisions example --mode train` usa `add_examples` + `option_order` + `looks: "auto"`.
 
 No fim vêm a política (T + limiares) ajustada no `calib` e o **holdout
-intocado**: original × campeã, todas as perguntas. O relatório de ciclos
-(`decisions report <sessionId>`) responde três perguntas: quanto melhorou, quanto a
-mudança mexe no custo de USAR (só tokens de ENTRADA, porque a saída é grátis)
-e quanto custou otimizar.
+intocado** (original × campeã, todas as perguntas). `decisions report` responde:
+quanto melhorou, quanto muda o custo de USAR (só tokens de ENTRADA; saída
+grátis) e quanto custou otimizar.
 
-`decisions techniques` mostra o mapa das 19 técnicas de prompt LLM no modo:
+`decisions techniques` mostra os 14 operadores (disponível/adiado/política) e o
+mapa das 19 técnicas de prompt LLM no modo:
 
 - 2 transferem direto (specificity, rubric);
 - 9 mudam de lugar: few-shot vira exemplo dentro da rubrica, contrastive vira
@@ -255,29 +260,17 @@ e quanto custou otimizar.
 
 ## Custo
 
-O `liquid/d1.3-ultra` cobra US$ 0,042 por milhão de tokens de **entrada**; a
-saída é grátis (o preço exato de cada modelo vem de `decisions models`). O
-piso é de ~270–400 tokens por request mesmo com estado vazio, então o número
-de requests pesa mais que o tamanho do estado. Uma run de 200 casos × 2
-definições × 2 reps sai por cerca de US$ 0,03. O custo vem sempre de
-`usage.cost`, somado no mesmo ponto do resto do produto. Um 400 do provedor
-com id de geração fica **pendente** (pode ter sido cobrado), nunca "grátis".
+O `liquid/d1.3-ultra` cobra US$ 0,042/Mtok de **entrada**; a saída é grátis (preço em `decisions models`). O piso é ~270–400 tokens/request mesmo com estado vazio: 200 casos × 2 definições × 2 reps ≈ US$ 0,03. O custo sai sempre de `usage.cost` (mesmo ponto do resto do produto); 400 com id de geração fica **pendente**, nunca "grátis".
 
 ## LGPD e dado pessoal
 
-O estado e as perguntas passam pela cascata de pseudonimização antes do envio,
-em qualquer profundidade. O pré-voo varre os **estados** inteiros, e uma chave
-como `clienteId` não esconde um CPF. Com dado de aparência real a run recusa
-(exit 3): revise e confirme com `--allow-pii`, ou use `piiMode: "synthetic"`.
-Em área sensível (`compliance.area`), o modo de decisões fica **indisponível
-na v1**: a allowlist ZDR do produto não cobre modelos de decisão, e a recusa é
-fail-closed antes de qualquer request.
+O estado e as perguntas passam pela cascata de pseudonimização antes do envio, em qualquer profundidade. O pré-voo varre os **estados** inteiros, e uma chave como `clienteId` não esconde um CPF. Com dado de aparência real a run recusa (exit 3): revise e confirme com `--allow-pii`, ou use `piiMode: "synthetic"`. Em área sensível (`compliance.area`), a allowlist ZDR cobre **chat e modelos de decisão**: o modelo só roda com endpoint ZDR elegível (ex.: `liquid/d1.3-ultra`, `baseten/bison-1`, `perplexity/pplx-decider-v1.2`, `microsoft/microsoft-decision-1.1`) e a requisição sai com `provider: { zdr: true, data_collection: "deny", only: [...], allow_fallbacks: false }`. Ficam **bloqueados** (fail-closed, exit 3): sem endpoint ZDR (`google/gemini-decision-1`), cache implícita/`safety_retention: true` (`openai/gpt-6-luna-decisions`), criador/provedor desconhecido, `:free`/`:batch`, roteador `openrouter/*` e snapshot > 90 dias. Mídia no estado também é recusada em área sensível (não passa pela cascata de PII). `prompt-builder models allowlist --check` mostra as duas modalidades e os liberados por área (`--area saude`).
 
 ## Armadilhas
 
 - **Alias**: um id `~…-latest` muda de snapshot. Fixe a versão (ex.: `liquid/d1.3-ultra`) para calibrar limiares. A run grava `resolvedModels`, e a deriva interrompe o treino.
-- **Rótulo sintético**: o modo MEDE contra ouro. Rótulo gerado por IA cria circularidade (a v1 só aceita casos importados).
-- **pt-BR**: não há avaliação oficial publicada em pt-BR para os modelos de decisão. Os números do seu dataset SÃO a avaliação.
+- **Rótulo sintético**: o modo MEDE contra ouro; rótulo gerado por IA cria circularidade (a v1 só aceita casos importados).
+- **pt-BR**: não há avaliação oficial em pt-BR para modelos de decisão: os números do seu dataset SÃO a avaliação.
 - **Contas, datas e contagens**: são falhas documentadas (jaggedness). Calcule em código e envie o resultado no estado.
 - **`confidence` ≠ probabilidade**: ele decide a banda e nunca entra no ECE.
 
@@ -303,9 +296,9 @@ texto de rubrica.
 
 ## Interop
 
-- `decisions import --from evals.json` lê o formato de eval `[{name, state, questions, expected}]`: a definição sai das próprias perguntas.
-- `decisions export <sessionId> --request -o req.json` produz o `DecisionsRequest` da definição campeã (troque `"<<STATE>>"` pelo estado) para qualquer cliente de `/api/alpha/decisions`.
-- O handoff completo (`decisions export` sem `--request`) leva a política POR PERGUNTA (temperatura + limiares); aplique-a no seu cliente.
+- `decisions import --from evals.json` lê `[{name, state, questions, expected}]`: a definição sai das próprias perguntas.
+- `decisions export <sessionId> --request -o req.json` produz o `DecisionsRequest` da campeã (troque `"<<STATE>>"` pelo estado) para qualquer cliente de `/api/alpha/decisions`.
+- O `decisions export` sem `--request` leva a política POR PERGUNTA (temperatura + limiares) para o seu cliente.
 
 ## MCP
 
@@ -315,8 +308,8 @@ de decisão.
 
 ## Interface web (SPA)
 
-- Em `/new`, o seletor **LLM | Decisões** fica no topo (`/new?tipo=jev` abre direto em Decisões). O formulário tem as mesmas duas superfícies do LLM, guiado em 5 passos e completo. «Importar/Exportar JSON» troca o **mesmo** `jev-config@1` do CLI, sem conversão.
-- O motor roda **na aba**, sem servidor. O `/api/alpha/decisions` tem CORS aberto: o preflight responde 204 com `Access-Control-Allow-Origin: *`, e `X-Generation-Id`/`X-Provider-Name` vêm expostos. As chamadas saem pelo mesmo gateway, com o mesmo limitador, a mesma reserva e o mesmo `usage.cost`. Os records ficam no IndexedDB do navegador (stores `jevRuns`/`jevSessions`/`jevSummaries`). O `Retry-After` de um 429 **não** é exposto pelo CORS: na aba, a proteção é só o limitador AIMD.
-- Com LLM na run (competidor ou proponente), a SPA **exige** o teto de gasto; LLM sem preço no catálogo exige o "sim" do custo mesmo com a faixa baixa (a parte dele sai 0 na estimativa).
-- Quando a aba não alcança o endpoint (rede corporativa, bloqueador, VPN), a run mostra o diagnóstico e o caminho reserva: rodar o mesmo JSON no terminal (`decisions run -c`) e trazer o record com «Histórico → Decisões → Importar do terminal». Esse botão aceita o arquivo de `~/.prompt-builder/jev-runs/` ou `jev-sessions/` e a saída de `decisions show <id> --full --json`. O resumo sem `--full` e records ainda `running` são recusados.
-- Telas: `/jev/runs/<id>` (métricas, calibração, bandas, matriz de confusão, caso a caso, cascata, handoff/cURL), `/jev/training/<id>` (ciclos, gate, diff, política, holdout) e `/jev/training/<id>/report` (relatório de ciclos em Markdown/HTML/JSON).
+- Em `/new`, o seletor **LLM | Decisões** fica no topo (`/new?tipo=jev`); o formulário tem guiado e página completa, e «Importar/Exportar JSON» troca o **mesmo** `jev-config@1` do CLI, sem conversão.
+- O motor roda **na aba**, sem servidor: `/api/alpha/decisions` tem CORS aberto (preflight 204; `X-Generation-Id`/`X-Provider-Name` expostos) e as chamadas saem pelo mesmo gateway/limitador/reserva/`usage.cost`; os records ficam no IndexedDB (`jevRuns`/`jevSessions`/`jevSummaries`). O `Retry-After` de 429 **não** é exposto pelo CORS: na aba só o AIMD protege.
+- Com LLM na run (competidor ou proponente), a SPA **exige** teto de gasto; LLM sem preço exige o "sim" do custo mesmo com a faixa baixa.
+- Sem alcançar o endpoint (VPN, bloqueador, rede corporativa), a tela mostra o diagnóstico e o caminho reserva: rodar o mesmo JSON no terminal (`decisions run -c`) e importar em «Histórico → Decisões → Importar do terminal» (de `~/.prompt-builder/jev-runs/`/`jev-sessions/` ou `decisions show <id> --full --json`; resumo sem `--full` e `running` são recusados).
+- Telas: `/jev/runs/<id>` (métricas, calibração, bandas, confusão, caso a caso, cascata, handoff/cURL), `/jev/training/<id>` (ciclos, gate, diff, política, holdout) e `/jev/training/<id>/report` (relatório de ciclos em Markdown/HTML/JSON).

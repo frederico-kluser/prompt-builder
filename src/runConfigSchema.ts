@@ -14,6 +14,44 @@ import { stageLabelIssues } from './engine/groundTruth.js';
 import { roleConflictField, roleConflictMessage, roleSeparationIssues } from './engine/roleSeparation.js';
 import { testsDirProblem } from './agent/taskSchema.js';
 import { JUDGE_ENGINES, judgeEngineValueMessage } from './engine/judgeEngine.js';
+// J6 — júri de modelos de decisão: schema único do painel/agregação.
+import { juryAggregationSchema, juryPanelSchema } from './engine/judgeJury.js';
+import { judgePolicyRefRunSchema, judgeSpecRefRunSchema } from './engine/judgeSpec/index.js';
+// E2 — paradas pré-registradas: schema único de `sampling.looks`/`spending`.
+import {
+  looksSchema,
+  samplingRunConfigIssue,
+  spendingSchema,
+} from './engine/training/sequentialPolicy.js';
+// E1 — perfil de rigor e ganho-alvo (`rigor`, `sampling.targetDeltaPp`).
+import { rigorProfileSchema, targetDeltaPpSchema } from './engine/rigor.js';
+// E4 — repetições por cenário em train/vary (`sampling.repeats`): schema e
+// recusa compare/agente únicos em src/engine/repeats.ts.
+import { samplingRepeatsConfigIssue, samplingRepeatsSchema } from './engine/repeats.js';
+import {
+  FEATURE_PENDING_CODE,
+  featurePendingMessage,
+  pendingFeatureIssues,
+  type PendingFeatureIssue,
+} from './engine/featureGate.js';
+import {
+  MAX_SCENARIOS_MAX,
+  MAX_SCENARIOS_MIN,
+  SCENARIO_COUNT_ABSOLUTE_MAX,
+  SCENARIO_SAMPLE_SIZE_MAX,
+  SCENARIO_SAMPLE_SIZE_MIN,
+  stageCountIssues,
+  stageCountMessage,
+  type StageCountIssue,
+} from './engine/stageCount.js';
+import { exactHoldoutSpecs, holdoutSpecIssues } from './engine/holdoutPlan.js';
+// E5 — ouro parcial (PPI++): `sampling.estimator` (train recusa) e a isenção
+// da âncora acima de 50 SÓ com `ppi`.
+import { estimatorIssue, filterAnchorIssuesForPpi } from './engine/ppi.js';
+import {
+  CANDIDATES_PER_ITERATION,
+  candidatesPerIterationIssue,
+} from './engine/trainingPolicy.js';
 import type { RunConfig } from './types.js';
 
 // Nivel de esforco de raciocinio (ReasoningLevel de types.ts / REASONING_LEVELS
@@ -191,6 +229,10 @@ const agentSchema = z.object({
 // scenarioSeed. Em customStages o preprocess preenche maxTokens ausente
 // (herda maxOutputTokens); em scenarioSeed o item ja deve trazer maxTokens.
 const stageSpecSchema = z.object({
+  // Id estável do item (a biblioteca o carrega via `toStageSpec`): sem esta
+  // linha o zod o descartava e `runs export` → reimportação falhava no
+  // fail-closed de chave desconhecida (D2: o config exportado reimporta).
+  id: z.string().min(1).optional(),
   question: z.string().min(1),
   productContext: z.string().min(1),
   rubric: z.string().optional(),
@@ -230,6 +272,9 @@ const stageSpecSchema = z.object({
   adversarialCategory: z.string().optional(),
   turnLabel: z.string().optional(),
   basePromptHash: z.string().optional(),
+  // D1: data ISO-8601 do caso real (vem da biblioteca; o D4 usa no split por
+  // data). Aceita no RunConfig cru para `runs export` reimportar sem perda.
+  observedAt: z.string().optional(),
   // A etapa, quando executada por um agente. AUSENTE => a etapa so serve ao
   // runner 'chat'. Em modo agente (config.agent presente) e obrigatorio em toda
   // etapa — o superRefine abaixo exige.
@@ -238,7 +283,11 @@ const stageSpecSchema = z.object({
 
 const baseFields = {
   theme: z.string().min(1),
-  stages: z.number().int().min(1).max(50),
+  // D2: o teto depende da ORIGEM (sintético 50, ancorado até
+  // `sampling.maxScenarios`, absoluto 5000) — a faixa do schema é o teto
+  // absoluto e a regra por origem vive em `stageCountIssues` (abaixo e no
+  // parser). O clamp sintético de defesa continua nos orquestradores.
+  stages: z.number().int().min(1).max(SCENARIO_COUNT_ABSOLUTE_MAX),
   datagenModelId: z.string().min(1),
   // Um ou mais juizes (rodam em paralelo). Aceita tambem o legado judgeModelId
   // (string) via preprocess do runConfigSchema.
@@ -266,7 +315,60 @@ const baseFields = {
   allowPii: z.boolean().optional(),
   // Etapas fornecidas pelo usuario (JSON): pulam o datagen. Quando presentes,
   // `stages` e forcado ao tamanho desta lista (ver preprocess do runConfigSchema).
-  customStages: z.array(stageSpecSchema).min(1).max(50).optional(),
+  customStages: z.array(stageSpecSchema).min(1).max(SCENARIO_COUNT_ABSOLUTE_MAX).optional(),
+  // D2: `sampling.maxScenarios` (51..5000) — teto de cenários ancorados.
+  // E2: `sampling.looks` (paradas pré-registradas: lista crescente | 'auto' |
+  // 'off') e `sampling.spending` ('obf' | 'pocock') — só no modo training
+  // (checagem de modo em `parseRunConfig`).
+  // E1: perfil de rigor (`rapido` | `padrao` | `rigoroso` | `exaustivo`).
+  // Ausente = nada muda; com ele o planejador (engine/rigor) resolve o plano.
+  rigor: rigorProfileSchema.optional(),
+  sampling: z
+    .object({
+      maxScenarios: z
+        .number('maxScenarios deve ser número inteiro')
+        .int('maxScenarios deve ser número inteiro')
+        .min(MAX_SCENARIOS_MIN, `deve ser ao menos ${MAX_SCENARIOS_MIN}`)
+        .max(MAX_SCENARIOS_MAX, `não pode passar de ${MAX_SCENARIOS_MAX}`)
+        .optional(),
+      targetDeltaPp: targetDeltaPpSchema.optional(),
+      looks: looksSchema.optional(),
+      spending: spendingSchema.optional(),
+      repeats: samplingRepeatsSchema.optional(),
+      // E5 — `'classic'` (default) | `'ppi'` (ouro parcial, só compare/vary).
+      estimator: z
+        .enum(['classic', 'ppi'], "sampling.estimator deve ser 'classic' ou 'ppi'")
+        .optional(),
+    })
+    .optional(),
+  // D2: amostragem da biblioteca (já resolvida no CLI; preservada no config
+  // para reprodução). `size` é obrigatório quando o bloco existe.
+  scenarioSample: z
+    .object({
+      size: z
+        .number('size obrigatório (inteiro 1..5000)')
+        .int('size deve ser número inteiro')
+        .min(SCENARIO_SAMPLE_SIZE_MIN, `deve ser ao menos ${SCENARIO_SAMPLE_SIZE_MIN}`)
+        .max(SCENARIO_SAMPLE_SIZE_MAX, `não pode passar de ${SCENARIO_SAMPLE_SIZE_MAX}`),
+      stratifyBy: z
+        .enum(['label', 'dimensionTags', 'tier'], "deve ser 'label', 'dimensionTags' ou 'tier'")
+        .optional(),
+      seed: z.number('seed deve ser número inteiro').int('seed deve ser número inteiro').optional(),
+    })
+    .optional(),
+  // D4 — perfil da biblioteca de origem (`scenarios.from: 'library'`), gravado
+  // pelo CLI/arenaConfig; sobrevive a `runs reproduce`/reimportação do RunConfig.
+  libraryProfile: z.string('libraryProfile deve ser texto').min(1, 'libraryProfile não pode ser vazio').optional(),
+  // E5 — proveniência do ouro no `RunConfig` (preenchida por
+  // `resolveArenaLibrary` com `sampling.estimator: 'ppi'`); sobrevive a
+  // `runs export`/`reprodução` do RunConfig cru.
+  libraryGold: z
+    .object({
+      profile: z.string('libraryGold.profile deve ser texto').min(1, 'libraryGold.profile não pode ser vazio'),
+      sampling: z.enum(['random', 'convenience'], "libraryGold.sampling deve ser 'random' ou 'convenience'").optional(),
+      sampledIds: z.array(z.string().min(1)).optional(),
+    })
+    .optional(),
   // Esforco de raciocinio por papel (competitor/judge/duel/gab/rewriter/datagen);
   // papel ausente = default do pipeline. IMPL-079: juiz/duelo/gabarito deixam de
   // compartilhar o `judge` unico — papel novo sem campo cai no `judge` antigo e,
@@ -341,11 +443,30 @@ const baseFields = {
       autoBand: z.number().min(0).max(1).optional(),
       hitlBand: z.number().min(0).max(1).optional(),
       rubricQuestions: z.boolean().optional(),
+      // J6: júri de 2 a 5 modelos de decisão (primeiro = principal) e agregação
+      // (`unanimous` default | `majority`).
+      panel: juryPanelSchema.optional(),
+      aggregation: juryAggregationSchema.optional(),
+      // J3: definição versionada do juiz (nome embutido ou objeto judge-spec@1;
+      // `{ path }` é lida pelo CLI antes do parse).
+      spec: judgeSpecRefRunSchema.optional(),
+      // J7: política de bandas (default | calibrated | objeto
+      // judge-bench-policy@1 inline; `{ path }` é lida pelo CLI antes do parse).
+      policy: judgePolicyRefRunSchema.optional(),
+      // J8: sombra do juiz (auditoria contínua) — `off` default; `judge-only`
+      // compara o veredito declarado do juiz/júri com o rótulo; `pipeline`
+      // gera o gabarito de IA + cascata inteira e compara o veredito final.
+      shadow: z.enum(['off', 'judge-only', 'pipeline'], "deve ser 'off', 'judge-only' ou 'pipeline'").optional(),
+      shadowRate: z
+        .number('deve ser número')
+        .min(0, 'mínimo 0')
+        .max(1, 'máximo 1')
+        .optional(),
     })
     .strict()
     .optional(),
   // Cenarios importados de pacote JSON (seed); o datagen complementa ate `stages`.
-  scenarioSeed: z.array(stageSpecSchema).max(50).optional(),
+  scenarioSeed: z.array(stageSpecSchema).max(SCENARIO_COUNT_ABSOLUTE_MAX).optional(),
   // Nº de finalistas (melhores por judge-score) que disputam os duelos. 0 = sem finais.
   finalists: z.number().int().min(0).max(12).optional(),
   // Liga/desliga a fase de finais (duelos entre os finalistas, por taxa de vitória).
@@ -447,6 +568,16 @@ const trainingObj = z.object({
   minGain: z.number().min(0).max(100).optional(),
   // Fracao de cenarios reservada p/ holdout (re-score campeao vs controle).
   holdoutRatio: z.number().min(0).max(0.5).optional(),
+  // D4 — holdout pinado/por data/livro-razão (F2 liberado):
+  // { pinned?, by: 'hash' | 'date', maxLooks?, strict? }.
+  holdout: z
+    .object({
+      pinned: z.boolean().optional(),
+      by: z.enum(['hash', 'date']).optional(),
+      maxLooks: z.number().int().min(1).max(100).optional(),
+      strict: z.boolean().optional(),
+    })
+    .optional(),
   // Paciencia do laco (IMPL-051): iteracoes seguidas sem promocao antes de
   // convergir. Default 2 (trainingPolicy) — 1 com veredito ruidoso e anti-patrao.
   patience: z.number().int().min(1).max(5).optional(),
@@ -468,6 +599,27 @@ const trainingObj = z.object({
   // IMPL-065 (R-05:REC-4): piso de itens CURADOS (âncora humana) para declarar
   // campeão. Default 20 — proposta sem fonte (calibrar). 0 = não exige âncora.
   minCuratedItems: z.number().int().min(0).max(1000).optional(),
+  // P1/P2 — fontes de candidatos do treino (`techniques` default | `demos` | `failures`).
+  // E3 liberou `perIteration` (1..24; >6 exige a corrida ligada — regra em
+  // `candidatesPerIterationIssue`); P4 liberou `allocation` ('rotation' default
+  // | 'adaptive') e `techniqueStats` ({ path }, estado entre sessões).
+  candidates: z
+    .object({
+      perIteration: z
+        .number('perIteration deve ser número inteiro')
+        .int('perIteration deve ser número inteiro')
+        .min(CANDIDATES_PER_ITERATION.min, `deve ser ao menos ${CANDIDATES_PER_ITERATION.min}`)
+        .max(CANDIDATES_PER_ITERATION.max, `não pode passar de ${CANDIDATES_PER_ITERATION.max}`)
+        .optional(),
+      sources: z.array(z.enum(['techniques', 'demos', 'failures'])).min(1).optional(),
+      allocation: z.enum(['rotation', 'adaptive']).optional(),
+      techniqueStats: z
+        .object({
+          path: z.string().min(1),
+        })
+        .optional(),
+    })
+    .optional(),
   ...baseFields,
 });
 
@@ -501,11 +653,64 @@ export const runConfigSchema = z
           return s;
         });
       }
+      // D2 — coerência: quando o `scenarioSeed` cobre o alvo, ele é a lista
+      // pinada e `stages` passa a ser o tamanho dela (o orquestrador roda
+      // max(stages, seed); sem isto `config.stages` ficaria com o número
+      // errado nos leitores: runs show, jobManager, runs export e NDJSON).
+      // Com `customStages` presente, ele é quem manda (precedência do motor).
+      if (
+        !(Array.isArray(obj.customStages) && obj.customStages.length > 0) &&
+        Array.isArray(obj.scenarioSeed) &&
+        obj.scenarioSeed.length > 0 &&
+        typeof obj.stages === 'number' &&
+        Number.isFinite(obj.stages) &&
+        obj.scenarioSeed.length >= obj.stages
+      ) {
+        obj.stages = obj.scenarioSeed.length;
+      }
       return obj;
     },
     z.discriminatedUnion('mode', [compareObj, variationObj, trainingObj]),
   )
   .superRefine((cfg, ctx) => {
+    // ---------------------------------------------------- contagem/âncoras (D2)
+    // Teto por origem (sintético 50; ancorado até sampling.maxScenarios, com
+    // teto absoluto 5000) e âncora obrigatória acima de 50. Roda também nas
+    // rotas HTTP (que usam runConfigSchema direto); o CLI usa o MESMO helper
+    // em `parseRunConfig`, antes do zod, para devolver o `code` estável.
+    // E5 — `sampling.estimator: 'ppi'` só em compare/vary (o gate do treino usa
+    // só itens com ouro). Aqui é o backstop das rotas HTTP; o CLI devolve o
+    // `config.estimator_training_only` estável antes do zod.
+    const estimatorErr = estimatorIssue(cfg.mode, cfg.sampling);
+    if (estimatorErr) {
+      ctx.addIssue({ code: 'custom', path: ['sampling', 'estimator'], message: estimatorErr.message });
+    }
+    // E5 — com `sampling.estimator: 'ppi'` a âncora acima de 50 cai; os tetos
+    // (sintético 50 / `sampling.maxScenarios` / absoluto 5000) continuam.
+    for (const issue of filterAnchorIssuesForPpi(cfg.mode, cfg.sampling, stageCountIssues(cfg))) {
+      const caminho =
+        issue.path === 'scenarios.sample.size'
+          ? ['scenarioSample', 'size']
+          : issue.path === 'scenarios'
+            ? ['customStages']
+            : issue.path.split('.');
+      ctx.addIssue({ code: 'custom', path: caminho, message: issue.message });
+    }
+
+    // ------------------------------------------------------- holdout (D4)
+    // `pinned` exige cenários com id; `by:'date'` exige observedAt em todos.
+    // `libraryProfile` sem lista exata = referência à biblioteca (o CLI valida
+    // depois de resolver a seleção em `resolveArenaLibrary`).
+    if (cfg.mode === 'training' && cfg.holdout !== undefined) {
+      const specs = exactHoldoutSpecs(cfg);
+      const defer = Boolean(cfg.libraryProfile && specs === undefined);
+      if (!defer) {
+        for (const issue of holdoutSpecIssues(specs, cfg)) {
+          ctx.addIssue({ code: 'custom', path: ['holdout'], message: issue.message });
+        }
+      }
+    }
+
     // ---------------------------------------------------------- rotulos (IMPL-003)
     // Rotulo esperado CURTO sem `labelSet` e erro de config (R-03b:DEC-4): sem o
     // conjunto de rotulos validos o verificador estrito nao reconhece a resposta
@@ -687,7 +892,21 @@ export const runConfigSchema = z
 
 export type ParseRunConfigResult =
   | { ok: true; config: RunConfig }
-  | { ok: false; error: string; details: z.core.$ZodFlattenedError<unknown> };
+  | {
+      ok: false;
+      error: string;
+      details?: z.core.$ZodFlattenedError<unknown>;
+      /** `config.feature_pending` quando o RunConfig traz campo reservado pela F2. */
+      code?: string;
+      /** Recusas de campos reservados (caminho + task dona), para o envelope do CLI. */
+      pending?: PendingFeatureIssue[];
+      /** D2 — recusas de teto/âncora de cenários (código estável + ids). */
+      stageIssues?: StageCountIssue[];
+      /** D4 — recusa de `training.holdout` com os ids envolvidos (pinar/data). */
+      holdoutIds?: string[];
+      /** D2 — sugestão de correção para o envelope do CLI/MCP. */
+      hint?: string;
+    };
 
 /**
  * Valida um RunConfig e devolve o erro ja ACHATADO em uma mensagem PT-BR — o
@@ -733,8 +952,139 @@ export function agentExecRefusalMessage(fields: readonly string[]): string {
 }
 
 export function parseRunConfig(input: unknown): ParseRunConfigResult {
+  // F2: campo RESERVADO pelo roadmap recusa ANTES do zod (`config.feature_pending`,
+  // exit 3), citando o caminho e a task dona — vale para RunConfig cru e para o
+  // candidato montado pelas flags ocultas (`--rigor`, `--looks`, ...).
+  const pending = pendingFeatureIssues(input, { dialect: 'run' });
+  if (pending.length > 0) {
+    return {
+      ok: false,
+      error: featurePendingMessage(pending),
+      code: FEATURE_PENDING_CODE,
+      pending,
+    };
+  }
+  // D2 — teto por origem/âncora: o CLI precisa do `code` estável
+  // (`config.scenarios_not_anchored`, `config.synthetic_stage_cap`,
+  // `config.scenarios_cap`); o schema também valida (rotas HTTP), mas o zod
+  // não carrega o código. A checagem aqui é a MESMA função pura.
+  // E5 — `sampling.estimator: 'ppi'` no treino → exit 3 com code estável ANTES
+  // do zod (como E2/E3/D4); `ppi` em compare/vary é aceito.
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const cru = input as Record<string, unknown>;
+    const modo = typeof cru.mode === 'string' ? cru.mode : 'compare';
+    const estimatorErr = estimatorIssue(modo, cru.sampling);
+    if (estimatorErr) {
+      return { ok: false, error: estimatorErr.message, code: estimatorErr.code, hint: estimatorErr.hint };
+    }
+  }
+  // E5 — `ppi` isenta a âncora acima de 50 (itens sem ouro julgados contra
+  // gabarito de IA); os tetos de cenário continuam.
+  const issues = filterAnchorIssuesForPpi(
+    (input as { mode?: unknown } | undefined)?.mode,
+    (input as { sampling?: unknown } | undefined)?.sampling,
+    stageCountIssues(input as Parameters<typeof stageCountIssues>[0]),
+  );
+  if (issues.length > 0) {
+    return {
+      ok: false,
+      error: stageCountMessage(issues),
+      code: issues[0]!.code,
+      stageIssues: issues,
+      ...(issues[0]!.hint ? { hint: issues[0]!.hint } : {}),
+    };
+  }
+  // D4 — `training.holdout`: pinned exige cenários com id; by:'date' exige
+  // observedAt em todos. Pré-checagem ANTES do zod para devolver o `code`
+  // estável (como D2/E2 acima); o schema repete a guarda para as rotas HTTP.
+  if (
+    input &&
+    typeof input === 'object' &&
+    !Array.isArray(input) &&
+    (input as Record<string, unknown>).holdout !== undefined
+  ) {
+    const cru = input as Record<string, unknown>;
+    if (cru.mode !== undefined && cru.mode !== 'training') {
+      return {
+        ok: false,
+        error: 'training.holdout é só do modo training (compare/variation não têm holdout).',
+        code: 'holdout.only_training',
+      };
+    }
+    const specs = exactHoldoutSpecs(cru as Parameters<typeof exactHoldoutSpecs>[0]);
+    const defer = typeof cru.libraryProfile === 'string' && specs === undefined;
+    if (!defer) {
+      const issue = holdoutSpecIssues(specs, {
+        ...(typeof cru.holdoutRatio === 'number' ? { holdoutRatio: cru.holdoutRatio } : {}),
+        holdout: cru.holdout as never,
+      })[0];
+      if (issue) {
+        return { ok: false, error: issue.message, code: issue.code, ...(issue.ids.length ? { holdoutIds: issue.ids } : {}) };
+      }
+    }
+  }
+  // E3 — `candidates.perIteration` só existe no treino. Pré-checagem ANTES do
+  // zod para devolver o `code` estável mesmo num compare cru (o schema não tem
+  // `candidates` nos outros modos e o campo sumiria no strip).
+  if (
+    input &&
+    typeof input === 'object' &&
+    !Array.isArray(input) &&
+    (input as Record<string, unknown>).candidates !== undefined
+  ) {
+    const cru = input as Record<string, unknown>;
+    const modo = typeof cru.mode === 'string' ? cru.mode : 'compare';
+    if (modo !== 'training') {
+      return {
+        ok: false,
+        error:
+          '"candidates.perIteration" só vale no modo training — compare/vary não elegem candidatos por iteração.',
+        code: 'config.candidates_training_only',
+        hint: 'Remova `candidates` (ou rode no modo training).',
+      };
+    }
+  }
   const parsed = runConfigSchema.safeParse(input);
-  if (parsed.success) return { ok: true, config: parsed.data as RunConfig };
+  if (parsed.success) {
+    const cfg = parsed.data as RunConfig;
+    // E2: `sampling.looks`/`spending` são do gate sequencial do TREINO; em
+    // compare/vary ainda não há parada (E6) — recusar é melhor que engolir.
+    const samplingIssue = samplingRunConfigIssue(cfg.mode, cfg.sampling as never);
+    if (samplingIssue) {
+      return {
+        ok: false,
+        error: samplingIssue.message,
+        code: samplingIssue.code,
+        ...(samplingIssue.hint ? { hint: samplingIssue.hint } : {}),
+      };
+    }
+    // E4 — `sampling.repeats`: compare recusa citando o `repeats` (1..3) do
+    // compare; com `agent` (repetições próprias em agent.repetitions) também.
+    const repeatsIssue = samplingRepeatsConfigIssue({
+      mode: cfg.mode,
+      repeats: cfg.sampling?.repeats,
+      agent: (cfg as { agent?: unknown }).agent,
+    });
+    if (repeatsIssue) {
+      return {
+        ok: false,
+        error: repeatsIssue.message,
+        code: repeatsIssue.code,
+        hint: repeatsIssue.hint,
+      };
+    }
+    // E3 — `candidates.perIteration` acima de 6 só com a corrida ligada.
+    const candidatesIssue = candidatesPerIterationIssue(cfg.mode, cfg.candidates, cfg.sampling);
+    if (candidatesIssue) {
+      return {
+        ok: false,
+        error: candidatesIssue.message,
+        code: candidatesIssue.code,
+        ...(candidatesIssue.hint ? { hint: candidatesIssue.hint } : {}),
+      };
+    }
+    return { ok: true, config: cfg };
+  }
 
   const flat = parsed.error.flatten();
   const campos = Object.entries(flat.fieldErrors)

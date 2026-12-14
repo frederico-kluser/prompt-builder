@@ -122,11 +122,29 @@ describe('IMPL-067 (2) — métrica/barreira no pickWinner', () => {
     expect(input.allowedTexts).toContain(BASE);
   });
 
-  it('os DOIS trainers passam o corpus da run de seleção ao pickWinner', () => {
+  it('o ponto ÚNICO do gate passa o corpus da run de seleção ao pickWinner (e os dois trainers usam esse ponto)', () => {
+    // F4 (costuras do treinador): o gate de promoção saiu dos dois trainers e
+    // virou fonte única em `src/engine/training/selection.ts` — a política
+    // `fixed-n` (e as sequenciais) o executam, e os dois trainers consomem a
+    // MESMA costura via `selectionPolicy.decide(...)` (o web pelo shim
+    // `web/src/engine/training.ts`). Não há um segundo `pickWinner` desprotegido
+    // nos trainers: a guarda de contaminação vale para qualquer fonte/política.
     const ROOT = fileURLToPath(new URL('..', import.meta.url));
+    const ler = (rel: string): string => readFileSync(path.join(ROOT, rel), 'utf8');
+    const selection = ler('src/engine/training/selection.ts');
+    expect(selection, 'selection.ts passa o corpus ao pickWinner').toMatch(
+      /contamination:\s*contaminationInputFromRun\(/,
+    );
+    expect(selection, 'selection.ts mantém a guarda de segurança').toMatch(/safety:\s*safetyInputFromRun\(/);
+    expect(selection, 'selection.ts é quem chama pickWinner').toMatch(/\bpickWinner\(/);
+    // O shim do web re-exporta a fonte única (não há uma 2ª cópia do gate).
+    expect(ler('web/src/engine/training.ts')).toContain("from '../../../src/engine/training/index.js'");
+    // A política default `fixed-n` decide pelo gate único.
+    expect(ler('src/engine/training/policies/fixedN.ts')).toMatch(/evaluateSelectionGate\(/);
     for (const rel of ['src/trainer.ts', 'web/src/engine/trainer.ts']) {
-      const fonte = readFileSync(path.join(ROOT, rel), 'utf8');
-      expect(fonte, rel).toMatch(/contamination:\s*contaminationInputFromRun\(selRun, controlId\)/);
+      const fonte = ler(rel);
+      expect(fonte, `${rel} usa a costura da política de seleção`).toMatch(/selectionPolicy\.decide\(/);
+      expect(fonte, `${rel} não pode ter um pickWinner paralelo sem contaminação`).not.toMatch(/\bpickWinner\s*\(/);
     }
   });
 });

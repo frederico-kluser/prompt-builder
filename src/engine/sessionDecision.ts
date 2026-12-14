@@ -17,6 +17,11 @@
 // - `sessionRecommendationOf`: o veredito de recomendação com recusa honesta
 //   (IMPL-046) — o MESMO objeto em `sessions show`/`winner` e na TrainingView,
 //   com os braços rotulados (nunca o id interno `holdout-control`).
+// - `sessionOutcomeOf`/`sessionOutcomeText` (E1): sessão SEM promoção com
+//   plano de rigor e ganho-alvo. P(validar) planejada ≥ 80% ⇒ "sem ganho
+//   detectável acima de X pp (poder 80%)" (`outcome: 'no-detectable-gain'`);
+//   abaixo de 80% ⇒ "sem poder para concluir", com quanto dado faltaria.
+//   Sem plano/alvo, nada muda (undefined — o texto de `main`).
 
 import {
   holdoutConfirmationText,
@@ -30,18 +35,39 @@ import {
   type RecommendationDecision,
   type SignificanceWithOrigin,
 } from '../stats.js';
-import type { HoldoutSkipReason } from '../types.js';
+import type { HoldoutSkipReason, RigorPlan, SessionOutcome } from '../types.js';
 import { TRAINING_PATIENCE } from './trainingPolicy.js';
+
+/** Poder-alvo do desfecho "sem ganho detectável" (ROADMAP §3/§7 E1). */
+export const SESSION_OUTCOME_POWER = 0.8;
 
 /** O que as decisões de sessão leem do SessionRecord (subconjunto estrutural). */
 export interface SessionDecisionInput {
-  holdout?: { n: number; gain: number; regressed: boolean } | null;
+  holdout?: {
+    n: number;
+    gain: number;
+    regressed: boolean;
+    /** D4 — consultas ao holdout, p exigido (strict) e reuso. */
+    looks?: number;
+    reused?: boolean;
+    pRequired?: number;
+    maxLooks?: number;
+    strict?: boolean;
+  } | null;
   holdoutSkipped?: boolean;
   holdoutSkipReason?: HoldoutSkipReason;
   stoppedReason?: string | null;
   budgetExhausted?: boolean;
   significance?: SignificanceWithOrigin | null;
   pairing?: { source: 'holdout' | 'training'; controlId?: string; championId?: string } | null;
+  /** E1 — plano de rigor resolvido (ausente em sessões sem `rigor`). */
+  plan?: RigorPlan | null;
+  /** E1 — desfecho gravado pelo treinador (tem prioridade sobre a derivação). */
+  outcome?: SessionOutcome | null;
+  /** true/false quando o chamador sabe se houve promoção; ausente = deriva do gate. */
+  promoted?: boolean;
+  /** E1 — iterações gravadas; `gate.decision === 'promoted'` indica promoção. */
+  bestPromptByIteration?: readonly { gate?: { decision?: string } }[];
 }
 
 /**
@@ -85,6 +111,12 @@ export function sessionConfirmationText(s: SessionDecisionInput): string {
     const sig = s.significance;
     return holdoutConfirmationText(s.holdout.n, {
       strength: holdoutStrength(s.holdout.n),
+      // D4 — strict exige p ≤ 0,05/maxLooks; acima de maxLooks é holdout
+      // reusado. Ausentes (record antigo) = comportamento de hoje (α=0,05).
+      ...(s.holdout.pRequired !== undefined ? { pRequired: s.holdout.pRequired } : {}),
+      ...(s.holdout.reused !== undefined ? { reused: s.holdout.reused } : {}),
+      ...(s.holdout.looks !== undefined ? { looks: s.holdout.looks } : {}),
+      ...(s.holdout.maxLooks !== undefined ? { maxLooks: s.holdout.maxLooks } : {}),
       outcome: {
         regressed: s.holdout.regressed,
         gainPp: s.holdout.gain,
@@ -169,4 +201,72 @@ export function reevalRunIdsOf(s: {
     if (rid) ids.add(rid);
   }
   return [...ids];
+}
+
+// ---------------------------------------------------------------------------
+// E1 — resultado da sessão sem promoção com plano de rigor
+// ---------------------------------------------------------------------------
+
+/** `2` / `2,5` — p.p. em texto PT-BR (sem decimal desnecessário). */
+function fmtPpOutcome(x: number): string {
+  const r = Math.round(x * 10) / 10;
+  return Number.isInteger(r) ? String(r) : r.toFixed(1).replace('.', ',');
+}
+
+const pctOutcome = (x: number): string => `${Math.round(x * 100)}%`;
+
+/**
+ * Desfecho de uma sessão SEM promoção quando havia plano de rigor com
+ * ganho-alvo. O gravado (`outcome`) vence; em record sem o campo, deriva da
+ * P(validar) planejada — mas NUNCA marca como "sem ganho" uma sessão que
+ * promoveu (gate `decision: 'promoted'` ou `promoted: true`).
+ */
+export function sessionOutcomeOf(s: SessionDecisionInput): SessionOutcome | undefined {
+  if (s.outcome === 'no-detectable-gain' || s.outcome === 'insufficient-power') return s.outcome;
+  const plan = s.plan;
+  if (!plan || plan.targetDeltaPp === null || plan.targetDeltaPp === undefined) return undefined;
+  const p = plan.probability?.pValidated;
+  if (typeof p !== 'number' || !Number.isFinite(p)) return undefined;
+  if (s.promoted === true) return undefined;
+  if (s.promoted === undefined) {
+    const promoveu = (s.bestPromptByIteration ?? []).some((it) => it.gate?.decision === 'promoted');
+    if (promoveu) return undefined;
+  }
+  return p >= SESSION_OUTCOME_POWER ? 'no-detectable-gain' : 'insufficient-power';
+}
+
+/**
+ * Texto do desfecho (PT-BR, uma frase; CLI/UI/handoff leem a MESMA).
+ *
+ * - `no-detectable-gain`: "sem ganho detectável acima de X pp (poder 80%)";
+ * - `insufficient-power`: "sem poder para concluir: ...; faltam N cenários
+ *   (N=Y para 80% de poder)" — `Needed`/`n` vêm do plano (simulação F1).
+ */
+export function sessionOutcomeText(s: SessionDecisionInput): string | undefined {
+  const outcome = sessionOutcomeOf(s);
+  if (!outcome) return undefined;
+  const plan = s.plan;
+  const target = plan?.targetDeltaPp ?? null;
+  const p = plan?.probability?.pValidated ?? null;
+  const targetPower = plan?.probability?.targetPower ?? SESSION_OUTCOME_POWER;
+  const needed = plan?.shortfall?.neededScenarios ?? plan?.probability?.neededScenarios ?? null;
+  const n = plan?.scenarios?.total ?? plan?.probability?.n ?? null;
+  const x = target !== null ? fmtPpOutcome(target) : '—';
+  if (outcome === 'no-detectable-gain') {
+    return `sem ganho detectável acima de ${x} pp (poder ${pctOutcome(targetPower)})`;
+  }
+  const partes: string[] = [
+    p !== null ? `P(validar)=${pctOutcome(p)} para +${x} pp (abaixo de ${pctOutcome(targetPower)})` : `P(validar) abaixo de ${pctOutcome(targetPower)} para +${x} pp`,
+  ];
+  if (n !== null) partes.push(`com ${n} cenário(s)`);
+  if (needed !== null) {
+    partes.push(
+      n !== null && needed > n
+        ? `faltam ${needed - n} cenário(s) (N=${needed} para ${pctOutcome(targetPower)} de poder)`
+        : `seriam necessários ${needed} cenário(s) para ${pctOutcome(targetPower)} de poder`,
+    );
+  } else {
+    partes.push('nem com 5.000 cenários o alvo fica certificável');
+  }
+  return `sem poder para concluir: ${partes.join('; ')}`;
 }

@@ -20,15 +20,20 @@ const DB_NAME = 'prompt-builder';
 // transação por `web/src/jev/store.ts`).
 // v4: benchmark de visão — 'visionRuns' e 'visionSummaries' (records do
 // `src/engine/vision/` + resumo da lista, gravados por `web/src/vision/store.ts`).
+// v5 (D3): runs grandes — 'runResponses' (sidecar NDJSON `run-responses@1` por
+// run, gravado junto do record em `web/src/engine/storage.ts`; o record fica
+// enxuto com veredito/hashes/métricas). O upgrade não toca as stores antigas:
+// o loop abaixo só cria as que faltam (prompts, jev*, vision* preservados).
 // O upgrade de clientes existentes já está coberto: o onupgradeneeded itera
 // STORES e cria apenas as stores que faltam, então quem vem da v1/v2/v3 ganha
 // as stores novas sem perder os dados das demais.
-export const DB_VERSION = 4;
+export const DB_VERSION = 5;
 export const STORES = [
   'runs',
   'sessions',
   'runSummaries',
   'sessionSummaries',
+  'runResponses',
   'prompts',
   'jevRuns',
   'jevSessions',

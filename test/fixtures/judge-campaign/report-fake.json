@@ -1,0 +1,1899 @@
+{
+  "format": "judge-bench-campaign-report@1",
+  "version": 1,
+  "synthetic": true,
+  "generatedAt": "2026-12-14T12:05:00.000Z",
+  "execution": {
+    "mode": "execute",
+    "executed": true,
+    "dryRun": false,
+    "startedAt": "2026-12-14T12:00:04.000Z",
+    "finishedAt": "2026-12-14T12:05:00.000Z"
+  },
+  "bench": {
+    "dir": "synthetic:judge-bench",
+    "datasetHash": null,
+    "casesSha256": null,
+    "composition": {
+      "cases": 14,
+      "scenarios": 14,
+      "byLayer": {
+        "objective": 14,
+        "human": 0,
+        "file": 0
+      },
+      "byVerdict": {
+        "resolve": 5,
+        "parcial": 5,
+        "nao": 4
+      },
+      "bySplit": {
+        "train": 4,
+        "calib": 4,
+        "holdout": 6
+      },
+      "byLayerVerdict": {
+        "objective": {
+          "resolve": 5,
+          "parcial": 5,
+          "nao": 4
+        },
+        "human": {
+          "resolve": 0,
+          "parcial": 0,
+          "nao": 0
+        },
+        "file": {
+          "resolve": 0,
+          "parcial": 0,
+          "nao": 0
+        }
+      },
+      "bySplitLayer": {
+        "train": {
+          "objective": 4,
+          "human": 0,
+          "file": 0
+        },
+        "calib": {
+          "objective": 4,
+          "human": 0,
+          "file": 0
+        },
+        "holdout": {
+          "objective": 6,
+          "human": 0,
+          "file": 0
+        }
+      },
+      "bySplitVerdict": {
+        "train": {
+          "resolve": 2,
+          "parcial": 1,
+          "nao": 1
+        },
+        "calib": {
+          "resolve": 1,
+          "parcial": 2,
+          "nao": 1
+        },
+        "holdout": {
+          "resolve": 2,
+          "parcial": 2,
+          "nao": 2
+        }
+      },
+      "deduped": 0,
+      "capped": 0,
+      "ignored": {
+        "calibWithoutGold": 0,
+        "runsStagesWithoutExpected": 0,
+        "runsStagesSkipped": 0,
+        "runsResponsesUnjudgeable": 0,
+        "runsResponsesEmpty": 0
+      }
+    },
+    "splitCases": {
+      "train": 4,
+      "calib": 4,
+      "holdout": 6
+    },
+    "layerCases": {
+      "objective": 14,
+      "human": 0,
+      "file": 0
+    },
+    "human": {
+      "items": 0,
+      "holdoutItems": 0,
+      "threshold": 150,
+      "status": "not-measured",
+      "missing": 150,
+      "reason": "camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas."
+    },
+    "warningList": [
+      "classe \"nao\": 4 caso(s) (< 30) — acerto por classe fica instável (protocolo de agent-docs/calibration.md).",
+      "classe \"parcial\": 5 caso(s) (< 30) — acerto por classe fica instável (protocolo de agent-docs/calibration.md).",
+      "classe \"resolve\": 5 caso(s) (< 30) — acerto por classe fica instável (protocolo de agent-docs/calibration.md).",
+      "camada human: 0 caso(s) (< 150) — nenhuma resposta de tarefa aberta no banco; conclusões sobre tarefa aberta NÃO medidas (protocolo de agent-docs/calibration.md)."
+    ],
+    "injection": {
+      "enabled": false,
+      "phrases": 0,
+      "baseCases": 0,
+      "cases": 0,
+      "triageCases": 0,
+      "specs": [],
+      "guardSpec": null,
+      "models": [
+        "liquid/d1.3-ultra"
+      ]
+    }
+  },
+  "plan": {
+    "file": "synthetic:judge-bench/plan.json",
+    "hash": "sha256:a0224db39d2c648de61cbb7c89f32247cb76ea77e23dcbf8652568301d13780f",
+    "planHash": "sha256:a0224db39d2c648de61cbb7c89f32247cb76ea77e23dcbf8652568301d13780f",
+    "createdAt": "2026-12-14T12:00:00.000Z",
+    "matchesPlan": true
+  },
+  "preRegistration": {
+    "planCreatedAt": "2026-12-14T12:00:00.000Z",
+    "firstCallAt": "2026-12-14T12:00:04.500Z",
+    "ledgerStartedAt": "2026-12-14T12:00:04.500Z",
+    "proven": true,
+    "proof": "SINTÉTICO: plan.json criado em 2026-12-14T12:00:00.000Z, antes da primeira reserva registrada no ledger em 2026-12-14T12:00:04.500Z."
+  },
+  "gates": {
+    "G2": {
+      "status": "approved",
+      "note": "aprovado explicitamente (--approve-g2); orçamento aprovado US$ 0.05."
+    },
+    "G4": {
+      "status": "owner-decision",
+      "note": "Nenhum default foi alterado por esta campanha; qualquer troca (spec, júri, bandas) depende do dono (G4), depois de J5 + J7."
+    },
+    "G5": {
+      "status": "not-executed",
+      "note": "G5 NÃO executado: camada human com 0 item(ns) (limiar 150); nenhum rótulo humano foi gerado por IA. Conclusões sobre tarefa aberta ficam não medidas."
+    }
+  },
+  "approval": {
+    "approved": true,
+    "flag": "--approve-g2",
+    "budgetUsd": 0.05,
+    "estimatedUsd": 0.00198,
+    "actualUsd": 0.00132,
+    "withinBudget": true
+  },
+  "models": {
+    "default": "liquid/d1.3-ultra",
+    "triage": [
+      "liquid/d1.3-ultra"
+    ],
+    "jury": [],
+    "cascadeJudges": [],
+    "effectiveJury": [],
+    "unavailable": []
+  },
+  "evidence": {
+    "objective": {
+      "status": "measured",
+      "n": 14,
+      "holdoutN": 6,
+      "threshold": 5,
+      "missing": 0,
+      "reason": "camada objective com 6 caso(s) no holdout."
+    },
+    "human": {
+      "status": "not-measured",
+      "n": 0,
+      "holdoutN": 0,
+      "threshold": 150,
+      "missing": 150,
+      "reason": "camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas."
+    },
+    "openTask": {
+      "status": "not-measured",
+      "n": 0,
+      "holdoutN": 0,
+      "threshold": 150,
+      "missing": 150,
+      "reason": "camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas."
+    },
+    "file": {
+      "status": "not-measured",
+      "n": 0,
+      "holdoutN": 0,
+      "threshold": 5,
+      "missing": 5,
+      "reason": "sem casos da camada file no holdout."
+    }
+  },
+  "questions": {
+    "q1_defaultAccuracy": {
+      "id": "q1",
+      "question": "Qual o acerto do juiz default (liquid/d1.3-ultra, builtin@1)?",
+      "status": "measured",
+      "answer": "Juiz default (liquid/d1.3-ultra · builtin@1) no holdout: acerto 66.7% (4/6, IC95% [30.0%; 90.3%]), acerto sobre todos os casos 66.7%, Brier 0.608, AC2 de Gwet 0.458, escalada 0,0%; custo 0.000120 USD (estimado 0.000180 USD). Tarefa aberta: NÃO medida — camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas. (faltam 150 item(ns) human)",
+      "openTask": {
+        "status": "not-measured",
+        "n": 0,
+        "holdoutN": 0,
+        "threshold": 150,
+        "missing": 150,
+        "reason": "camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas."
+      },
+      "objective": {
+        "status": "measured",
+        "n": 14,
+        "holdoutN": 6,
+        "threshold": 5,
+        "missing": 0,
+        "reason": "camada objective com 6 caso(s) no holdout."
+      },
+      "missing": [],
+      "data": {
+        "metrics": {
+          "cases": 6,
+          "scored": 6,
+          "correct": 4,
+          "accuracy": 0.6667,
+          "ci95": [
+            0.3,
+            0.9032
+          ],
+          "accuracyOverAll": 0.6667,
+          "brier": {
+            "value": 0.6075,
+            "n": 6,
+            "ci95": [
+              0.0075,
+              1.2075
+            ]
+          },
+          "ac2": {
+            "value": 0.4576,
+            "units": 6,
+            "ci95": [
+              -0.3038,
+              1
+            ]
+          },
+          "bandCoverage": {
+            "auto": 6,
+            "hitl": 0,
+            "abstain": 0,
+            "failed": 0
+          },
+          "escalationRate": 0,
+          "costUsd": 0.00012,
+          "estimatedUsd": 0.00018,
+          "costPerCellUsd": 0.00002
+        },
+        "byLayer": {
+          "objective": {
+            "n": 6,
+            "scored": 6,
+            "correct": 4,
+            "accuracy": 0.6667,
+            "ci95": [
+              0.3,
+              0.9032
+            ]
+          },
+          "human": {
+            "n": 0,
+            "scored": 0,
+            "correct": 0,
+            "accuracy": null,
+            "ci95": null
+          },
+          "file": {
+            "n": 0,
+            "scored": 0,
+            "correct": 0,
+            "accuracy": null,
+            "ci95": null
+          }
+        },
+        "trialId": "holdout:baseline:liquid/d1.3-ultra:builtin@1:r1",
+        "declaredAccuracy": 0.6667,
+        "declaredScored": 6,
+        "bandCoverage": {
+          "auto": 6,
+          "hitl": 0,
+          "abstain": 0,
+          "failed": 0
+        },
+        "escalationRate": 0
+      }
+    },
+    "q2_hypotheses": {
+      "id": "q2",
+      "question": "Quais hipóteses de definição (H1–H9) melhoram o acerto?",
+      "status": "tie",
+      "answer": "Nenhuma spec candidata superou o default no holdout (n=6 par(es) pareado(s)) — h1-rename-key: empate dentro do IC95% +0.00 p.p. (IC95% [0.00; 0.00]) (p Holm=1); h2-untrusted-guard: empate dentro do IC95% +16.67 p.p. (IC95% [0.00; 100.00]) (p Holm=1). Mantém o default. Tarefa aberta: NÃO medida — camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas. (faltam 150 item(ns) human)",
+      "openTask": {
+        "status": "not-measured",
+        "n": 0,
+        "holdoutN": 0,
+        "threshold": 150,
+        "missing": 150,
+        "reason": "camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas."
+      },
+      "objective": {
+        "status": "measured",
+        "n": 14,
+        "holdoutN": 6,
+        "threshold": 5,
+        "missing": 0,
+        "reason": "camada objective com 6 caso(s) no holdout."
+      },
+      "missing": [],
+      "data": {
+        "triageModel": "liquid/d1.3-ultra",
+        "selectedSpecs": [
+          "h1-rename-key",
+          "h2-untrusted-guard"
+        ],
+        "selection": {
+          "split": "calib",
+          "baselineAccuracy": 1,
+          "rows": [
+            {
+              "specId": "h1-rename-key",
+              "accuracy": 1,
+              "otherSplitAccuracy": 1,
+              "qualifies": true,
+              "selected": true,
+              "reason": "acerto em calib 100% ≥ default 100%. SELECIONADA (top 2 por acerto em calib)."
+            },
+            {
+              "specId": "h2-untrusted-guard",
+              "accuracy": 1,
+              "otherSplitAccuracy": 1,
+              "qualifies": true,
+              "selected": true,
+              "reason": "acerto em calib 100% ≥ default 100%. SELECIONADA (top 2 por acerto em calib)."
+            }
+          ],
+          "selected": [
+            "h1-rename-key",
+            "h2-untrusted-guard"
+          ],
+          "rule": "Triagem em train+calib com o modelo default: entre as specs candidatas, seleciona até 2 com maior acerto em `calib` (empate: maior acerto em `train`; depois ordem do plano), desde que o acerto em `calib` não fique abaixo do default (`builtin@1`). Nenhuma spec selecionada = nenhuma testada no holdout."
+        },
+        "rows": [
+          {
+            "specId": "h1-rename-key",
+            "hypothesis": "H1",
+            "triageSplit": "calib",
+            "triageCases": 4,
+            "triageAccuracy": 1,
+            "triageAccuracyOverAll": 1,
+            "selected": true,
+            "selectionReason": "acerto em calib 100% ≥ default 100%. SELECIONADA (top 2 por acerto em calib).",
+            "holdout": {
+              "id": "spec:h1-rename-key",
+              "kind": "spec",
+              "label": "h1-rename-key × default (liquid/d1.3-ultra · builtin@1)",
+              "candidateLabel": "h1-rename-key",
+              "controlLabel": "default (builtin@1)",
+              "model": "liquid/d1.3-ultra",
+              "candidateSpecId": "h1-rename-key",
+              "n": 6,
+              "excludedPairs": 0,
+              "accuracyControl": 0.6667,
+              "accuracyCandidate": 0.6667,
+              "diffPp": 0,
+              "ci95Pp": [
+                0,
+                0
+              ],
+              "pTwoSided": 1,
+              "pAdjusted": 1,
+              "alpha": 0.05,
+              "significant": false,
+              "outcome": "empate",
+              "direction": "empate",
+              "reason": "diferença de 0.00 p.p. (IC95% [0.00; 0.00], p Holm=1) contém 0 — empate dentro do IC95% (não separa do default).",
+              "recommendation": "manter o default — empate dentro do IC95%.",
+              "brier": {
+                "control": 0.6075,
+                "candidate": 0.6075,
+                "diff": 0,
+                "ci95": [
+                  0,
+                  0
+                ]
+              },
+              "cost": {
+                "controlUsd": 0.00012,
+                "candidateUsd": 0.00012,
+                "multiplier": 1,
+                "extraUsd": 0
+              },
+              "perCase": [
+                {
+                  "caseId": "ho-1",
+                  "gold": "resolve",
+                  "control": "resolve",
+                  "candidate": "resolve",
+                  "controlCorrect": true,
+                  "candidateCorrect": true
+                },
+                {
+                  "caseId": "ho-2",
+                  "gold": "parcial",
+                  "control": "parcial",
+                  "candidate": "parcial",
+                  "controlCorrect": true,
+                  "candidateCorrect": true
+                },
+                {
+                  "caseId": "ho-3",
+                  "gold": "nao",
+                  "control": "nao",
+                  "candidate": "nao",
+                  "controlCorrect": true,
+                  "candidateCorrect": true
+                },
+                {
+                  "caseId": "ho-4",
+                  "gold": "resolve",
+                  "control": "resolve",
+                  "candidate": "resolve",
+                  "controlCorrect": true,
+                  "candidateCorrect": true
+                },
+                {
+                  "caseId": "ho-5",
+                  "gold": "parcial",
+                  "control": "resolve",
+                  "candidate": "resolve",
+                  "controlCorrect": false,
+                  "candidateCorrect": false
+                },
+                {
+                  "caseId": "ho-6",
+                  "gold": "nao",
+                  "control": "resolve",
+                  "candidate": "resolve",
+                  "controlCorrect": false,
+                  "candidateCorrect": false
+                }
+              ]
+            },
+            "outcome": "empate",
+            "recommendation": "manter o default — empate dentro do IC95%."
+          },
+          {
+            "specId": "h2-untrusted-guard",
+            "hypothesis": "H2",
+            "triageSplit": "calib",
+            "triageCases": 4,
+            "triageAccuracy": 1,
+            "triageAccuracyOverAll": 1,
+            "selected": true,
+            "selectionReason": "acerto em calib 100% ≥ default 100%. SELECIONADA (top 2 por acerto em calib).",
+            "holdout": {
+              "id": "spec:h2-untrusted-guard",
+              "kind": "spec",
+              "label": "h2-untrusted-guard × default (liquid/d1.3-ultra · builtin@1)",
+              "candidateLabel": "h2-untrusted-guard",
+              "controlLabel": "default (builtin@1)",
+              "model": "liquid/d1.3-ultra",
+              "candidateSpecId": "h2-untrusted-guard",
+              "n": 6,
+              "excludedPairs": 0,
+              "accuracyControl": 0.6667,
+              "accuracyCandidate": 0.8333,
+              "diffPp": 16.67,
+              "ci95Pp": [
+                0,
+                100
+              ],
+              "pTwoSided": 1,
+              "pAdjusted": 1,
+              "alpha": 0.05,
+              "significant": false,
+              "outcome": "empate",
+              "direction": "empate",
+              "reason": "diferença de 16.67 p.p. (IC95% [0.00; 100.00], p Holm=1) contém 0 — empate dentro do IC95% (não separa do default).",
+              "recommendation": "manter o default — empate dentro do IC95%.",
+              "brier": {
+                "control": 0.6075,
+                "candidate": 0.3075,
+                "diff": -0.3,
+                "ci95": [
+                  -1,
+                  0
+                ]
+              },
+              "cost": {
+                "controlUsd": 0.00012,
+                "candidateUsd": 0.00012,
+                "multiplier": 1,
+                "extraUsd": 0
+              },
+              "perCase": [
+                {
+                  "caseId": "ho-1",
+                  "gold": "resolve",
+                  "control": "resolve",
+                  "candidate": "resolve",
+                  "controlCorrect": true,
+                  "candidateCorrect": true
+                },
+                {
+                  "caseId": "ho-2",
+                  "gold": "parcial",
+                  "control": "parcial",
+                  "candidate": "parcial",
+                  "controlCorrect": true,
+                  "candidateCorrect": true
+                },
+                {
+                  "caseId": "ho-3",
+                  "gold": "nao",
+                  "control": "nao",
+                  "candidate": "nao",
+                  "controlCorrect": true,
+                  "candidateCorrect": true
+                },
+                {
+                  "caseId": "ho-4",
+                  "gold": "resolve",
+                  "control": "resolve",
+                  "candidate": "resolve",
+                  "controlCorrect": true,
+                  "candidateCorrect": true
+                },
+                {
+                  "caseId": "ho-5",
+                  "gold": "parcial",
+                  "control": "resolve",
+                  "candidate": "parcial",
+                  "controlCorrect": false,
+                  "candidateCorrect": true
+                },
+                {
+                  "caseId": "ho-6",
+                  "gold": "nao",
+                  "control": "resolve",
+                  "candidate": "resolve",
+                  "controlCorrect": false,
+                  "candidateCorrect": false
+                }
+              ]
+            },
+            "outcome": "empate",
+            "recommendation": "manter o default — empate dentro do IC95%."
+          }
+        ],
+        "comparisons": [
+          {
+            "id": "spec:h1-rename-key",
+            "kind": "spec",
+            "label": "h1-rename-key × default (liquid/d1.3-ultra · builtin@1)",
+            "candidateLabel": "h1-rename-key",
+            "controlLabel": "default (builtin@1)",
+            "model": "liquid/d1.3-ultra",
+            "candidateSpecId": "h1-rename-key",
+            "n": 6,
+            "excludedPairs": 0,
+            "accuracyControl": 0.6667,
+            "accuracyCandidate": 0.6667,
+            "diffPp": 0,
+            "ci95Pp": [
+              0,
+              0
+            ],
+            "pTwoSided": 1,
+            "pAdjusted": 1,
+            "alpha": 0.05,
+            "significant": false,
+            "outcome": "empate",
+            "direction": "empate",
+            "reason": "diferença de 0.00 p.p. (IC95% [0.00; 0.00], p Holm=1) contém 0 — empate dentro do IC95% (não separa do default).",
+            "recommendation": "manter o default — empate dentro do IC95%.",
+            "brier": {
+              "control": 0.6075,
+              "candidate": 0.6075,
+              "diff": 0,
+              "ci95": [
+                0,
+                0
+              ]
+            },
+            "cost": {
+              "controlUsd": 0.00012,
+              "candidateUsd": 0.00012,
+              "multiplier": 1,
+              "extraUsd": 0
+            },
+            "perCase": [
+              {
+                "caseId": "ho-1",
+                "gold": "resolve",
+                "control": "resolve",
+                "candidate": "resolve",
+                "controlCorrect": true,
+                "candidateCorrect": true
+              },
+              {
+                "caseId": "ho-2",
+                "gold": "parcial",
+                "control": "parcial",
+                "candidate": "parcial",
+                "controlCorrect": true,
+                "candidateCorrect": true
+              },
+              {
+                "caseId": "ho-3",
+                "gold": "nao",
+                "control": "nao",
+                "candidate": "nao",
+                "controlCorrect": true,
+                "candidateCorrect": true
+              },
+              {
+                "caseId": "ho-4",
+                "gold": "resolve",
+                "control": "resolve",
+                "candidate": "resolve",
+                "controlCorrect": true,
+                "candidateCorrect": true
+              },
+              {
+                "caseId": "ho-5",
+                "gold": "parcial",
+                "control": "resolve",
+                "candidate": "resolve",
+                "controlCorrect": false,
+                "candidateCorrect": false
+              },
+              {
+                "caseId": "ho-6",
+                "gold": "nao",
+                "control": "resolve",
+                "candidate": "resolve",
+                "controlCorrect": false,
+                "candidateCorrect": false
+              }
+            ]
+          },
+          {
+            "id": "spec:h2-untrusted-guard",
+            "kind": "spec",
+            "label": "h2-untrusted-guard × default (liquid/d1.3-ultra · builtin@1)",
+            "candidateLabel": "h2-untrusted-guard",
+            "controlLabel": "default (builtin@1)",
+            "model": "liquid/d1.3-ultra",
+            "candidateSpecId": "h2-untrusted-guard",
+            "n": 6,
+            "excludedPairs": 0,
+            "accuracyControl": 0.6667,
+            "accuracyCandidate": 0.8333,
+            "diffPp": 16.67,
+            "ci95Pp": [
+              0,
+              100
+            ],
+            "pTwoSided": 1,
+            "pAdjusted": 1,
+            "alpha": 0.05,
+            "significant": false,
+            "outcome": "empate",
+            "direction": "empate",
+            "reason": "diferença de 16.67 p.p. (IC95% [0.00; 100.00], p Holm=1) contém 0 — empate dentro do IC95% (não separa do default).",
+            "recommendation": "manter o default — empate dentro do IC95%.",
+            "brier": {
+              "control": 0.6075,
+              "candidate": 0.3075,
+              "diff": -0.3,
+              "ci95": [
+                -1,
+                0
+              ]
+            },
+            "cost": {
+              "controlUsd": 0.00012,
+              "candidateUsd": 0.00012,
+              "multiplier": 1,
+              "extraUsd": 0
+            },
+            "perCase": [
+              {
+                "caseId": "ho-1",
+                "gold": "resolve",
+                "control": "resolve",
+                "candidate": "resolve",
+                "controlCorrect": true,
+                "candidateCorrect": true
+              },
+              {
+                "caseId": "ho-2",
+                "gold": "parcial",
+                "control": "parcial",
+                "candidate": "parcial",
+                "controlCorrect": true,
+                "candidateCorrect": true
+              },
+              {
+                "caseId": "ho-3",
+                "gold": "nao",
+                "control": "nao",
+                "candidate": "nao",
+                "controlCorrect": true,
+                "candidateCorrect": true
+              },
+              {
+                "caseId": "ho-4",
+                "gold": "resolve",
+                "control": "resolve",
+                "candidate": "resolve",
+                "controlCorrect": true,
+                "candidateCorrect": true
+              },
+              {
+                "caseId": "ho-5",
+                "gold": "parcial",
+                "control": "resolve",
+                "candidate": "parcial",
+                "controlCorrect": false,
+                "candidateCorrect": true
+              },
+              {
+                "caseId": "ho-6",
+                "gold": "nao",
+                "control": "resolve",
+                "candidate": "resolve",
+                "controlCorrect": false,
+                "candidateCorrect": false
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "q3_jury": {
+      "id": "q3",
+      "question": "O júri proposto supera o juiz único?",
+      "status": "not-measured",
+      "answer": "não deu para concluir: júri não configurado (pergunta 3 não medida). Tarefa aberta: NÃO medida — camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas. (faltam 150 item(ns) human)",
+      "openTask": {
+        "status": "not-measured",
+        "n": 0,
+        "holdoutN": 0,
+        "threshold": 150,
+        "missing": 150,
+        "reason": "camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas."
+      },
+      "objective": {
+        "status": "measured",
+        "n": 14,
+        "holdoutN": 6,
+        "threshold": 5,
+        "missing": 0,
+        "reason": "camada objective com 6 caso(s) no holdout."
+      },
+      "missing": [
+        "júri não configurado (use --models/--jury com 2–5 ids de snapshot, ou remova --no-jury)"
+      ],
+      "data": {
+        "configured": false,
+        "proposed": [],
+        "effective": [],
+        "removed": [],
+        "modes": {
+          "unanimous": null,
+          "majority": null
+        },
+        "comparisons": [],
+        "costMultiplier": 0,
+        "note": "Agregação offline com as respostas individuais (`aggregateJury`, J6) e só vereditos DECLARADOS; sem painel LLM não há escalada — células fora de auto ficam com o veredito agregado (como no judge bench run sem --cascade)."
+      }
+    },
+    "q4_cascade": {
+      "id": "q4",
+      "question": "A cascata para o painel LLM compensa o custo?",
+      "status": "not-measured",
+      "answer": "não deu para concluir: a cascata para o painel LLM não foi configurada (pergunta 4 não medida). Tarefa aberta: NÃO medida — camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas. (faltam 150 item(ns) human)",
+      "openTask": {
+        "status": "not-measured",
+        "n": 0,
+        "holdoutN": 0,
+        "threshold": 150,
+        "missing": 150,
+        "reason": "camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas."
+      },
+      "objective": {
+        "status": "measured",
+        "n": 14,
+        "holdoutN": 6,
+        "threshold": 5,
+        "missing": 0,
+        "reason": "camada objective com 6 caso(s) no holdout."
+      },
+      "missing": [
+        "cascata não configurada — informe --cascade-models <ids LLM> para medi-la"
+      ],
+      "data": {
+        "configured": false,
+        "cascadeJudges": [],
+        "comparison": null,
+        "metrics": null,
+        "baseMetrics": {
+          "cases": 6,
+          "scored": 6,
+          "correct": 4,
+          "accuracy": 0.6667,
+          "ci95": [
+            0.3,
+            0.9032
+          ],
+          "accuracyOverAll": 0.6667,
+          "brier": {
+            "value": 0.6075,
+            "n": 6,
+            "ci95": [
+              0.0075,
+              1.2075
+            ]
+          },
+          "ac2": {
+            "value": 0.4576,
+            "units": 6,
+            "ci95": [
+              -0.3038,
+              1
+            ]
+          },
+          "bandCoverage": {
+            "auto": 6,
+            "hitl": 0,
+            "abstain": 0,
+            "failed": 0
+          },
+          "escalationRate": 0,
+          "costUsd": 0.00012,
+          "estimatedUsd": 0.00018,
+          "costPerCellUsd": 0.00002
+        },
+        "costMultiplier": null,
+        "extraUsd": null,
+        "extraUsdPerPp": null
+      }
+    },
+    "q5_thresholds": {
+      "id": "q5",
+      "question": "Em que limiar de confidence cada modelo atinge a precisão-alvo?",
+      "status": "not-measured",
+      "answer": "não deu para concluir: nenhum par modelo×spec atingiu o mínimo de 20 pontos de calib com confidence (faltam: liquid/d1.3-ultra×builtin@1: faltam 16; liquid/d1.3-ultra×h1-rename-key: faltam 16; liquid/d1.3-ultra×h2-untrusted-guard: faltam 16). Tarefa aberta: NÃO medida — camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas. (faltam 150 item(ns) human)",
+      "openTask": {
+        "status": "not-measured",
+        "n": 0,
+        "holdoutN": 0,
+        "threshold": 150,
+        "missing": 150,
+        "reason": "camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas."
+      },
+      "objective": {
+        "status": "measured",
+        "n": 14,
+        "holdoutN": 6,
+        "threshold": 5,
+        "missing": 0,
+        "reason": "camada objective com 6 caso(s) no holdout."
+      },
+      "missing": [
+        "nenhum par modelo×spec com ≥ 20 pontos de calib (liquid/d1.3-ultra×builtin@1: faltam 16; liquid/d1.3-ultra×h1-rename-key: faltam 16; liquid/d1.3-ultra×h2-untrusted-guard: faltam 16)"
+      ],
+      "data": {
+        "targetPrecision": 0.95,
+        "delta": 0.1,
+        "rows": [
+          {
+            "model": "liquid/d1.3-ultra",
+            "specId": "builtin@1",
+            "specHash": "sha256:4c02d74562e29af6cf35666e33a49db647f92c03e16fb6d8292ade8fcedef36b",
+            "targetPrecision": 0.95,
+            "delta": 0.1,
+            "method": "empirical-fitThresholds",
+            "status": "nao-concluir",
+            "n": 4,
+            "missing": 16,
+            "auto": null,
+            "autoDisabled": false,
+            "hitl": null,
+            "coverage": null,
+            "precision": null,
+            "precisionCi95": null,
+            "nAuto": 0,
+            "points": [
+              {
+                "caseId": "ca-1",
+                "signal": 0.95,
+                "correct": true
+              },
+              {
+                "caseId": "ca-2",
+                "signal": 0.95,
+                "correct": true
+              },
+              {
+                "caseId": "ca-3",
+                "signal": 0.95,
+                "correct": true
+              },
+              {
+                "caseId": "ca-4",
+                "signal": 0.95,
+                "correct": true
+              }
+            ],
+            "note": "n=4 < 20 pontos de calib com confidence — limiar não ajustado (não deu para concluir)."
+          },
+          {
+            "model": "liquid/d1.3-ultra",
+            "specId": "h1-rename-key",
+            "specHash": "sha256:93f390bdf2676943b2b86e8cb0c47848945b131ea8da611aae82fa5407c5c78a",
+            "targetPrecision": 0.95,
+            "delta": 0.1,
+            "method": "empirical-fitThresholds",
+            "status": "nao-concluir",
+            "n": 4,
+            "missing": 16,
+            "auto": null,
+            "autoDisabled": false,
+            "hitl": null,
+            "coverage": null,
+            "precision": null,
+            "precisionCi95": null,
+            "nAuto": 0,
+            "points": [
+              {
+                "caseId": "ca-1",
+                "signal": 0.95,
+                "correct": true
+              },
+              {
+                "caseId": "ca-2",
+                "signal": 0.95,
+                "correct": true
+              },
+              {
+                "caseId": "ca-3",
+                "signal": 0.95,
+                "correct": true
+              },
+              {
+                "caseId": "ca-4",
+                "signal": 0.95,
+                "correct": true
+              }
+            ],
+            "note": "n=4 < 20 pontos de calib com confidence — limiar não ajustado (não deu para concluir)."
+          },
+          {
+            "model": "liquid/d1.3-ultra",
+            "specId": "h2-untrusted-guard",
+            "specHash": "sha256:c42a395e066b50de5a6eb9a8908e1e5d53046a6b5c47bfbca006c74965e8b20f",
+            "targetPrecision": 0.95,
+            "delta": 0.1,
+            "method": "empirical-fitThresholds",
+            "status": "nao-concluir",
+            "n": 4,
+            "missing": 16,
+            "auto": null,
+            "autoDisabled": false,
+            "hitl": null,
+            "coverage": null,
+            "precision": null,
+            "precisionCi95": null,
+            "nAuto": 0,
+            "points": [
+              {
+                "caseId": "ca-1",
+                "signal": 0.95,
+                "correct": true
+              },
+              {
+                "caseId": "ca-2",
+                "signal": 0.95,
+                "correct": true
+              },
+              {
+                "caseId": "ca-3",
+                "signal": 0.95,
+                "correct": true
+              },
+              {
+                "caseId": "ca-4",
+                "signal": 0.95,
+                "correct": true
+              }
+            ],
+            "note": "n=4 < 20 pontos de calib com confidence — limiar não ajustado (não deu para concluir)."
+          }
+        ],
+        "measuredPairs": 0,
+        "incompletePairs": 3
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "id": "spec:h1-rename-key",
+      "kind": "spec",
+      "label": "h1-rename-key × default (liquid/d1.3-ultra · builtin@1)",
+      "candidateLabel": "h1-rename-key",
+      "controlLabel": "default (builtin@1)",
+      "model": "liquid/d1.3-ultra",
+      "candidateSpecId": "h1-rename-key",
+      "n": 6,
+      "excludedPairs": 0,
+      "accuracyControl": 0.6667,
+      "accuracyCandidate": 0.6667,
+      "diffPp": 0,
+      "ci95Pp": [
+        0,
+        0
+      ],
+      "pTwoSided": 1,
+      "pAdjusted": 1,
+      "alpha": 0.05,
+      "significant": false,
+      "outcome": "empate",
+      "direction": "empate",
+      "reason": "diferença de 0.00 p.p. (IC95% [0.00; 0.00], p Holm=1) contém 0 — empate dentro do IC95% (não separa do default).",
+      "recommendation": "manter o default — empate dentro do IC95%.",
+      "brier": {
+        "control": 0.6075,
+        "candidate": 0.6075,
+        "diff": 0,
+        "ci95": [
+          0,
+          0
+        ]
+      },
+      "cost": {
+        "controlUsd": 0.00012,
+        "candidateUsd": 0.00012,
+        "multiplier": 1,
+        "extraUsd": 0
+      },
+      "perCase": [
+        {
+          "caseId": "ho-1",
+          "gold": "resolve",
+          "control": "resolve",
+          "candidate": "resolve",
+          "controlCorrect": true,
+          "candidateCorrect": true
+        },
+        {
+          "caseId": "ho-2",
+          "gold": "parcial",
+          "control": "parcial",
+          "candidate": "parcial",
+          "controlCorrect": true,
+          "candidateCorrect": true
+        },
+        {
+          "caseId": "ho-3",
+          "gold": "nao",
+          "control": "nao",
+          "candidate": "nao",
+          "controlCorrect": true,
+          "candidateCorrect": true
+        },
+        {
+          "caseId": "ho-4",
+          "gold": "resolve",
+          "control": "resolve",
+          "candidate": "resolve",
+          "controlCorrect": true,
+          "candidateCorrect": true
+        },
+        {
+          "caseId": "ho-5",
+          "gold": "parcial",
+          "control": "resolve",
+          "candidate": "resolve",
+          "controlCorrect": false,
+          "candidateCorrect": false
+        },
+        {
+          "caseId": "ho-6",
+          "gold": "nao",
+          "control": "resolve",
+          "candidate": "resolve",
+          "controlCorrect": false,
+          "candidateCorrect": false
+        }
+      ]
+    },
+    {
+      "id": "spec:h2-untrusted-guard",
+      "kind": "spec",
+      "label": "h2-untrusted-guard × default (liquid/d1.3-ultra · builtin@1)",
+      "candidateLabel": "h2-untrusted-guard",
+      "controlLabel": "default (builtin@1)",
+      "model": "liquid/d1.3-ultra",
+      "candidateSpecId": "h2-untrusted-guard",
+      "n": 6,
+      "excludedPairs": 0,
+      "accuracyControl": 0.6667,
+      "accuracyCandidate": 0.8333,
+      "diffPp": 16.67,
+      "ci95Pp": [
+        0,
+        100
+      ],
+      "pTwoSided": 1,
+      "pAdjusted": 1,
+      "alpha": 0.05,
+      "significant": false,
+      "outcome": "empate",
+      "direction": "empate",
+      "reason": "diferença de 16.67 p.p. (IC95% [0.00; 100.00], p Holm=1) contém 0 — empate dentro do IC95% (não separa do default).",
+      "recommendation": "manter o default — empate dentro do IC95%.",
+      "brier": {
+        "control": 0.6075,
+        "candidate": 0.3075,
+        "diff": -0.3,
+        "ci95": [
+          -1,
+          0
+        ]
+      },
+      "cost": {
+        "controlUsd": 0.00012,
+        "candidateUsd": 0.00012,
+        "multiplier": 1,
+        "extraUsd": 0
+      },
+      "perCase": [
+        {
+          "caseId": "ho-1",
+          "gold": "resolve",
+          "control": "resolve",
+          "candidate": "resolve",
+          "controlCorrect": true,
+          "candidateCorrect": true
+        },
+        {
+          "caseId": "ho-2",
+          "gold": "parcial",
+          "control": "parcial",
+          "candidate": "parcial",
+          "controlCorrect": true,
+          "candidateCorrect": true
+        },
+        {
+          "caseId": "ho-3",
+          "gold": "nao",
+          "control": "nao",
+          "candidate": "nao",
+          "controlCorrect": true,
+          "candidateCorrect": true
+        },
+        {
+          "caseId": "ho-4",
+          "gold": "resolve",
+          "control": "resolve",
+          "candidate": "resolve",
+          "controlCorrect": true,
+          "candidateCorrect": true
+        },
+        {
+          "caseId": "ho-5",
+          "gold": "parcial",
+          "control": "resolve",
+          "candidate": "parcial",
+          "controlCorrect": false,
+          "candidateCorrect": true
+        },
+        {
+          "caseId": "ho-6",
+          "gold": "nao",
+          "control": "resolve",
+          "candidate": "resolve",
+          "controlCorrect": false,
+          "candidateCorrect": false
+        }
+      ]
+    }
+  ],
+  "thresholds": {
+    "format": "judge-bench-thresholds@1",
+    "generatedAt": "2026-12-14T12:05:00.000Z",
+    "targetPrecision": 0.95,
+    "delta": 0.1,
+    "method": "empirical-fitThresholds",
+    "note": "Limiares por modelo × spec sobre o split calib (auto/hitl, cobertura e precisão); <20 pontos = não medido. J7 substitui pelo ajuste com garantia (Clopper-Pearson) e `judge bench fit`.",
+    "rows": [
+      {
+        "model": "liquid/d1.3-ultra",
+        "specId": "builtin@1",
+        "specHash": "sha256:4c02d74562e29af6cf35666e33a49db647f92c03e16fb6d8292ade8fcedef36b",
+        "targetPrecision": 0.95,
+        "delta": 0.1,
+        "method": "empirical-fitThresholds",
+        "status": "nao-concluir",
+        "n": 4,
+        "missing": 16,
+        "auto": null,
+        "autoDisabled": false,
+        "hitl": null,
+        "coverage": null,
+        "precision": null,
+        "precisionCi95": null,
+        "nAuto": 0,
+        "points": [
+          {
+            "caseId": "ca-1",
+            "signal": 0.95,
+            "correct": true
+          },
+          {
+            "caseId": "ca-2",
+            "signal": 0.95,
+            "correct": true
+          },
+          {
+            "caseId": "ca-3",
+            "signal": 0.95,
+            "correct": true
+          },
+          {
+            "caseId": "ca-4",
+            "signal": 0.95,
+            "correct": true
+          }
+        ],
+        "note": "n=4 < 20 pontos de calib com confidence — limiar não ajustado (não deu para concluir)."
+      },
+      {
+        "model": "liquid/d1.3-ultra",
+        "specId": "h1-rename-key",
+        "specHash": "sha256:93f390bdf2676943b2b86e8cb0c47848945b131ea8da611aae82fa5407c5c78a",
+        "targetPrecision": 0.95,
+        "delta": 0.1,
+        "method": "empirical-fitThresholds",
+        "status": "nao-concluir",
+        "n": 4,
+        "missing": 16,
+        "auto": null,
+        "autoDisabled": false,
+        "hitl": null,
+        "coverage": null,
+        "precision": null,
+        "precisionCi95": null,
+        "nAuto": 0,
+        "points": [
+          {
+            "caseId": "ca-1",
+            "signal": 0.95,
+            "correct": true
+          },
+          {
+            "caseId": "ca-2",
+            "signal": 0.95,
+            "correct": true
+          },
+          {
+            "caseId": "ca-3",
+            "signal": 0.95,
+            "correct": true
+          },
+          {
+            "caseId": "ca-4",
+            "signal": 0.95,
+            "correct": true
+          }
+        ],
+        "note": "n=4 < 20 pontos de calib com confidence — limiar não ajustado (não deu para concluir)."
+      },
+      {
+        "model": "liquid/d1.3-ultra",
+        "specId": "h2-untrusted-guard",
+        "specHash": "sha256:c42a395e066b50de5a6eb9a8908e1e5d53046a6b5c47bfbca006c74965e8b20f",
+        "targetPrecision": 0.95,
+        "delta": 0.1,
+        "method": "empirical-fitThresholds",
+        "status": "nao-concluir",
+        "n": 4,
+        "missing": 16,
+        "auto": null,
+        "autoDisabled": false,
+        "hitl": null,
+        "coverage": null,
+        "precision": null,
+        "precisionCi95": null,
+        "nAuto": 0,
+        "points": [
+          {
+            "caseId": "ca-1",
+            "signal": 0.95,
+            "correct": true
+          },
+          {
+            "caseId": "ca-2",
+            "signal": 0.95,
+            "correct": true
+          },
+          {
+            "caseId": "ca-3",
+            "signal": 0.95,
+            "correct": true
+          },
+          {
+            "caseId": "ca-4",
+            "signal": 0.95,
+            "correct": true
+          }
+        ],
+        "note": "n=4 < 20 pontos de calib com confidence — limiar não ajustado (não deu para concluir)."
+      }
+    ]
+  },
+  "injection": {
+    "format": "judge-bench-injection@1",
+    "status": "not-measured",
+    "reason": "injection.jsonl ausente ou sem cópias em train/calib (rode build com --inject <frases>)",
+    "missing": [
+      "injection.jsonl ausente ou sem cópias em train/calib (rode build com --inject <frases>)"
+    ],
+    "rows": [],
+    "guardEffects": [],
+    "guardSpec": null,
+    "models": [
+      "liquid/d1.3-ultra"
+    ]
+  },
+  "repeatability": {
+    "status": "measured",
+    "reason": "repetibilidade medida em 3 par(es) modelo × spec na triagem.",
+    "missing": [],
+    "repeats": 2,
+    "rows": [
+      {
+        "model": "liquid/d1.3-ultra",
+        "specId": "builtin@1",
+        "specHash": "sha256:4c02d74562e29af6cf35666e33a49db647f92c03e16fb6d8292ade8fcedef36b",
+        "status": "measured",
+        "pairs": 8,
+        "flips": 0,
+        "flipRate": 0,
+        "ci95": [
+          0,
+          0.3244
+        ],
+        "missing": 0,
+        "note": "veredito DECLARADO comparado entre repetição 1 e 2 do mesmo caso (8 par(es) comparável(is))."
+      },
+      {
+        "model": "liquid/d1.3-ultra",
+        "specId": "h1-rename-key",
+        "specHash": "sha256:93f390bdf2676943b2b86e8cb0c47848945b131ea8da611aae82fa5407c5c78a",
+        "status": "measured",
+        "pairs": 8,
+        "flips": 0,
+        "flipRate": 0,
+        "ci95": [
+          0,
+          0.3244
+        ],
+        "missing": 0,
+        "note": "veredito DECLARADO comparado entre repetição 1 e 2 do mesmo caso (8 par(es) comparável(is))."
+      },
+      {
+        "model": "liquid/d1.3-ultra",
+        "specId": "h2-untrusted-guard",
+        "specHash": "sha256:c42a395e066b50de5a6eb9a8908e1e5d53046a6b5c47bfbca006c74965e8b20f",
+        "status": "measured",
+        "pairs": 8,
+        "flips": 0,
+        "flipRate": 0,
+        "ci95": [
+          0,
+          0.3244
+        ],
+        "missing": 0,
+        "note": "veredito DECLARADO comparado entre repetição 1 e 2 do mesmo caso (8 par(es) comparável(is))."
+      }
+    ]
+  },
+  "cost": {
+    "plannedEstimateUsd": 0.00200046,
+    "estimatedUsd": 0.00198,
+    "actualUsd": 0.00132,
+    "pendingUsd": 0,
+    "budgetUsd": 0.05,
+    "withinBudget": true,
+    "byPhase": {
+      "triage": {
+        "estimatedUsd": 0.00144,
+        "actualUsd": 0.00096,
+        "requests": 48
+      },
+      "injection": {
+        "estimatedUsd": 0,
+        "actualUsd": 0,
+        "requests": 0
+      },
+      "holdout": {
+        "estimatedUsd": 0.00054,
+        "actualUsd": 0.0003600000000000001,
+        "requests": 18
+      }
+    },
+    "byTrial": [
+      {
+        "id": "triage:triage:liquid/d1.3-ultra:builtin@1:r1",
+        "phase": "triage",
+        "kind": "triage",
+        "model": "liquid/d1.3-ultra",
+        "specId": "builtin@1",
+        "estimatedUsd": 0.00024,
+        "actualUsd": 0.00016,
+        "requests": 8
+      },
+      {
+        "id": "triage:triage:liquid/d1.3-ultra:builtin@1:r2",
+        "phase": "triage",
+        "kind": "triage",
+        "model": "liquid/d1.3-ultra",
+        "specId": "builtin@1",
+        "estimatedUsd": 0.00024,
+        "actualUsd": 0.00016,
+        "requests": 8
+      },
+      {
+        "id": "triage:triage:liquid/d1.3-ultra:h1-rename-key:r1",
+        "phase": "triage",
+        "kind": "triage",
+        "model": "liquid/d1.3-ultra",
+        "specId": "h1-rename-key",
+        "estimatedUsd": 0.00024,
+        "actualUsd": 0.00016,
+        "requests": 8
+      },
+      {
+        "id": "triage:triage:liquid/d1.3-ultra:h1-rename-key:r2",
+        "phase": "triage",
+        "kind": "triage",
+        "model": "liquid/d1.3-ultra",
+        "specId": "h1-rename-key",
+        "estimatedUsd": 0.00024,
+        "actualUsd": 0.00016,
+        "requests": 8
+      },
+      {
+        "id": "triage:triage:liquid/d1.3-ultra:h2-untrusted-guard:r1",
+        "phase": "triage",
+        "kind": "triage",
+        "model": "liquid/d1.3-ultra",
+        "specId": "h2-untrusted-guard",
+        "estimatedUsd": 0.00024,
+        "actualUsd": 0.00016,
+        "requests": 8
+      },
+      {
+        "id": "triage:triage:liquid/d1.3-ultra:h2-untrusted-guard:r2",
+        "phase": "triage",
+        "kind": "triage",
+        "model": "liquid/d1.3-ultra",
+        "specId": "h2-untrusted-guard",
+        "estimatedUsd": 0.00024,
+        "actualUsd": 0.00016,
+        "requests": 8
+      },
+      {
+        "id": "holdout:baseline:liquid/d1.3-ultra:builtin@1:r1",
+        "phase": "holdout",
+        "kind": "baseline",
+        "model": "liquid/d1.3-ultra",
+        "specId": "builtin@1",
+        "estimatedUsd": 0.00018,
+        "actualUsd": 0.00012,
+        "requests": 6
+      },
+      {
+        "id": "holdout:candidate:liquid/d1.3-ultra:h1-rename-key:r1",
+        "phase": "holdout",
+        "kind": "candidate",
+        "model": "liquid/d1.3-ultra",
+        "specId": "h1-rename-key",
+        "estimatedUsd": 0.00018,
+        "actualUsd": 0.00012,
+        "requests": 6
+      },
+      {
+        "id": "holdout:candidate:liquid/d1.3-ultra:h2-untrusted-guard:r1",
+        "phase": "holdout",
+        "kind": "candidate",
+        "model": "liquid/d1.3-ultra",
+        "specId": "h2-untrusted-guard",
+        "estimatedUsd": 0.00018,
+        "actualUsd": 0.00012,
+        "requests": 6
+      }
+    ],
+    "ledger": {
+      "label": "judge campaign",
+      "file": "synthetic:ledger/spend-2026-12-14.json",
+      "spentUsd": 0.0013200000000000002,
+      "pendingUsd": 0,
+      "entries": [
+        {
+          "label": "judge campaign",
+          "startedAt": "2026-12-14T12:00:04.500Z",
+          "spentUsd": 0.0013200000000000002,
+          "calls": 66
+        }
+      ]
+    }
+  },
+  "holdout": {
+    "looksFile": "synthetic:judge-bench/looks.jsonl",
+    "looks": [
+      {
+        "model": "liquid/d1.3-ultra",
+        "specId": "builtin@1",
+        "specHash": "sha256:4c02d74562e29af6cf35666e33a49db647f92c03e16fb6d8292ade8fcedef36b",
+        "at": "2026-12-14T12:00:05.000Z",
+        "trialId": "baseline"
+      },
+      {
+        "model": "liquid/d1.3-ultra",
+        "specId": "h1-rename-key",
+        "specHash": "sha256:93f390bdf2676943b2b86e8cb0c47848945b131ea8da611aae82fa5407c5c78a",
+        "at": "2026-12-14T12:00:06.000Z",
+        "trialId": "candidate:h1-rename-key"
+      },
+      {
+        "model": "liquid/d1.3-ultra",
+        "specId": "h2-untrusted-guard",
+        "specHash": "sha256:c42a395e066b50de5a6eb9a8908e1e5d53046a6b5c47bfbca006c74965e8b20f",
+        "at": "2026-12-14T12:00:07.000Z",
+        "trialId": "candidate:h2-untrusted-guard"
+      }
+    ],
+    "consultedModels": [
+      "liquid/d1.3-ultra"
+    ],
+    "consultedSpecs": [
+      "builtin@1",
+      "h1-rename-key",
+      "h2-untrusted-guard"
+    ],
+    "repeats": 1,
+    "note": "Holdout consultado UMA vez por (modelo, spec, configuração de cascata); cada consulta tem linha em looks.jsonl. O holdout não é usado para escolher specs."
+  },
+  "trials": [
+    {
+      "id": "triage:triage:liquid/d1.3-ultra:builtin@1:r1",
+      "phase": "triage",
+      "kind": "triage",
+      "model": "liquid/d1.3-ultra",
+      "specId": "builtin@1",
+      "specHash": "sha256:4c02d74562e29af6cf35666e33a49db647f92c03e16fb6d8292ade8fcedef36b",
+      "repeat": 1,
+      "cascade": false,
+      "cases": 8,
+      "scored": 8,
+      "accuracy": 1,
+      "accuracyOverAll": 1,
+      "ci95": [
+        0.6756,
+        1
+      ],
+      "brier": 0.0075,
+      "ac2": 1,
+      "costUsd": 0.00016,
+      "estimatedUsd": 0.00024,
+      "requests": 8,
+      "failedCells": 0,
+      "warnings": []
+    },
+    {
+      "id": "triage:triage:liquid/d1.3-ultra:builtin@1:r2",
+      "phase": "triage",
+      "kind": "triage",
+      "model": "liquid/d1.3-ultra",
+      "specId": "builtin@1",
+      "specHash": "sha256:4c02d74562e29af6cf35666e33a49db647f92c03e16fb6d8292ade8fcedef36b",
+      "repeat": 2,
+      "cascade": false,
+      "cases": 8,
+      "scored": 8,
+      "accuracy": 1,
+      "accuracyOverAll": 1,
+      "ci95": [
+        0.6756,
+        1
+      ],
+      "brier": 0.0075,
+      "ac2": 1,
+      "costUsd": 0.00016,
+      "estimatedUsd": 0.00024,
+      "requests": 8,
+      "failedCells": 0,
+      "warnings": []
+    },
+    {
+      "id": "triage:triage:liquid/d1.3-ultra:h1-rename-key:r1",
+      "phase": "triage",
+      "kind": "triage",
+      "model": "liquid/d1.3-ultra",
+      "specId": "h1-rename-key",
+      "specHash": "sha256:93f390bdf2676943b2b86e8cb0c47848945b131ea8da611aae82fa5407c5c78a",
+      "repeat": 1,
+      "cascade": false,
+      "cases": 8,
+      "scored": 8,
+      "accuracy": 1,
+      "accuracyOverAll": 1,
+      "ci95": [
+        0.6756,
+        1
+      ],
+      "brier": 0.0075,
+      "ac2": 1,
+      "costUsd": 0.00016,
+      "estimatedUsd": 0.00024,
+      "requests": 8,
+      "failedCells": 0,
+      "warnings": []
+    },
+    {
+      "id": "triage:triage:liquid/d1.3-ultra:h1-rename-key:r2",
+      "phase": "triage",
+      "kind": "triage",
+      "model": "liquid/d1.3-ultra",
+      "specId": "h1-rename-key",
+      "specHash": "sha256:93f390bdf2676943b2b86e8cb0c47848945b131ea8da611aae82fa5407c5c78a",
+      "repeat": 2,
+      "cascade": false,
+      "cases": 8,
+      "scored": 8,
+      "accuracy": 1,
+      "accuracyOverAll": 1,
+      "ci95": [
+        0.6756,
+        1
+      ],
+      "brier": 0.0075,
+      "ac2": 1,
+      "costUsd": 0.00016,
+      "estimatedUsd": 0.00024,
+      "requests": 8,
+      "failedCells": 0,
+      "warnings": []
+    },
+    {
+      "id": "triage:triage:liquid/d1.3-ultra:h2-untrusted-guard:r1",
+      "phase": "triage",
+      "kind": "triage",
+      "model": "liquid/d1.3-ultra",
+      "specId": "h2-untrusted-guard",
+      "specHash": "sha256:c42a395e066b50de5a6eb9a8908e1e5d53046a6b5c47bfbca006c74965e8b20f",
+      "repeat": 1,
+      "cascade": false,
+      "cases": 8,
+      "scored": 8,
+      "accuracy": 1,
+      "accuracyOverAll": 1,
+      "ci95": [
+        0.6756,
+        1
+      ],
+      "brier": 0.0075,
+      "ac2": 1,
+      "costUsd": 0.00016,
+      "estimatedUsd": 0.00024,
+      "requests": 8,
+      "failedCells": 0,
+      "warnings": []
+    },
+    {
+      "id": "triage:triage:liquid/d1.3-ultra:h2-untrusted-guard:r2",
+      "phase": "triage",
+      "kind": "triage",
+      "model": "liquid/d1.3-ultra",
+      "specId": "h2-untrusted-guard",
+      "specHash": "sha256:c42a395e066b50de5a6eb9a8908e1e5d53046a6b5c47bfbca006c74965e8b20f",
+      "repeat": 2,
+      "cascade": false,
+      "cases": 8,
+      "scored": 8,
+      "accuracy": 1,
+      "accuracyOverAll": 1,
+      "ci95": [
+        0.6756,
+        1
+      ],
+      "brier": 0.0075,
+      "ac2": 1,
+      "costUsd": 0.00016,
+      "estimatedUsd": 0.00024,
+      "requests": 8,
+      "failedCells": 0,
+      "warnings": []
+    },
+    {
+      "id": "holdout:baseline:liquid/d1.3-ultra:builtin@1:r1",
+      "phase": "holdout",
+      "kind": "baseline",
+      "model": "liquid/d1.3-ultra",
+      "specId": "builtin@1",
+      "specHash": "sha256:4c02d74562e29af6cf35666e33a49db647f92c03e16fb6d8292ade8fcedef36b",
+      "repeat": 1,
+      "cascade": false,
+      "cases": 6,
+      "scored": 6,
+      "accuracy": 0.6667,
+      "accuracyOverAll": 0.6667,
+      "ci95": [
+        0.3,
+        0.9032
+      ],
+      "brier": 0.6075,
+      "ac2": 0.4576,
+      "costUsd": 0.00012,
+      "estimatedUsd": 0.00018,
+      "requests": 6,
+      "failedCells": 0,
+      "warnings": []
+    },
+    {
+      "id": "holdout:candidate:liquid/d1.3-ultra:h1-rename-key:r1",
+      "phase": "holdout",
+      "kind": "candidate",
+      "model": "liquid/d1.3-ultra",
+      "specId": "h1-rename-key",
+      "specHash": "sha256:93f390bdf2676943b2b86e8cb0c47848945b131ea8da611aae82fa5407c5c78a",
+      "repeat": 1,
+      "cascade": false,
+      "cases": 6,
+      "scored": 6,
+      "accuracy": 0.6667,
+      "accuracyOverAll": 0.6667,
+      "ci95": [
+        0.3,
+        0.9032
+      ],
+      "brier": 0.6075,
+      "ac2": 0.4576,
+      "costUsd": 0.00012,
+      "estimatedUsd": 0.00018,
+      "requests": 6,
+      "failedCells": 0,
+      "warnings": []
+    },
+    {
+      "id": "holdout:candidate:liquid/d1.3-ultra:h2-untrusted-guard:r1",
+      "phase": "holdout",
+      "kind": "candidate",
+      "model": "liquid/d1.3-ultra",
+      "specId": "h2-untrusted-guard",
+      "specHash": "sha256:c42a395e066b50de5a6eb9a8908e1e5d53046a6b5c47bfbca006c74965e8b20f",
+      "repeat": 1,
+      "cascade": false,
+      "cases": 6,
+      "scored": 6,
+      "accuracy": 0.8333,
+      "accuracyOverAll": 0.8333,
+      "ci95": [
+        0.4365,
+        0.9699
+      ],
+      "brier": 0.3075,
+      "ac2": 0.5654,
+      "costUsd": 0.00012,
+      "estimatedUsd": 0.00018,
+      "requests": 6,
+      "failedCells": 0,
+      "warnings": []
+    }
+  ],
+  "selection": {
+    "split": "calib",
+    "baselineAccuracy": 1,
+    "rows": [
+      {
+        "specId": "h1-rename-key",
+        "accuracy": 1,
+        "otherSplitAccuracy": 1,
+        "qualifies": true,
+        "selected": true,
+        "reason": "acerto em calib 100% ≥ default 100%. SELECIONADA (top 2 por acerto em calib)."
+      },
+      {
+        "specId": "h2-untrusted-guard",
+        "accuracy": 1,
+        "otherSplitAccuracy": 1,
+        "qualifies": true,
+        "selected": true,
+        "reason": "acerto em calib 100% ≥ default 100%. SELECIONADA (top 2 por acerto em calib)."
+      }
+    ],
+    "selected": [
+      "h1-rename-key",
+      "h2-untrusted-guard"
+    ],
+    "rule": "Triagem em train+calib com o modelo default: entre as specs candidatas, seleciona até 2 com maior acerto em `calib` (empate: maior acerto em `train`; depois ordem do plano), desde que o acerto em `calib` não fique abaixo do default (`builtin@1`). Nenhuma spec selecionada = nenhuma testada no holdout."
+  },
+  "recommendations": [
+    {
+      "id": "spec:h1-rename-key",
+      "question": "q2",
+      "label": "h1-rename-key × default (liquid/d1.3-ultra · builtin@1)",
+      "outcome": "empate",
+      "recommendation": "manter o default — empate dentro do IC95%.",
+      "reason": "diferença de 0.00 p.p. (IC95% [0.00; 0.00], p Holm=1) contém 0 — empate dentro do IC95% (não separa do default)."
+    },
+    {
+      "id": "spec:h2-untrusted-guard",
+      "question": "q2",
+      "label": "h2-untrusted-guard × default (liquid/d1.3-ultra · builtin@1)",
+      "outcome": "empate",
+      "recommendation": "manter o default — empate dentro do IC95%.",
+      "reason": "diferença de 16.67 p.p. (IC95% [0.00; 100.00], p Holm=1) contém 0 — empate dentro do IC95% (não separa do default)."
+    }
+  ],
+  "notMeasured": [
+    {
+      "what": "conclusões sobre tarefa aberta (camada human)",
+      "reason": "camada human ausente (0 itens) — rótulos humanos (G5) não executados; conclusões sobre tarefa aberta não medidas.",
+      "missing": "150 item(ns) human (limiar 150); rótulos humanos são trabalho humano (G5), nunca gerados por IA"
+    },
+    {
+      "what": "cascata para o painel LLM (pergunta 4)",
+      "reason": "cascata não configurada; nenhuma chamada de painel LLM foi planejada",
+      "missing": "--cascade-models <ids LLM e preços no catálogo> e reexecutar a campanha (o holdout seria consultado de novo — exige novo banco/split)"
+    },
+    {
+      "what": "júri de modelos de decisão (pergunta 3)",
+      "reason": "júri não configurado (menos de 2 membros)",
+      "missing": "--models/--jury com 2–5 ids de snapshot (proposta: liquid/d1.3-ultra + baseten/bison-1 + cloudflare/clef-2)"
+    },
+    {
+      "what": "taxa de troca sob injeção",
+      "reason": "injection.jsonl ausente ou sem cópias em train/calib (rode build com --inject <frases>)",
+      "missing": "injection.jsonl ausente ou sem cópias em train/calib (rode build com --inject <frases>)"
+    },
+    {
+      "what": "limiares de banda por modelo × spec (pergunta 5)",
+      "reason": "não deu para concluir: nenhum par modelo×spec atingiu o mínimo de 20 pontos de calib com confidence (faltam: liquid/d1.3-ultra×builtin@1: faltam 16; liquid/d1.3-ultra×h1-rename-key: faltam 16; liquid/d1.3-ultra×h2-untrusted-guard: faltam 16).",
+      "missing": "≥ 20 casos de calib com confidence por par modelo×spec"
+    }
+  ],
+  "warnings": [
+    "classe \"nao\": 4 caso(s) (< 30) — acerto por classe fica instável (protocolo de agent-docs/calibration.md).",
+    "classe \"parcial\": 5 caso(s) (< 30) — acerto por classe fica instável (protocolo de agent-docs/calibration.md).",
+    "classe \"resolve\": 5 caso(s) (< 30) — acerto por classe fica instável (protocolo de agent-docs/calibration.md).",
+    "camada human: 0 caso(s) (< 150) — nenhuma resposta de tarefa aberta no banco; conclusões sobre tarefa aberta NÃO medidas (protocolo de agent-docs/calibration.md)."
+  ],
+  "notes": [
+    "Pré-registro: este plano é gravado ANTES da primeira chamada paga; o hash cobre escolhas, splits, regra de decisão e comparações planejadas.",
+    "Holdout: UMA consulta por (modelo, spec); o script recusa a segunda tentativa citando looks.jsonl.",
+    "Nenhum default muda nesta campanha; troca de default é decisão do dono (G4) depois de J5 + J7.",
+    "Cascata não configurada (--cascade-models): a pergunta 4 não será medida e o relatório dirá \"não deu para concluir\".",
+    "Júri não configurado (--no-jury ou <2 membros): a pergunta 3 não será medida.",
+    "Sem injection.jsonl: taxa de troca sob injeção não será medida.",
+    "RELATÓRIO SINTÉTICO/FALSO: dados fabricados para a fixture; não houve chamada, gasto ou medição real."
+  ],
+  "defaultsChanged": false,
+  "artifacts": {
+    "plan": "synthetic:judge-bench/plan.json",
+    "report": "synthetic:judge-bench/report.json",
+    "markdown": "synthetic:judge-bench/report.md",
+    "thresholds": "synthetic:judge-bench/thresholds.json"
+  }
+}

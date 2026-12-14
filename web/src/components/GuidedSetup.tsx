@@ -1,5 +1,5 @@
-import { useMemo } from 'react';
-import { ArrowLeft, ArrowRight, Check, Copy, Scale, TrendingUp, type LucideIcon } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
 import {
   SmoothTabs,
   SmoothTabsList,
@@ -9,12 +9,33 @@ import {
 } from '@/components/motion-ui/smooth-tabs';
 import { Button } from '@/components/ui/button';
 import { ModelSelector, type ModelTuning } from './ModelSelector';
-import { AreaRow, NumRow, SwitchRow, TxtNumRow } from './formRows';
+import { AreaRow, LinkButton, NumRow, SwitchRow, TxtNumRow } from './formRows';
 import { Banner, SettingGroup, SettingRow } from './primitives';
 import { cn } from '@/lib/utils';
-import type { OpenRouterModel, RunMode } from '../api';
+import type { OpenRouterModel, RigorPlan, RigorProfile, RunMode } from '../api';
 import { MIN_SCENARIOS_FOR_HOLDOUT } from '../engine/holdout';
-import { TRAINING_DEFAULT_STAGES } from '../arenaForm';
+import {
+  JURY_PANEL_MAX,
+  JURY_PANEL_MIN,
+  isJuryAlias,
+  juryPanelIssues,
+  type JuryAggregation,
+} from '../engine/judgeJury';
+import { DECISION_MODEL_DEFAULT } from '../../../src/engine/judgeEngine.js';
+import { AREA_LIVRE, isAllowed, isSensitiveArea, type LgpdData } from '../lgpd';
+import {
+  TARGET_DELTA_PP_MAX,
+  TARGET_DELTA_PP_MIN,
+  TRAINING_DEFAULT_STAGES,
+  targetDeltaPpProblem,
+} from '../arenaForm';
+import { SegmentedToggle, SegmentedToggleOption } from '@/components/motion-ui/segmented-toggle';
+import { STAGES_ANCHORED_MAX, STAGES_MAX, type StageTerminalRecommendation } from '../newRunRules';
+import { TerminalRecommendation } from './TerminalRecommendation';
+import { stageCountMessage } from '../../../src/engine/stageCount.js';
+import { GOALS, GoalCard, type GuidedGoal } from './goalCards';
+
+export { GOALS, GoalCard, type GuidedGoal } from './goalCards';
 
 /**
  * Fluxo GUIADO da Nova Run (pedido do dono: "configuração totalmente guiada").
@@ -79,43 +100,338 @@ export function stepOfProblem(pr: GuidedProblem): GuidedStep {
   return pr.step ?? SECTION_STEP[pr.section];
 }
 
-/* ---------------------------------------------------------------- objetivos */
+/* --------------------------------------------------- W2: rigor e plano */
 
-export interface GuidedGoal {
-  id: RunMode;
-  icon: LucideIcon;
-  title: string;
-  /** A pergunta do usuário, nas palavras dele. */
-  question: string;
-  /** O que roda, em 1 linha. */
-  detail: string;
+const RIGOR_LABEL: Record<RigorProfile, string> = {
+  rapido: 'Rápido',
+  padrao: 'Padrão',
+  rigoroso: 'Rigoroso',
+  exaustivo: 'Exaustivo',
+};
+
+export interface RigorPlanPanelProps {
+  /** Perfil escolhido; `undefined` = sem perfil (a tela mostra "Rápido"). */
+  rigor: RigorProfile | undefined;
+  onRigorChange: (v: RigorProfile | undefined) => void;
+  /** `sampling.targetDeltaPp` digitado (ausente = o alvo do perfil). */
+  targetDeltaPp?: number;
+  onTargetDeltaPpChange?: (v: number | undefined) => void;
+  /** Plano resolvido pelo motor (`rigorPlanForForm`); null enquanto calcula. */
+  plan: RigorPlan | null;
+  /** Linhas PT-BR do plano (`formatRigorPlan` do motor, carregado sob demanda). */
+  linhas?: readonly string[];
+  /** Simulação/estimação em andamento (o card diz "calculando", não trava). */
+  calculating?: boolean;
+  /** Falha ao carregar/calcular o plano (mensagem crua; a tela não esconde). */
+  erro?: string | null;
 }
 
-/** Os objetivos do fluxo guiado — o `id` é o modo do benchmark. */
-export const GOALS: GuidedGoal[] = [
-  {
-    id: 'compare',
-    icon: Scale,
-    title: 'Comparar modelos',
-    question: 'Qual modelo responde melhor ao meu caso?',
-    detail: 'Vários modelos respondem aos mesmos cenários; um juiz decide quem foi melhor em cada um.',
-  },
-  {
-    id: 'variation',
-    icon: Copy,
-    title: 'Testar o meu prompt',
-    question: 'Esta versão do prompt é melhor que a atual?',
-    detail: 'Um modelo responde com várias versões do system prompt; o juiz diz qual resolve melhor.',
-  },
-  {
-    id: 'training',
-    icon: TrendingUp,
-    title: 'Treinar um prompt',
-    question: 'Melhore o meu prompt automaticamente.',
-    // web-code#8: o teste cego (holdout) só existe com ≥ 20 cenários (piso de 10 reservados).
-    detail: 'O prompt evolui rodada a rodada, com campeã só quando há ganho real; com 20+ cenários, termina num teste cego.',
-  },
-];
+/**
+ * W2 — segmentado "Rigor" + o PLANO ao lado, nas DUAS superfícies. O plano é o
+ * do motor (`src/engine/rigor.ts`, via shim): as linhas são as MESMAS do
+ * `--dry-run`/`estimate` (`formatRigorPlan`) — cenários, P(validar) do
+ * ganho-alvo, menor ganho certificável, custo mínimo/máximo, origem do ruído e
+ * pendências. A SPA não recalcula número nenhum nem duplica a tabela de perfis
+ * (lê `RIGOR_PROFILES_TABLE` do motor só para o rótulo/resumo).
+ */
+export function RigorPlanPanel(p: RigorPlanPanelProps) {
+  const [alvoAberto, setAlvoAberto] = useState(false);
+  const valor: RigorProfile = p.rigor ?? 'rapido';
+  // O resumo usa os números do PRÓPRIO plano (motor), não uma segunda tabela de
+  // perfis no front. Sem plano ainda (simulação), o texto é o estado da tela.
+  const resumo = p.plan
+    ? p.plan.targetDeltaPp === null
+      ? 'Exploratório: usa a configuração atual, sem ganho-alvo.'
+      : `Confirmatório: tenta certificar ganhos de ${String(p.plan.targetDeltaPp).replace('.', ',')} pp ou mais ` +
+        `(teto de ${p.plan.scenarios.requested} cenários ancorados, ${p.plan.stops.count} parada${p.plan.stops.count === 1 ? '' : 's'}).`
+    : valor === 'rapido'
+      ? 'Exploratório: usa a configuração atual, sem ganho-alvo.'
+      : 'Confirmatório: o plano do motor aparece assim que a simulação terminar.';
+  const linhas = p.linhas ?? [];
+  const alvoProblema = targetDeltaPpProblem(p.targetDeltaPp);
+  const mostrarAlvo = p.targetDeltaPp !== undefined || alvoAberto;
+  return (
+    <div className="flex w-full flex-col gap-3" data-rigor="">
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-medium text-foreground">Rigor</span>
+          <SegmentedToggle
+            value={valor}
+            onChange={(v) => p.onRigorChange(v === 'rapido' ? undefined : (v as RigorProfile))}
+            ariaLabel="Rigor"
+            className="w-[300px] max-w-full"
+          >
+            {(['rapido', 'padrao', 'rigoroso', 'exaustivo'] as const).map((id) => (
+              <SegmentedToggleOption key={id} value={id}>
+                {RIGOR_LABEL[id]}
+              </SegmentedToggleOption>
+            ))}
+          </SegmentedToggle>
+        </div>
+        <p className="text-[13px] leading-relaxed text-muted-foreground">{resumo}</p>
+      </div>
+      {/* O ganho-alvo só é oferecido com um perfil escolhido (ou quando o
+          arquivo já o trouxe): no default "Rápido" não há o que sobrepor, e
+          assim o formulário não ganha uma parada de Tab a mais. */}
+      {p.onTargetDeltaPpChange && (p.rigor !== undefined || p.targetDeltaPp !== undefined || alvoAberto) && (
+        <div className="flex flex-col gap-1.5">
+          {mostrarAlvo ? (
+            <TxtNumRow
+              label="Ganho-alvo (p.p.)"
+              sub="Vence o alvo do perfil de rigor. Vazio = usa o ganho-alvo do perfil."
+              value={p.targetDeltaPp !== undefined ? String(p.targetDeltaPp) : ''}
+              onChange={(texto) => {
+                if (texto.trim() === '') return p.onTargetDeltaPpChange?.(undefined);
+                const n = Number(texto);
+                if (Number.isFinite(n)) p.onTargetDeltaPpChange?.(n);
+              }}
+              min={TARGET_DELTA_PP_MIN}
+              max={TARGET_DELTA_PP_MAX}
+              step={1}
+              placeholder={p.plan?.targetDeltaPp !== null && p.plan?.targetDeltaPp !== undefined ? String(p.plan.targetDeltaPp) : 'sem alvo'}
+            />
+          ) : (
+            <LinkButton onClick={() => setAlvoAberto(true)}>ajustar ganho-alvo (p.p.)</LinkButton>
+          )}
+          {alvoProblema && <Banner tone="warn">{alvoProblema}</Banner>}
+        </div>
+      )}
+      <div className="rounded-lg border border-border bg-muted/40 px-3 py-2.5" data-rigor-plan="">
+        <div className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+          Plano do rigor (o mesmo do --dry-run)
+        </div>
+        {p.calculating ? (
+          <p className="mt-1 text-[13px] text-muted-foreground">
+            Calculando o plano (simulação de 1.000 ensaios com o ruído do laboratório)…
+          </p>
+        ) : p.plan ? (
+          <ul className="mt-1 flex flex-col gap-0.5 text-[13px] leading-relaxed text-muted-foreground">
+            {linhas.map((linha, i) => (
+              <li key={i}>{linha}</li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-1 text-[13px] text-muted-foreground">—</p>
+        )}
+        {p.plan && !p.plan.cost && (
+          <p className="mt-1 text-[12px] text-muted-foreground">
+            Custo do plano indisponível: o catálogo de preços não carregou — a faixa mínima/máxima não foi estimada.
+          </p>
+        )}
+        {p.plan && p.plan.issues.length > 0 && (
+          <Banner tone="warn" className="mt-2">
+            {stageCountMessage(p.plan.issues)}
+          </Banner>
+        )}
+        {p.erro && !p.calculating && (
+          <Banner tone="warn" className="mt-2">
+            Não foi possível calcular o plano de rigor: {p.erro}
+          </Banner>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------- W2: júri do juiz */
+
+export interface JuryPickerProps {
+  panel: string[];
+  onPanelChange: (ids: string[]) => void;
+  aggregation: JuryAggregation;
+  onAggregationChange: (a: JuryAggregation) => void;
+  /** Catálogo `GET /models?output_modalities=decisions` (só snapshots entram). */
+  decisionModels: readonly OpenRouterModel[];
+  decisionModelsLoading?: boolean;
+  decisionModelsError?: string | null;
+  /** LGPD: a área sensível remove membros sem rota ZDR no pré-voo. */
+  lgpd?: LgpdData | null;
+  complianceArea?: string;
+  includeRessalvas?: boolean;
+  defaultOpen?: boolean;
+}
+
+/**
+ * W2 — seletor do JÚRI do juiz de decisão (`judging.decision.panel` +
+ * `aggregation`). Só snapshots do catálogo de decisões (alias `~`/`-latest`
+ * ficam fora; o motor recusa e o `problems()` bloqueia o envio), 2–5 membros
+ * (o 1º é o principal). Avisa sobre ZDR (membros sem rota saem do júri na área
+ * sensível) e sobre modelos gratuitos (`:free` tem limite de requisições).
+ * Agregação: `unanimous` (default) ou `majority`. Sem `judgeEngine: 'decision'`
+ * o controle não é oferecido (a chamada não usa júri de decisão).
+ */
+export function JuryPicker(p: JuryPickerProps) {
+  const [aberto, setAberto] = useState(p.defaultOpen ?? p.panel.length > 0);
+  const snapshots = p.decisionModels
+    .filter((m) => !isJuryAlias(m.id))
+    .slice()
+    .sort((a, b) =>
+      a.id === DECISION_MODEL_DEFAULT ? -1 : b.id === DECISION_MODEL_DEFAULT ? 1 : a.id.localeCompare(b.id),
+    );
+  const aliases = p.decisionModels.filter((m) => isJuryAlias(m.id)).length;
+  const issues = p.panel.length > 0 ? juryPanelIssues(p.panel) : [];
+  const gratuitos = p.panel.filter((id) => id.endsWith(':free'));
+  const conhecidos = new Set(p.decisionModels.map((m) => m.id));
+  const forasDoCatalogo = p.panel.filter((id) => !conhecidos.has(id));
+  const sensivel =
+    !!p.lgpd && !!p.complianceArea && p.complianceArea !== AREA_LIVRE && isSensitiveArea(p.complianceArea, p.lgpd);
+  const semZdr = sensivel
+    ? p.panel.filter((id) => !isAllowed(id, p.complianceArea!, p.includeRessalvas === true, p.lgpd!))
+    : [];
+
+  function toggle(id: string) {
+    if (p.panel.includes(id)) {
+      p.onPanelChange(p.panel.filter((x) => x !== id));
+      return;
+    }
+    if (p.panel.length >= JURY_PANEL_MAX) return;
+    p.onPanelChange([...p.panel, id]);
+  }
+
+  return (
+    <div className="flex w-full flex-col gap-2" data-jury="">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-medium text-foreground">Júri do juiz de decisão</span>
+          {p.panel.length > 0 && (
+            <span className="text-[12px] text-muted-foreground">
+              {p.panel.length} membro{p.panel.length === 1 ? '' : 's'} ·{' '}
+              {p.aggregation === 'majority' ? 'maioria' : 'unânime'}
+            </span>
+          )}
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          aria-expanded={aberto}
+          onClick={() => setAberto((v) => !v)}
+        >
+          {aberto ? 'Fechar júri' : p.panel.length > 0 ? 'Editar júri' : 'Montar júri'}
+        </Button>
+      </div>
+      <p className="text-[13px] leading-relaxed text-muted-foreground">
+        {p.panel.length === 0
+          ? 'Sem júri: o modelo de decisão julga cada resposta sozinho; o que ficar na banda de dúvida escala para os juízes acima.'
+          : `Membros: ${p.panel.join(' + ')} — o 1º (${p.panel[0]}) é o principal; o acordo entre os vereditos decide e a divergência escala ao painel LLM.`}
+      </p>
+      {gratuitos.length > 0 && (
+        <Banner tone="warn">
+          Modelo gratuito no júri: {gratuitos.join(', ')} — o OpenRouter aplica limite de requisições em modelos{' '}
+          <code className="font-mono text-[12px]">:free</code>; o membro pode falhar ou recusar e sair da votação
+          (com menos de 2 votos válidos a célula fica <code className="font-mono text-[12px]">failed</code> e escala ao
+          painel).
+        </Banner>
+      )}
+      {semZdr.length > 0 && (
+        <Banner tone="warn">
+          LGPD ({p.complianceArea}): sem rota ZDR na allowlist — {semZdr.join(', ')}. Membro sem rota ZDR sai do júri
+          no pré-voo; com menos de 2 membros válidos o júri não atua e vale o caminho de juiz único/cascata.
+        </Banner>
+      )}
+      {issues.length > 0 && (
+        <Banner tone="warn">{issues.map((i) => i.message).join(' ')}</Banner>
+      )}
+      <p className="text-[12px] leading-relaxed text-muted-foreground">
+        ZDR: o júri são modelos de decisão do catálogo <code className="font-mono text-[11.5px]">output_modalities=decisions</code>{' '}
+        (snapshots; aliases móveis ficam fora). Em área LGPD sensível, só entram membros com rota ZDR na allowlist —
+        os demais saem do júri no pré-voo e ficam registrados. O júri exige {JURY_PANEL_MIN} a {JURY_PANEL_MAX} modelos
+        distintos.
+      </p>
+      {p.panel.length > 0 && (
+        <SettingRow
+          label="Agregação do júri"
+          sub={
+            p.aggregation === 'majority'
+              ? 'Maioria estrita decide sozinha (auto); sem maioria, a célula abstém e escala ao painel LLM.'
+              : 'Só a unanimidade decide sozinha (auto); divergência com maioria estrita escala (hitl) e sem maioria abstém.'
+          }
+        >
+          <SegmentedToggle
+            value={p.aggregation}
+            onChange={(v) => p.onAggregationChange(v as JuryAggregation)}
+            ariaLabel="Agregação do júri"
+            className="w-[220px]"
+          >
+            <SegmentedToggleOption value="unanimous">Unânime</SegmentedToggleOption>
+            <SegmentedToggleOption value="majority">Maioria</SegmentedToggleOption>
+          </SegmentedToggle>
+        </SettingRow>
+      )}
+      {aberto && (
+        <div className="flex flex-col gap-1.5 rounded-lg border border-border p-3" data-jury-list="">
+          {p.decisionModelsLoading && (
+            <p className="text-[13px] text-muted-foreground">Carregando o catálogo de modelos de decisão…</p>
+          )}
+          {p.decisionModelsError && (
+            <Banner tone="warn">
+              Catálogo de decisões indisponível ({p.decisionModelsError}). Os ids do júri podem vir pelo arquivo JSON
+              (<code className="font-mono text-[12px]">judging.decision.panel</code>).
+            </Banner>
+          )}
+          {!p.decisionModelsLoading && !p.decisionModelsError && snapshots.length === 0 && (
+            <p className="text-[13px] text-muted-foreground">Nenhum modelo de decisão no catálogo.</p>
+          )}
+          {snapshots.map((m) => {
+            const sel = p.panel.includes(m.id);
+            const idx = p.panel.indexOf(m.id);
+            const livre = m.id.endsWith(':free');
+            const zdrOk = !sensivel || isAllowed(m.id, p.complianceArea!, p.includeRessalvas === true, p.lgpd!);
+            return (
+              <label
+                key={m.id}
+                className={cn(
+                  'flex cursor-pointer items-start gap-2 rounded-md px-1.5 py-1 hover:bg-muted/50',
+                  !sel && p.panel.length >= JURY_PANEL_MAX && 'cursor-not-allowed opacity-60',
+                )}
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5 accent-[var(--primary)]"
+                  checked={sel}
+                  disabled={!sel && p.panel.length >= JURY_PANEL_MAX}
+                  onChange={() => toggle(m.id)}
+                  aria-label={`Júri: ${m.name ?? m.id}`}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-1.5 text-[13px]">
+                    <span className="font-medium text-foreground">{m.name ?? m.id}</span>
+                    {sel && idx === 0 && (
+                      <span className="rounded bg-primary/10 px-1.5 text-[11px] text-primary">1º · principal</span>
+                    )}
+                    {sel && idx > 0 && (
+                      <span className="rounded bg-muted px-1.5 text-[11px] text-muted-foreground">{idx + 1}º</span>
+                    )}
+                    {livre && (
+                      <span className="rounded bg-parcial-soft px-1.5 text-[11px] text-foreground">
+                        grátis · limite de requisições
+                      </span>
+                    )}
+                    {!zdrOk && (
+                      <span className="rounded bg-muted px-1.5 text-[11px] text-muted-foreground">sem rota ZDR</span>
+                    )}
+                  </span>
+                  <code className="block font-mono text-[11.5px] text-muted-foreground">{m.id}</code>
+                </span>
+              </label>
+            );
+          })}
+          {forasDoCatalogo.length > 0 && (
+            <p className="text-[12px] text-muted-foreground">
+              Fora do catálogo (mantidos do arquivo): {forasDoCatalogo.join(', ')}.
+            </p>
+          )}
+          {aliases > 0 && (
+            <p className="text-[12px] text-muted-foreground">
+              {aliases} alias{aliases === 1 ? '' : 'es'} móvel{aliases === 1 ? '' : 'eis'} do catálogo ficou
+              {aliases === 1 ? '' : 'ram'} fora: o júri só aceita snapshots.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /* -------------------------------------------------------------------- props */
 
@@ -140,6 +456,20 @@ export interface GuidedSetupProps {
   importedFixed: boolean;
   /** O gerador vai ser chamado (ainda falta cenário para o total). */
   precisaGerar: boolean;
+  /** D2/W1: teto do campo "Quantos" vindo de `stageFormPlan` (50 sintético / 5.000 ancorado). */
+  stageMax?: number;
+  /**
+   * D2/W1: cenários da biblioteca (`scenarios.from: 'library'`) — a SPA não a
+   * resolve; o plano e o passo Limites dizem isso e recomendam o terminal.
+   */
+  library?: { profile: string; count: number } | null;
+  /**
+   * D2/W1: recomendação do terminal (acima do limite da aba ou biblioteca),
+   * com o comando e o config exportado. Ausente = o config roda na aba.
+   */
+  terminal?: StageTerminalRecommendation | null;
+  /** Baixa o config exportado (o mesmo «Exportar JSON» da Nova Run). */
+  onExportConfig?: () => void;
   /**
    * Julgamento por referência efetivo (gabarito gerado por cenário). Desligado
    * — comparar modelos, o default — o juiz ranqueia lado a lado e não há final
@@ -178,6 +508,23 @@ export interface GuidedSetupProps {
   onOpenClassic: () => void;
   /** Já tentou iniciar: o ponto de pendência do trilho fica vermelho (como nas seções). */
   tried?: boolean;
+  /* ---- W2: rigor, plano e júri (opcionais p/ testes e telas sem os campos) ---- */
+  rigor?: RigorProfile;
+  setRigor?: (v: RigorProfile | undefined) => void;
+  samplingTargetDeltaPp?: number;
+  setSamplingTargetDeltaPp?: (v: number | undefined) => void;
+  /** Plano resolvido pelo motor (`rigorPlanForForm`); null enquanto calcula. */
+  rigorPlan?: RigorPlan | null;
+  rigorLinhas?: readonly string[];
+  rigorCalculating?: boolean;
+  rigorErro?: string | null;
+  /** Júri do juiz de decisão: 2–5 snapshots (o 1º é o principal). */
+  juryPanel?: string[];
+  juryAggregation?: JuryAggregation;
+  judgeEngine?: 'decision' | 'llm';
+  lgpd?: LgpdData | null;
+  complianceArea?: string;
+  includeRessalvas?: boolean;
 }
 
 function usd(v: number): string {
@@ -190,48 +537,6 @@ function labelOf(models: OpenRouterModel[], id: string | undefined): string {
   if (!id) return '—';
   const m = models.find((x) => x.id === id);
   return (m as { name?: string } | undefined)?.name ?? id;
-}
-
-/* -------------------------------------------------------------------- passos */
-
-export function GoalCard({
-  goal,
-  selected,
-  onPick,
-}: {
-  goal: GuidedGoal;
-  selected: boolean;
-  onPick: () => void;
-}) {
-  const Icon = goal.icon;
-  return (
-    <button
-      type="button"
-      aria-pressed={selected}
-      onClick={onPick}
-      className={cn(
-        'flex flex-col gap-1.5 rounded-xl p-4 text-left ring-1 transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
-        selected
-          ? 'bg-primary/10 ring-primary'
-          : 'bg-card ring-foreground/10 hover:ring-foreground/25',
-      )}
-    >
-      <span className="flex items-center gap-2.5">
-        <span
-          className={cn(
-            'grid size-7 shrink-0 place-items-center rounded-lg',
-            selected ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground',
-          )}
-        >
-          <Icon className="size-4" aria-hidden="true" />
-        </span>
-        <span className="font-heading text-sm font-medium">{goal.title}</span>
-        {selected && <Check className="ml-auto size-4 text-primary" aria-hidden="true" />}
-      </span>
-      <span className="text-[13px] font-medium text-foreground">{goal.question}</span>
-      <span className="text-[13px] leading-relaxed text-muted-foreground">{goal.detail}</span>
-    </button>
-  );
 }
 
 /** O plano da run em linguagem natural — a representação de ALTO NÍVEL do config. */
@@ -254,8 +559,9 @@ function RunPlan({ p }: { p: GuidedSetupProps }) {
   // arquivo o gerador cria só o que falta (ou nem é chamado).
   // Concordância: "1 cenário vem", "2 cenários vêm".
   const vem = (n: number) => (n === 1 ? 'vem' : 'vêm');
-  const cenarios =
-    p.importedCount > 0 && !p.precisaGerar
+  const cenarios = p.library
+    ? `Os ${cen(p.library.count)} vêm da biblioteca "${p.library.profile}" — resolvidos no terminal (a SPA não lê a biblioteca).`
+    : p.importedCount > 0 && !p.precisaGerar
       ? p.importedCount === 1
         ? 'O cenário importado é usado como está — o gerador não é chamado.'
         : `Os ${cen(p.importedCount)} importados são usados como estão — o gerador não é chamado.`
@@ -288,6 +594,23 @@ function RunPlan({ p }: { p: GuidedSetupProps }) {
     : p.duelsOn && p.finalists > 0
       ? `No fim, os ${p.finalists} melhores duelam entre si em todos os cenários${p.referenceJudging ? '' : ' com gabarito'} — o duelo final confirma o vencedor.`
       : 'Sem duelo final: o vencedor sai do placar de vereditos.';
+  // W2 — o plano de rigor (quando o perfil/alvo foi escolhido) entra no resumo
+  // em linguagem natural, com os números do motor (mesmo `RigorPlan`).
+  const planoRigor =
+    p.rigorPlan && (p.rigor !== undefined || p.samplingTargetDeltaPp !== undefined)
+      ? p.rigorPlan.shortfall
+        ? `Rigor ${p.rigorPlan.profile} (${p.rigorPlan.label}): ${p.rigorPlan.shortfall.message}.`
+        : `Rigor ${p.rigorPlan.profile} (${p.rigorPlan.label}): ${cen(p.rigorPlan.scenarios.total)}` +
+          (p.rigorPlan.probability?.pValidated !== null && p.rigorPlan.probability?.pValidated !== undefined
+            ? `; P(validar) para +${p.rigorPlan.probability.targetDeltaPp} pp: ${Math.round(p.rigorPlan.probability.pValidated * 100)}%`
+            : p.rigorPlan.targetDeltaPp === null
+              ? '; sem ganho-alvo'
+              : '') +
+          (p.rigorPlan.certifiableDeltaPp !== null
+            ? `; menor ganho certificável: ${String(p.rigorPlan.certifiableDeltaPp).replace('.', ',')} pp ou mais`
+            : '') +
+          '.'
+      : null;
   const passos = [
     cenarios,
     gabaritoPasso,
@@ -296,6 +619,7 @@ function RunPlan({ p }: { p: GuidedSetupProps }) {
       : `O modelo ${lista} responde a cada cenário ${p.mode === 'training' ? 'com o prompt atual e as variantes que o desafiam, rodada a rodada' : 'com cada versão do prompt'}.`,
     julgamento,
     final,
+    planoRigor,
     p.mode === 'training'
       ? p.plannedStages >= MIN_SCENARIOS_FOR_HOLDOUT
         ? 'No treino, uma variante só vira campeã se superar a atual com margem e passar no teste de significância; a sessão termina num teste cego (holdout).'
@@ -430,6 +754,12 @@ export function GuidedSetup(p: GuidedSetupProps) {
                 O tema guia a geração dos cenários — as perguntas que os participantes vão ter de
                 responder. Uma frase chega: assunto + tipo de situação.
               </p>
+              {p.library && (
+                <Banner tone="warn">
+                  Os cenários vêm da biblioteca "{p.library.profile}" ({p.library.count}) — a SPA não
+                  lê a biblioteca; o config sai daqui para o terminal.
+                </Banner>
+              )}
               <SettingGroup>
                 <AreaRow
                   label="Tema"
@@ -488,23 +818,27 @@ export function GuidedSetup(p: GuidedSetupProps) {
                     tuningFields={isCompare ? ['effort', 'temperature'] : ['effort', 'temperature']}
                   />
                 </SettingRow>
-                <SettingRow
-                  wide
-                  label="Gerador de cenários"
-                  sub="Escreve as perguntas a partir do tema. Um modelo barato e capaz chega."
-                >
-                  <ModelSelector
-                    multi={false}
-                    title="Gerador"
-                    value={p.datagen}
-                    onChange={p.setDatagen}
-                    models={p.models}
-                    loading={p.modelsLoading}
-                    tuning={p.tuning}
-                    onTuningChange={p.onTuningChange}
-                    tuningFields={['effort']}
-                  />
-                </SettingRow>
+                {/* Biblioteca (D2/W1): os cenários vêm dela, resolvida no
+                    terminal — o gerador não é chamado. */}
+                {!p.library && (
+                  <SettingRow
+                    wide
+                    label="Gerador de cenários"
+                    sub="Escreve as perguntas a partir do tema. Um modelo barato e capaz chega."
+                  >
+                    <ModelSelector
+                      multi={false}
+                      title="Gerador"
+                      value={p.datagen}
+                      onChange={p.setDatagen}
+                      models={p.models}
+                      loading={p.modelsLoading}
+                      tuning={p.tuning}
+                      onTuningChange={p.onTuningChange}
+                      tuningFields={['effort']}
+                    />
+                  </SettingRow>
+                )}
                 <SettingRow
                   wide
                   label="Juízes"
@@ -532,6 +866,21 @@ export function GuidedSetup(p: GuidedSetupProps) {
                     tuningFields={['effort']}
                   />
                 </SettingRow>
+                {/* W2 — o seletor de júri mora no diálogo «Júri» do topo (o
+                    mesmo nas duas superfícies; um controle novo no caminho do
+                    formulário estouraria o orçamento de Tab do IMPL-106).
+                    Aqui fica só o resumo, sem parada de Tab. */}
+                {p.judgeEngine !== 'llm' && p.judgeEngine !== undefined && (
+                  <SettingRow
+                    wide
+                    label="Júri do juiz de decisão"
+                    sub={
+                      (p.juryPanel?.length ?? 0) > 0
+                        ? `Júri de ${p.juryPanel!.length} (${p.juryAggregation === 'majority' ? 'maioria' : 'unânime'}): ${p.juryPanel!.join(' + ')} — o 1º é o principal.`
+                        : 'Sem júri: o modelo de decisão julga sozinho (o que ficar em dúvida escala para os juízes acima).'
+                    }
+                  />
+                )}
                 {/* Gabarito (IMPL-048): obrigatório em teste/treino e distinto de
                     juízes e do modelo sob teste — por isso mora AQUI, à vista.
                     No compare é opcional (vazio = 1º juiz) e só aparece se já
@@ -572,7 +921,12 @@ export function GuidedSetup(p: GuidedSetupProps) {
               <SettingGroup>
                 {/* web-live#14: com etapas cruas importadas o arquivo FIXA o
                     total — um campo que não age não é oferecido. */}
-                {p.importedFixed ? (
+                {p.library ? (
+                  <SettingRow
+                    label="Cenários"
+                    sub={`${p.library.count} cenários da biblioteca "${p.library.profile}" — resolvidos no terminal (a SPA não lê a biblioteca).`}
+                  />
+                ) : p.importedFixed ? (
                   <SettingRow
                     label="Cenários"
                     sub={`${p.importedCount === 1 ? '1 cenário importado' : `${p.importedCount} cenários importados`} — o arquivo fixa o total (o gerador não é chamado). Para mudar, importe outro arquivo ou remova-os na configuração completa.`}
@@ -592,8 +946,15 @@ export function GuidedSetup(p: GuidedSetupProps) {
                     value={p.stages}
                     onChange={p.setStages}
                     min={1}
-                    max={50}
+                    max={p.stageMax ?? (p.importedCount > 0 ? STAGES_ANCHORED_MAX : STAGES_MAX)}
                   />
+                )}
+                {/* D2/W1: acima do limite da aba (ou biblioteca) o terminal é o
+                    caminho; o config exportado é o mesmo do «Exportar JSON». */}
+                {p.terminal && (
+                  <SettingRow wide>
+                    <TerminalRecommendation recommendation={p.terminal} onExport={p.onExportConfig} />
+                  </SettingRow>
                 )}
                 {/* web-live#5: aviso de poder ao lado do campo que o resolve. */}
                 {p.mode === 'training' && p.trainingPower && (
@@ -646,7 +1007,32 @@ export function GuidedSetup(p: GuidedSetupProps) {
           <SmoothTabsPanel value="revisao">
             <div className="flex flex-col gap-4">
               <h2 className="font-heading text-base font-medium">O plano da run</h2>
+              {/* W2 — Rigor + plano ao lado, no passo de REVISÃO (onde o plano
+                  é lido antes de gastar): o painel é o MESMO da completa e o
+                  plano é o do motor (`formatRigorPlan`: cenários, P(validar),
+                  menor ganho certificável, custo e origem do ruído). Fica aqui
+                  — e não em Limites — para não estourar o orçamento de Tab do
+                  IMPL-106 (Limites já vai a 10 paradas em variation/training). */}
+              {p.setRigor && (
+                <SettingGroup>
+                  <SettingRow wide>
+                    <RigorPlanPanel
+                      rigor={p.rigor}
+                      onRigorChange={p.setRigor}
+                      targetDeltaPp={p.samplingTargetDeltaPp}
+                      onTargetDeltaPpChange={p.setSamplingTargetDeltaPp}
+                      plan={p.rigorPlan ?? null}
+                      linhas={p.rigorLinhas}
+                      calculating={p.rigorCalculating}
+                      erro={p.rigorErro}
+                    />
+                  </SettingRow>
+                </SettingGroup>
+              )}
               <RunPlan p={p} />
+              {p.terminal && (
+                <TerminalRecommendation recommendation={p.terminal} onExport={p.onExportConfig} />
+              )}
 
               {p.problems.length > 0 ? (
                 <div className="rounded-lg border border-border p-3">

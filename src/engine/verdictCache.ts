@@ -226,6 +226,18 @@ export interface VerdictCacheStats {
   size: number;
 }
 
+/**
+ * D6 — retrato serializável do cache de vereditos da sessão: as entradas
+ * (chave exata → resposta) e os contadores acumulados. O trainer grava este
+ * retrato no estado de retomada; ao retomar, o cache é reidratado e as
+ * iterações seguintes continuam acertando os mesmos vereditos (nenhuma
+ * chamada de juiz já paga é refeita).
+ */
+export interface VerdictCacheSnapshot {
+  entries: { key: string; entry: VerdictCacheEntry }[];
+  stats: Pick<VerdictCacheStats, 'cacheHits' | 'cacheTotal' | 'retests' | 'disagreements' | 'invalidations'>;
+}
+
 /** Resultado de um lookup: entrada + se ela pede re-teste amostral. */
 export interface VerdictCacheLookup {
   entry: VerdictCacheEntry;
@@ -342,5 +354,61 @@ export class VerdictCache {
   /** Limpeza sem contagem (fim de sessão). */
   clear(): void {
     this.entries.clear();
+  }
+
+  /** D6 — retrato copiável do cache (entradas + contadores) para o record. */
+  exportState(): VerdictCacheSnapshot {
+    return {
+      entries: [...this.entries.entries()].map(([key, entry]) => ({
+        key,
+        entry: { ...entry, ...(entry.guard ? { guard: { ...entry.guard } } : {}) },
+      })),
+      stats: {
+        cacheHits: this.cacheHits,
+        cacheTotal: this.cacheTotal,
+        retests: this.retests,
+        disagreements: this.disagreements,
+        invalidations: this.invalidations,
+      },
+    };
+  }
+
+  /**
+   * D6 — reidrata o cache a partir do retrato gravado no estado da sessão.
+   * Entradas e contadores são somados/restaurados; o TTL continua valendo pelo
+   * `storedAt` original (dinheiro/reuso honestos: cache velho não vira hit).
+   */
+  importState(snapshot: VerdictCacheSnapshot | undefined | null, opts: { stats?: boolean } = {}): void {
+    if (!snapshot || !Array.isArray(snapshot.entries)) return;
+    for (const item of snapshot.entries) {
+      if (!item || typeof item.key !== 'string' || !item.entry || typeof item.entry.text !== 'string') continue;
+      const e = item.entry;
+      this.entries.set(item.key, {
+        text: e.text,
+        ...(e.finishReason !== undefined ? { finishReason: e.finishReason } : {}),
+        ...(e.nativeFinishReason !== undefined ? { nativeFinishReason: e.nativeFinishReason } : {}),
+        ...(e.refusal !== undefined ? { refusal: e.refusal } : {}),
+        ...(e.truncated !== undefined ? { truncated: e.truncated } : {}),
+        storedAt: typeof e.storedAt === 'number' && Number.isFinite(e.storedAt) ? e.storedAt : Date.now(),
+        retest: e.retest === true,
+        retested: e.retested === true,
+        ...(e.guard ? { guard: { ...e.guard } } : {}),
+      });
+    }
+    if (opts.stats === false || !snapshot.stats) return;
+    const s = snapshot.stats;
+    const add = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+    this.cacheHits += add(s.cacheHits);
+    this.cacheTotal += add(s.cacheTotal);
+    this.retests += add(s.retests);
+    this.disagreements += add(s.disagreements);
+    this.invalidations += add(s.invalidations);
+  }
+
+  /** D6 — construtor a partir do retrato gravado (usado na retomada). */
+  static fromState(snapshot: VerdictCacheSnapshot | undefined | null, opts: VerdictCacheOptions = {}): VerdictCache {
+    const cache = new VerdictCache(opts);
+    cache.importState(snapshot);
+    return cache;
   }
 }

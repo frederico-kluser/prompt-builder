@@ -27,6 +27,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -41,7 +42,7 @@ import { z } from 'zod';
 import { EXIT } from '../src/cli/output.js';
 import { docTopicFiles, readDocTopic } from '../src/cli/commands/knowledge.js';
 import { callTool } from '../src/cli/commands/mcp.js';
-import { arenaConfigSchema } from '../src/configFile.js';
+import { arenaConfigSchema, CONFIG_DOC_ANNEXES } from '../src/configFile.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const { cmd: NODE, entry: ENTRY } = nodeOrTsx(path.join(ROOT, 'src', 'cli', 'index.ts'));
@@ -56,7 +57,10 @@ const INDEX = JSON.parse(readFileSync(path.join(ROOT, 'agent-docs', 'index.json'
 
 let base = '';
 beforeAll(() => {
-  base = mkdtempSync(path.join(tmpdir(), 'pb-docs-init-'));
+  // macOS: `tmpdir()` devolve `/var/...`, mas o CLI grava o caminho REAL
+  // (`/private/var/...`). O realpath aqui mantém o teste independente do
+  // symlink do TMPDIR (no Linux é no-op).
+  base = realpathSync(mkdtempSync(path.join(tmpdir(), 'pb-docs-init-')));
 });
 afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true });
@@ -159,8 +163,16 @@ function schemaKeys(node: unknown, acc = new Set<string>()): Set<string> {
   return acc;
 }
 
-describe('agent-docs/config.md documenta o arena-config@1 REAL', () => {
-  const doc = readFileSync(path.join(ROOT, 'agent-docs', 'config.md'), 'utf-8');
+describe('agent-docs/config.md (+ anexos) documenta o arena-config@1 REAL', () => {
+  // F2: o corpo conferido é `config.md` MAIS os anexos declarados em
+  // `CONFIG_DOC_ANNEXES` (vazia nesta task; a D2 cria `rigor.md` e a J3,
+  // `judge.md`). `config.md` está no teto de 20.480 bytes e não cresce — chave
+  // nova de config é documentada no anexo certo, não aqui.
+  const arquivosDoContrato = [
+    path.join(ROOT, 'agent-docs', 'config.md'),
+    ...CONFIG_DOC_ANNEXES.map((rel) => path.join(ROOT, rel)),
+  ];
+  const doc = arquivosDoContrato.map((f) => readFileSync(f, 'utf-8')).join('\n\n');
 
   it('toda chave aceita pelo arenaConfigSchema aparece no doc', () => {
     const js = z.toJSONSchema(arenaConfigSchema, { io: 'input', unrepresentable: 'any' });
@@ -184,8 +196,10 @@ describe('agent-docs/config.md documenta o arena-config@1 REAL', () => {
     expect(doc).toContain('docs agent-task');
   });
 
-  it('cabe no teto por agent-doc do tarball (20 KB) — tópico longo, mas não o de 9000 tokens', () => {
-    expect(Buffer.byteLength(doc, 'utf-8')).toBeLessThanOrEqual(20_480);
+  it('cada doc do contrato cabe no teto por agent-doc do tarball (20 KiB) — config.md e cada anexo', () => {
+    for (const f of arquivosDoContrato) {
+      expect(Buffer.byteLength(readFileSync(f, 'utf-8'), 'utf-8'), path.relative(ROOT, f)).toBeLessThanOrEqual(20_480);
+    }
   });
 });
 

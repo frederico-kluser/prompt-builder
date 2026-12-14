@@ -35,6 +35,16 @@ vi.mock('@/components/motion-ui/stagger-reveal', () => ({
   StaggerRevealHeadline: (p: { children?: unknown }) => p.children,
   StaggerRevealItem: (p: { children?: unknown }) => p.children,
 }));
+// W2: o segmentado de Rigor (Motion UI) vira um grupo semântico simples.
+vi.mock('@/components/motion-ui/segmented-toggle', async () => {
+  const { createElement } = await import(pathToFileURL(WEB_REACT).href);
+  return {
+    SegmentedToggle: (p: { ariaLabel?: string; children?: unknown }) =>
+      createElement('div', { role: 'group', 'aria-label': p.ariaLabel }, p.children),
+    SegmentedToggleOption: (p: { value?: string; children?: unknown }) =>
+      createElement('button', { type: 'button', 'data-value': p.value }, p.children),
+  };
+});
 // Trilho semântico simples: TODOS os painéis renderizados, cada um marcado.
 vi.mock('@/components/motion-ui/smooth-tabs', async () => {
   const { createElement } = await import(pathToFileURL(WEB_REACT).href);

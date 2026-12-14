@@ -1,0 +1,9 @@
+{
+  "rename_key": {
+    "map": {
+      "resolve": "atende_plenamente",
+      "parcial": "atende_em_parte",
+      "nao": "nao_atende"
+    }
+  }
+}

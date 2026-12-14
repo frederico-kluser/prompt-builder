@@ -106,7 +106,13 @@ export type JevQuestionSpec =
     })
   | (JevQuestionBase & { type: 'score'; criteria: CriterionEntry[]; keyMap?: undefined });
 
-/** Projeção do caso bruto (J8): escolhe/renomeia/trunca campos — nunca altera o conteúdo. */
+/**
+ * Projeção do caso bruto (J8): escolhe/renomeia/trunca campos — nunca altera o
+ * conteúdo. `untrusted` é SÓ DECLARATIVO: não muda o corpo enviado (o
+ * `projectState` ignora o campo). O lint `state.untrusted_inert` usa a marca
+ * para cobrar a frase de proteção nas `instructions`; aplicá-la é a hipótese
+ * H2 (J4).
+ */
 export interface JevStateView {
   fields: { from: string; as: string; maxChars?: number; untrusted?: boolean }[];
 }
@@ -136,6 +142,8 @@ export type JevOperatorId =
   | 'polarity_align'
   | 'rewrite_levels'
   | 'rename_key'
+  | 'untrusted_guard'
+  | 'option_order'
   | 'translate_spec'
   | 'fit_policy';
 
@@ -258,6 +266,8 @@ export interface JevScoredAnswer {
   absError?: number;
   /** A célula veio fora do contrato (conta errado; p uniforme). */
   invalid?: boolean;
+  /** A resposta foi uma RECUSA declarada (`type: "refusal"`): inválida e pior caso, contada à parte. */
+  refused?: boolean;
   /** As reps discordaram do previsto. */
   flipped?: boolean;
   calibrated?: { pTrue: number; pTop: number; brier: number | null; logLoss: number; signal: number; band: JevScoredAnswer['band'] };
@@ -292,6 +302,8 @@ export interface JevMetrics {
   /** Pontuados (ok + invalid em todas as reps). */
   nScored: number;
   nInvalid: number;
+  /** Recusas declaradas (`answer.refusal`), contadas à parte; já incluídas em `nInvalid`. Ausente = 0/record antigo. */
+  nRefused?: number;
   /** Sem nota (error/blocked). */
   nNoScore: number;
   /** `null` (como logLoss/ece/eceAdaptive/aurc/coverageAtAuto) = nada pontuado (`nScored = 0`). */
@@ -342,6 +354,8 @@ export interface JevMetricsHeadline {
   coverageAtAuto: number | null;
   precisionAtAuto: number | null;
   wrongAuto: number;
+  /** Recusas declaradas pelo modelo (só presente quando > 0). */
+  nRefused?: number;
   p50Ms: number | null;
   p95Ms: number | null;
   costPer1kDecisions: number | null;
@@ -411,6 +425,8 @@ export interface JevTrainConfig {
   patience: number;
   targetPrecision: number;
   maxCostIncreasePct?: number;
+  /** J10: gate sequencial (caso como unidade). Ausente = gate de hoje (fixed-n). */
+  looks?: JevLooks;
 }
 
 export interface ResolvedJevConfig {
@@ -545,9 +561,51 @@ export interface JevIterationRecord {
     decision: 'promoted' | 'held' | 'inconclusive' | 'baseline' | 'stopped';
     heldBy?: string[];
   };
+  /**
+   * J10 — paradas do gate sequencial (`train.looks`). Ausente quando o gate
+   * é o de hoje (fixed-n). Cada parada é auditável: α pré-registrado, p
+   * ajustado, ganho bruto e desfecho (`continue`/`promote`/`no-gain`/...).
+   */
+  looks?: JevLookRecord[];
   costUsd: number;
   resolvedModel?: string;
 }
+
+/** Uma parada pré-registrada do gate sequencial do treino de decisões. */
+export interface JevLookRecord {
+  /** 0-based: índice da parada. */
+  look: number;
+  /** Casos de SELEÇÃO acumulados até esta parada. */
+  nSelection: number;
+  /** Fração de informação t = nSelection / total de casos de seleção. */
+  t: number;
+  /** α nominal da parada (limiar do max-T; 0 em "só futilidade"). */
+  alpha: number;
+  /** Soma dos α nominais até esta parada. */
+  alphaCumulative: number;
+  /** B do Monte Carlo dimensionado; 0 em "só futilidade". */
+  mcB: number;
+  /** true = α_k inalcançável: a parada não tenta rejeitar. */
+  futilityOnly: boolean;
+  /** Casos de seleção efetivamente revelados até aqui. */
+  nRevealed: number;
+  /** Desfecho da parada. */
+  outcome: 'continue' | 'promote' | 'no-gain' | 'held' | 'inconclusive';
+  /** true = o teste max-T rodou nesta parada. */
+  tested: boolean;
+  /** true = a parada encerrou por futilidade (sem gastar α). */
+  futility?: boolean;
+  /** p ajustado do melhor candidato na parada (auditoria). */
+  pAdjusted?: number;
+  /** Δ bruto do melhor candidato na parada (p.p.; auditoria). */
+  gainPp?: number;
+  bestSpecId?: string;
+  /** α efetivamente gasto até aqui (soma só das paradas testadas). */
+  alphaSpent: number;
+}
+
+/** `train.looks` no `jev-config@1`: `'auto'`, `'off'` ou lista crescente de casos. */
+export type JevLooks = 'auto' | 'off' | number[];
 
 export interface JevHoldout {
   runId: string;

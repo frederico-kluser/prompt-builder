@@ -8,7 +8,8 @@
 //  (i)    run de exemplo roda na aba e fecha `finished`, record + resumo no
 //         IndexedDB (v3), custo = fatura do fake, lock solto no fim;
 //  (ii)   recusas ANTES de gastar: sem key, lint com erro, área LGPD sensível
-//         (o Jev não é ZDR), custo acima do limiar sem "sim" — 0 decisões;
+//         (modelo de decisão SEM endpoint ZDR, e rigor sem ressalvas), custo
+//         acima do limiar sem "sim" — 0 decisões;
 //  (iii)  cancelar: nenhuma decisão nova sai; record `aborted`/`cancelled`;
 //  (iv)   aba fechada no meio: a próxima aba acha a órfã e a marca `aborted`
 //         (com o parcial) — sem timestamp, só pelo lock;
@@ -140,13 +141,21 @@ describe('JEV no navegador — run de exemplo na aba', () => {
     quebrado.spec.questions.is_bug.criteria = { true: 'quebrado' };
     await expect(aba.jev.startJev(quebrado as never)).rejects.toMatchObject({ code: 'JEV_CONFIG' });
 
-    // Área LGPD sensível: o modelo de decisão (liquid/d1.3-ultra) não está na
-    // allowlist ZDR do produto → recusa no pré-voo (fail-closed).
-    const sensivel = { ...base, compliance: { area: 'saude' } };
-    const recusa = await aba.jev.startJev(sensivel as never).catch((e: unknown) => e as Error);
+    // J9: em área sensível o modelo COM endpoint ZDR elegível (liquid/d1.3-ultra,
+    // "permitido com ressalvas") passa com includeRessalvas; o que NÃO tem ZDR
+    // (`jaredpalmer/kev-4b`) segue recusado no pré-voo (fail-closed).
+    const sensivel = { ...base, compliance: { area: 'saude', includeRessalvas: true } };
+    const semZdr = { ...sensivel, models: { decision: ['jaredpalmer/kev-4b'] } };
+    const recusa = await aba.jev.startJev(semZdr as never).catch((e: unknown) => e as Error);
     expect(recusa).toBeInstanceOf(Error);
-    expect(String((recusa as Error).message)).toMatch(/liquid\/d1\.3-ultra/);
+    expect(String((recusa as Error).message)).toMatch(/jaredpalmer\/kev-4b/);
     expect(String((recusa as Error).message)).toMatch(/saude|sensível|LGPD/i);
+    // Rigor máximo (sem ressalvas) continua recusando o modelo que é
+    // "permitido com ressalvas" — a liberação da J9 não afrouxa o rigor.
+    const rigor = await aba.jev.startJev({ ...base, compliance: { area: 'saude' } } as never).catch((e: unknown) => e as Error);
+    expect(rigor).toBeInstanceOf(Error);
+    expect(String((rigor as Error).message)).toMatch(/liquid\/d1\.3-ultra/);
+    expect(String((rigor as Error).message)).toMatch(/ressalvas/);
 
     // Custo acima do limiar sem "sim": recusa com a estimativa.
     const caro = { ...base, mode: 'compare', models: { decision: ['typesafe/jev-1.13'], llm: [{ modelId: 'caro/llm' }] } };

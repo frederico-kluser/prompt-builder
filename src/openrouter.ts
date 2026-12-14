@@ -4,7 +4,7 @@ import { isControlSignal, isGenerationId, toControlSignal, type SettleDetails } 
 import { classifyPrice, priceTokens, type PriceFieldKind } from './engine/pricing.js';
 import { effortLabelOf, finishSignalsOf, isTruncated, truncationSignals } from './engine/truncation.js';
 import { createPiiGuard, type PiiGuardStats } from './engine/pii.js';
-import { applySensitiveRouting } from './engine/sensitiveRouting.js';
+import { applySensitiveRouting, assertNoSensitiveMedia } from './engine/sensitiveRouting.js';
 import {
   judgeContractHash,
   VerdictCache,
@@ -3472,14 +3472,19 @@ export class OpenRouterGateway {
    * string, sem teto de profundidade — os VALORES; chaves de opção e ids ficam
    * intactos) e o roteamento sensível LGPD é aplicado POR ÚLTIMO (fail-closed:
    * modelo fora da allowlist ZDR lança aqui, antes da reserva e do fetch).
+   * J9: em área sensível, mídia no estado é recusada ANTES da cascata (ela não
+   * varre imagem/vídeo) — mesma postura do gate de imagem do chat.
    * Nunca vão `temperature`, `max_tokens`, `reasoning` nem `user` (o endpoint
    * ignora temperatura e recusa `user` longo; toda temperatura é pós-hoc).
    */
   private buildDecisionBody(p: DecideParams): Record<string, unknown> {
+    const routing = p.sink?.sensitiveRouting?.();
+    // Fail-closed LGPD (J9): imagem/vídeo no estado não sai em área sensível.
+    assertNoSensitiveMedia(p.state, routing, p.modelId, p.role ?? 'competitor');
     const safe = this.piiGuard.protectDeep({ state: p.state, questions: p.questions }, piiScopeOf(p.sink));
     const body: Record<string, unknown> = { model: p.modelId, state: safe.state, questions: safe.questions };
     if (typeof p.sessionId === 'string' && p.sessionId.trim()) body.session_id = p.sessionId.trim().slice(0, 256);
-    applySensitiveRouting(body, p.sink?.sensitiveRouting?.(), p.modelId, p.role ?? 'competitor');
+    applySensitiveRouting(body, routing, p.modelId, p.role ?? 'competitor');
     return body;
   }
 

@@ -1,0 +1,340 @@
+{
+ "_note": "F6: saida de main (dist de 2026-12-14) para judgeEngine:llm SEM rotulo — byte a byte igual.",
+ "catalog": [
+  {
+   "id": "fake/a",
+   "name": "fake/a",
+   "context_length": 128000,
+   "pricing": {
+    "prompt": "0.000001",
+    "completion": "0.000002"
+   },
+   "supported_parameters": [
+    "temperature",
+    "seed",
+    "max_tokens",
+    "response_format"
+   ]
+  },
+  {
+   "id": "fake/b",
+   "name": "fake/b",
+   "context_length": 128000,
+   "pricing": {
+    "prompt": "0.000002",
+    "completion": "0.000004"
+   },
+   "supported_parameters": [
+    "temperature",
+    "seed",
+    "max_tokens",
+    "response_format"
+   ]
+  },
+  {
+   "id": "fake/judge",
+   "name": "fake/judge",
+   "context_length": 128000,
+   "pricing": {
+    "prompt": "0.000003",
+    "completion": "0.000015"
+   },
+   "supported_parameters": [
+    "temperature",
+    "seed",
+    "max_tokens",
+    "response_format"
+   ]
+  },
+  {
+   "id": "fake/ref",
+   "name": "fake/ref",
+   "context_length": 128000,
+   "pricing": {
+    "prompt": "0.000001",
+    "completion": "0.000002"
+   },
+   "supported_parameters": [
+    "temperature",
+    "seed",
+    "max_tokens",
+    "response_format"
+   ]
+  },
+  {
+   "id": "fake/gen",
+   "name": "fake/gen",
+   "context_length": 128000,
+   "pricing": {
+    "prompt": "0.000001",
+    "completion": "0.000002"
+   },
+   "supported_parameters": [
+    "temperature",
+    "seed",
+    "max_tokens",
+    "response_format"
+   ]
+  },
+  {
+   "id": "fake/opt",
+   "name": "fake/opt",
+   "context_length": 128000,
+   "pricing": {
+    "prompt": "0.000002",
+    "completion": "0.000004"
+   },
+   "supported_parameters": [
+    "temperature",
+    "seed",
+    "max_tokens",
+    "response_format"
+   ]
+  }
+ ],
+ "expected": {
+  "compare": {
+   "point": 0.94119,
+   "low": 0.7058925,
+   "high": 0.94119,
+   "byRole": {
+    "datagen": 0.016933999999999998,
+    "gabarito": 0.027376,
+    "competitor": 0.020399999999999998,
+    "judge": 0.55392,
+    "duel": 0.32256,
+    "rewriter": 0,
+    "agent": 0
+   },
+   "perIteration": 0.94119,
+   "unpricedModelIds": [],
+   "unknownPriceModelIds": [],
+   "assumptions": {
+    "unknownPrice": "exclude",
+    "ctxInTokens": 500,
+    "maxOutputTokens": 600,
+    "stages": 4,
+    "repeats": 1,
+    "iterations": 1,
+    "contestants": 2,
+    "judges": 1,
+    "datagenBatches": 1,
+    "duelPairs": 1,
+    "reevalStages": 0,
+    "range": {
+     "coverage": 0.9,
+     "n": 0,
+     "perRole": {
+      "datagen": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "gabarito": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "competitor": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "judge": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "duel": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      }
+     }
+    }
+   }
+  },
+  "training-holdout": {
+   "point": 14.684244,
+   "low": 11.013183,
+   "high": 14.684244,
+   "byRole": {
+    "datagen": 0.05080199999999999,
+    "gabarito": 0.082128,
+    "competitor": 0.153,
+    "judge": 6.231599999999999,
+    "duel": 0.9676800000000001,
+    "rewriter": 0.140672,
+    "agent": 0
+   },
+   "perIteration": 7.058362000000001,
+   "unpricedModelIds": [],
+   "unknownPriceModelIds": [],
+   "assumptions": {
+    "unknownPrice": "exclude",
+    "ctxInTokens": 500,
+    "maxOutputTokens": 600,
+    "stages": 12,
+    "repeats": 1,
+    "iterations": 2,
+    "contestants": 6,
+    "judges": 1,
+    "datagenBatches": 3,
+    "duelPairs": 1,
+    "reevalStages": 5,
+    "range": {
+     "coverage": 0.9,
+     "n": 0,
+     "perRole": {
+      "datagen": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "gabarito": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "competitor": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "judge": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "duel": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "rewriter": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      }
+     }
+    }
+   }
+  },
+  "variation-listwise": {
+   "point": 0.5448439999999999,
+   "low": 0.4086329999999999,
+   "high": 0.5448439999999999,
+   "byRole": {
+    "datagen": 0.033867999999999995,
+    "gabarito": 0,
+    "competitor": 0.030599999999999995,
+    "judge": 0.41003999999999996,
+    "duel": 0,
+    "rewriter": 0.070336,
+    "agent": 0
+   },
+   "perIteration": 0.5448439999999999,
+   "unpricedModelIds": [],
+   "unknownPriceModelIds": [],
+   "assumptions": {
+    "unknownPrice": "exclude",
+    "ctxInTokens": 500,
+    "maxOutputTokens": 600,
+    "stages": 6,
+    "repeats": 1,
+    "iterations": 1,
+    "contestants": 3,
+    "judges": 1,
+    "datagenBatches": 2,
+    "duelPairs": 0,
+    "reevalStages": 0,
+    "range": {
+     "coverage": 0.9,
+     "n": 0,
+     "perRole": {
+      "datagen": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "competitor": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "judge": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      },
+      "rewriter": {
+       "low": 0.75,
+       "point": 1,
+       "high": 1,
+       "n": 0,
+       "source": "prior",
+       "conformal": 0,
+       "predictedReasoningTokens": 8192
+      }
+     }
+    }
+   }
+  }
+ }
+}

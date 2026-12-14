@@ -93,16 +93,28 @@ describe('web-code#15 — nº de cenários: clamp no envio + pendência', () => 
   });
 
   it('stagesProblem: avisa (não corrige calado) fora da faixa ou fracionário', () => {
-    for (const ruim of [0, -1, 2.5, 51, 100, Number.NaN]) expect(stagesProblem(ruim), String(ruim)).toMatch(/1 e 50/);
+    for (const ruim of [0, -1, 2.5, Number.NaN]) expect(stagesProblem(ruim), String(ruim)).toMatch(/1 e 50/);
+    // W1/D2: acima do teto SINTÉTICO o aviso é a MENSAGEM DO MOTOR (fonte única)
+    // — "datagen pedindo 60" recusa com o teto do sintético, não com "1 e 50".
+    for (const ruim of [51, 60, 100]) {
+      expect(stagesProblem(ruim), String(ruim)).toMatch(/Teto sintético de 50/);
+      expect(stagesProblem(ruim, { anchored: true }), String(ruim)).toBeNull();
+    }
     for (const bom of [1, 5, 50]) expect(stagesProblem(bom), String(bom)).toBeNull();
+    // Cenário ancorado: o campo aceita até o absoluto da D2 (5.000).
+    expect(stagesProblem(300, { anchored: true })).toBeNull();
+    expect(stagesProblem(5001, { anchored: true })).toMatch(/1 e 5000/);
   });
 
   it('a Nova Run envia/estima o valor com clamp e mostra a pendência', () => {
     // O plannedStages (o que vai em `stages:` e na estimativa) sai do clamp.
-    expect(NEWRUN).toMatch(/const stagesNum = clampStages\(stages\)/);
+    expect(NEWRUN).toMatch(/const stagesNum = clampStages\(stages, \{ anchored: stagePlan\.anchoredField \}\)/);
     expect(NEWRUN).toMatch(/Math\.max\(stagesNum, seedCount\)/);
     expect(NEWRUN).toMatch(/stages: plannedStages/);
+    // W1: o teto por origem/âncora vem da fonte única D2 (`stageFormPlan`).
+    expect(NEWRUN).toMatch(/const stagePlan = stageFormPlan\(\{/);
+    expect(NEWRUN).toMatch(/max=\{stagePlan\.fieldMax\}/);
     // A pendência só existe quando o campo aparece (sem etapas cruas).
-    expect(NEWRUN).toMatch(/rawStages \? null : stagesProblem\(stages\)/);
+    expect(NEWRUN).toMatch(/rawStages \? null : stagesProblem\(stages, \{ anchored: stagePlan\.anchoredField \}\)/);
   });
 });

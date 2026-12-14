@@ -35,7 +35,9 @@ viaja no pacote, derivada de `GET /models` + `GET /endpoints/zdr`. Em área
 endpoint ZDR de provedor mapeado; o que é desconhecido é **bloqueado**, e uma
 run sensível com qualquer papel (competidor, juiz, gerador, gabarito,
 reescritor) fora da allowlist é recusada antes da primeira chamada. Snapshot
-com mais de 90 dias bloqueia a área sensível inteira.
+com mais de 90 dias bloqueia a área sensível inteira. O snapshot cobre **chat e
+modelos de decisão** (`?output_modalities=decisions`): cada entrada tem
+`modalidades`, e `--check`/`--area` mostram as duas modalidades.
 
 ```bash
 prompt-builder models allowlist --check            # idade + contagens; exit 3 se vencida

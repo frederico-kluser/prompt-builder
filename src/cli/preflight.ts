@@ -21,9 +21,20 @@
 // público (`GET /models`) e, com key, `GET /key` (validade + saldo).
 
 import { estimateInputFromConfig, estimateRunCost, toPerMTok, type CostEstimate } from '../estimate.js';
+import type { RepeatsNoiseInput } from '../engine/repeats.js';
 import { isKnownPrice } from '../engine/pricing.js';
 import { ignoredReasoningLevels } from '../modelCaps.js';
 import { plannedTrainingStages, trainingPromotionPower } from '../engine/trainingPolicy.js';
+import { decisionJudgePlan, type DecisionJudgePlan } from '../decisionJudge.js';
+import {
+  effectiveJuryFor,
+  judgeQuestionLimitIssues,
+  juryPanelIssues,
+  juryRemovedNotice,
+} from '../engine/judgeJury.js';
+import { sensitiveRoutingFor } from '../engine/sensitiveRouting.js';
+import { JudgePolicyResolutionError } from '../engine/judgeSpec/index.js';
+import { getLgpdData } from '../lgpd.js';
 import type { KeyInfo } from '../openrouter.js';
 import type { OpenRouterModel, RunConfig } from '../types.js';
 import { CliError, EXIT, fmtUsd, isCliError, kindForExit, type ErrorKind } from './output.js';
@@ -98,6 +109,8 @@ export interface PreflightReport {
 export interface PreflightInput {
   /** Config já com `budgetUsd` quando há teto. */
   config: RunConfig;
+  /** E4 — ruído da F3 (perfil/histórico/piloto) para `sampling.repeats: 'auto'`. */
+  repeatsNoise?: RepeatsNoiseInput;
   budget: BudgetChoice;
   apiKey: string | null;
   yes: boolean;
@@ -188,6 +201,198 @@ function hasVariablePrice(m: OpenRouterModel): boolean {
   return !isKnownPrice(m.pricing.prompt) || !isKnownPrice(m.pricing.completion);
 }
 
+// --- J6: júri do juiz de decisão -------------------------------------------
+
+interface DecisionJudgePreflight {
+  warnings: string[];
+  refusals: CliError[];
+  /**
+   * Painel EFETIVO para a estimativa: ausente = default do config; `[]` = juiz
+   * de decisão indisponível (fallback ao painel LLM, zero chamadas de decisão).
+   */
+  decisionPanel?: readonly string[];
+}
+
+/**
+ * Pré-voo do JÚRI (J6), no mesmo passo dos demais checks de config (antes de
+ * qualquer rede/gasto):
+ *   1. contrato do painel (defensivo — o schema já recusa alias/repetido/fora
+ *      de 2–5; o `runPreflight` direto também ganha a recusa);
+ *   2. LGPD: em área sensível, membro sem rota ZDR SAI do júri com AVISO; com
+ *      menos de 2 membros liberados, o júri é cancelado e vale o caminho atual
+ *      (juiz único; ou `decisionFallback` se o principal também estiver sem ZDR);
+ *   3. limite de perguntas por fornecedor contra `veredito + critérios`:
+ *      recusa citando o modelo e o limite do perfil (`config.judge_question_limit`);
+ *   4. devolve o painel EFETIVO para a estimativa multiplicar as chamadas pelo
+ *      tamanho do júri que de fato vai rodar.
+ */
+function decisionJudgePreflight(config: RunConfig): DecisionJudgePreflight {
+  const warnings: string[] = [];
+  const refusals: CliError[] = [];
+  const cfg = config.decisionJudge;
+  if ((config.judgeEngine ?? 'decision') !== 'decision') {
+    // J7 — motor `llm` não usa o juiz de decisão: a política não é aplicada.
+    if (cfg?.policy !== undefined && cfg.policy !== 'default') {
+      warnings.push(
+        'judging.decision.policy é ignorada com judging.engine: "llm" (o painel LLM puro não usa bandas do modelo de decisão).',
+      );
+    }
+    return { warnings, refusals };
+  }
+  if (!cfg) return { warnings, refusals };
+
+  // 1. Contrato do painel (o schema dos parsers já recusa; aqui é backstop).
+  if (cfg.panel !== undefined) {
+    const issues = juryPanelIssues(cfg.panel);
+    if (issues.length > 0) {
+      refusals.push(
+        new CliError(
+          `Júri do juiz de decisão inválido: ${issues.map((i) => i.message).join(' ')}`,
+          EXIT.CONFIG,
+          { panel: cfg.panel, issues },
+          {
+            // O schema dos parsers já recusa o painel inválido como config
+            // inválida; aqui é o backstop do `runPreflight` direto (mesmo code).
+            code: 'config.invalid',
+            hint:
+              'Informe 2 a 5 ids de SNAPSHOT distintos (sem `~`/`-latest`) em `judging.decision.panel` ' +
+              'ou `--judge-panel id1,id2`; o primeiro id é o modelo principal.',
+          },
+        ),
+      );
+      return { warnings, refusals };
+    }
+  } else if (cfg.aggregation !== undefined) {
+    warnings.push(
+      'judging.decision.aggregation é ignorada sem judging.decision.panel (não há júri configurado).',
+    );
+  }
+
+  // 2. Plano (spec efetiva + pior caso de perguntas por célula).
+  const pinned = config.customStages?.length ?? 0;
+  const seed = config.scenarioSeed?.length ?? 0;
+  const hasGenerated = pinned === 0 && seed < (config.stages ?? 0);
+  let plan: DecisionJudgePlan;
+  try {
+    plan = decisionJudgePlan(cfg, {
+      stages: config.customStages ?? config.scenarioSeed ?? [],
+      hasGenerated,
+    });
+  } catch (err) {
+    // J7 — política de bandas: erro estruturado (modelo/spec/agregação
+    // diferente, `calibrated` sem linha, política inválida) → exit 3 com o
+    // código e a dica da própria política (o comando `judge bench fit` a rodar).
+    if (err instanceof JudgePolicyResolutionError) {
+      refusals.push(
+        new CliError(err.message, EXIT.CONFIG, err.details, {
+          code: err.code,
+          ...(err.hint ? { hint: err.hint } : {}),
+        }),
+      );
+      return { warnings, refusals };
+    }
+    refusals.push(
+      new CliError(
+        `Juiz de decisão inválido: ${err instanceof Error ? err.message : String(err)}`,
+        EXIT.CONFIG,
+        undefined,
+        {
+          code: 'config.invalid',
+          hint: 'Confira `judging.decision` (spec/modelo/painel) com `prompt-builder config validate <arq>`.',
+        },
+      ),
+    );
+    return { warnings, refusals };
+  }
+  // J7 — avisos do plano (ex.: `autoBand`/`hitlBand` explícitos venceram a
+  // política calibrada — cenário 7). O plano é o mesmo do `--dry-run`.
+  for (const w of plan.warnings) warnings.push(w);
+  if (
+    cfg.panel &&
+    typeof cfg.decisionModelId === 'string' &&
+    cfg.decisionModelId.trim() &&
+    cfg.decisionModelId.trim() !== plan.primary
+  ) {
+    warnings.push(
+      `judging.decision.model ("${cfg.decisionModelId.trim()}") é ignorado com judging.decision.panel: ` +
+        `o modelo principal é o primeiro do painel ("${plan.primary}").`,
+    );
+  }
+
+  // 3. LGPD: membro sem rota ZDR sai do júri; < 2 liberados = caminho atual.
+  let effectivePanel: readonly string[] | undefined;
+  let effectiveModels: string[];
+  if (plan.panel) {
+    let routing: ReturnType<typeof sensitiveRoutingFor>;
+    try {
+      routing = sensitiveRoutingFor(config, getLgpdData());
+    } catch {
+      routing = undefined;
+    }
+    const eff = effectiveJuryFor(plan.panel, routing);
+    if (eff.removed.length > 0) {
+      const aviso = juryRemovedNotice(eff.removed, routing?.area);
+      if (eff.active) {
+        warnings.push(`${aviso}. Júri efetivo: ${eff.members.length} membros (${eff.members.join(', ')}).`);
+        effectiveModels = eff.members;
+        effectivePanel = eff.members;
+      } else {
+        const primarioLiberado = effectiveJuryFor([plan.primary], routing).allowed.length > 0;
+        warnings.push(
+          `${aviso}. Com menos de 2 membros liberados, o júri é cancelado e vale o caminho atual ` +
+            (primarioLiberado
+              ? `(juiz único "${plan.primary}").`
+              : `— o modelo principal "${plan.primary}" também não tem rota ZDR; a run cai no painel LLM (decisionFallback).`),
+        );
+        if (primarioLiberado) {
+          effectiveModels = [plan.primary];
+          effectivePanel = [plan.primary];
+        } else {
+          effectiveModels = [];
+          effectivePanel = [];
+        }
+      }
+    } else {
+      effectiveModels = eff.members;
+      effectivePanel = eff.members;
+    }
+  } else {
+    effectiveModels = [plan.primary];
+  }
+
+  // 4. Limite de perguntas por fornecedor: recusa citando modelo/limite.
+  const limitIssues = judgeQuestionLimitIssues(effectiveModels, plan.neededQuestions, {
+    label: plan.panel ? 'júri do juiz de decisão' : 'juiz de decisão',
+  });
+  if (limitIssues.length > 0) {
+    refusals.push(
+      new CliError(
+        limitIssues.map((i) => i.message).join(' '),
+        EXIT.CONFIG,
+        {
+          issues: limitIssues,
+          specId: plan.specId,
+          verdictQuestions: plan.verdictQuestions,
+          criteriaUsed: plan.criteriaUsed,
+          neededQuestions: plan.neededQuestions,
+        },
+        {
+          code: 'config.judge_question_limit',
+          hint:
+            'Cada requisição envia `veredito + critérios`: reduza `judging.decision.spec.criteria.max`, ' +
+            'desligue o checklist (`rubricQuestions: false`) ou troque o(s) membro(s) do painel.',
+        },
+      ),
+    );
+  }
+
+  return {
+    warnings,
+    refusals,
+    ...(effectivePanel !== undefined ? { decisionPanel: effectivePanel } : {}),
+  };
+}
+
 // --- a sequência ------------------------------------------------------------
 
 /**
@@ -246,6 +451,13 @@ export async function runPreflight(
     if (poder.message) warn(`poder do gate: ${poder.message}`);
   }
 
+  // 1c. J6 — júri do juiz de decisão: contrato do painel, LGPD (aviso; membro
+  //     sem rota ZDR sai do júri) e limite de perguntas por fornecedor. Roda
+  //     antes da estimativa: o painel EFETIVO multiplica as chamadas de decisão.
+  const djPreflight = decisionJudgePreflight(config);
+  for (const w of djPreflight.warnings) warn(w);
+  for (const r of djPreflight.refusals) refuse(r);
+
   // 2. Catálogo (público sem key). Sem ele não há o que conferir nem estimar.
   let catalog: LoadedCatalog | null = null;
   try {
@@ -256,7 +468,11 @@ export async function runPreflight(
     refuse(err);
   }
   const models = catalog?.models ?? [];
-  const est = estimateRunCost(estimateInputFromConfig(config), models);
+  const estInput = estimateInputFromConfig(config, {
+    ...(djPreflight.decisionPanel !== undefined ? { decisionPanel: djPreflight.decisionPanel } : {}),
+    ...(input.repeatsNoise !== undefined ? { repeatsNoise: input.repeatsNoise } : {}),
+  });
+  const est = estimateRunCost(estInput, models);
   // Estimativa do ORÇAMENTO: igual à reportada, salvo preço variável com teto
   // de preço nos dois lados — aí vai pelo pior caso (IMPL-018, passo 4).
   let estOrcamento = est;
@@ -304,7 +520,7 @@ export async function runPreflight(
         if (teto?.prompt === undefined || teto?.completion === undefined) {
           refuse(variablePriceError(variaveis));
         } else {
-          estOrcamento = estimateRunCost(estimateInputFromConfig(config), models, { unknownPrice: 'worst-case' });
+          estOrcamento = estimateRunCost(estInput, models, { unknownPrice: 'worst-case' });
           warn(
             `${msg} — o orçamento é conferido pelo pior caso limitado pelo teto ` +
               `(${fmtUsd(estOrcamento.low)} – ${fmtUsd(estOrcamento.high)}).`,
@@ -361,7 +577,8 @@ export async function runPreflight(
         refuse(confirmationRequiredError(budgetUsd, estOrcamento, abaixoDoPiso));
       } else {
         warn(
-          `orçamento ${fmtUsd(budgetUsd)} pode não cobrir o teto (${fmtUsd(estOrcamento.high)}) — a run pode parar cedo.`,
+          `orçamento ${fmtUsd(budgetUsd)} pode não cobrir o teto (${fmtUsd(estOrcamento.high)}) — ` +
+            'a run pode parar cedo (parcial por orçamento, exit 7).',
         );
       }
     }

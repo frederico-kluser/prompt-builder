@@ -11,7 +11,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { EXIT } from '../src/cli/output.js';
@@ -26,8 +26,10 @@ let home = '';
 let work = '';
 
 beforeAll(() => {
-  home = mkdtempSync(path.join(tmpdir(), 'pb-approval-home-'));
-  work = mkdtempSync(path.join(tmpdir(), 'pb-approval-work-'));
+  // macOS: o CLI resolve o symlink `/var` → `/private/var`; o realpath evita
+  // comparar caminhos de formas diferentes (no Linux é no-op).
+  home = realpathSync(mkdtempSync(path.join(tmpdir(), 'pb-approval-home-')));
+  work = realpathSync(mkdtempSync(path.join(tmpdir(), 'pb-approval-work-')));
   const { session, runs } = fixture();
   const hoje = new Date().toISOString();
   mkdirSync(path.join(home, 'sessions'), { recursive: true });
@@ -203,7 +205,7 @@ describe('sessions winner --apply — registro versionado e trailers (processo r
       GIT_AUTHOR_EMAIL: '',
       GIT_COMMITTER_NAME: '',
       GIT_COMMITTER_EMAIL: '',
-      HOME: mkdtempSync(path.join(tmpdir(), 'pb-approval-nohome-')),
+      HOME: realpathSync(mkdtempSync(path.join(tmpdir(), 'pb-approval-nohome-'))),
       XDG_CONFIG_HOME: path.join(work, 'xdg-vazio'),
       GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_COUNT: '1',

@@ -294,7 +294,8 @@ function datasetRaiz(values: Record<string, unknown>): string {
  * Concorrentes por omissão do benchmark de ELEMENTOS (SOMs com imagem no
  * catálogo). O `liquid/d1.3-ultra` (modelo de decisão default do produto)
  * entra no lugar do Jev, e o `liquid/d1.2` no do `liquid/d1.1` (fora do
- * catálogo de decisões em 2026-12).
+ * catálogo de decisões em 2026-12). O `nace-ai/drex-max` (sai do catálogo em
+ * 2026-12-19) dá lugar ao `baseten/bison-1` (texto+imagem, snapshot, ZDR).
  */
 export const SOM_DEFAULT_MODELS = [
   'liquid/d1.3-ultra',
@@ -304,7 +305,7 @@ export const SOM_DEFAULT_MODELS = [
   'openai/gpt-6-luna-decisions',
   'liquid/d1.2',
   'morph/reflex',
-  'nace-ai/drex-max',
+  'baseten/bison-1',
 ] as const;
 
 /** `jev-config@1` aceita no máximo 8 competidores por run. */

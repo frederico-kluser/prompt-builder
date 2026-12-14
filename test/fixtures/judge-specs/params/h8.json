@@ -1,0 +1,7 @@
+{
+  "add_examples": {
+    "perSlot": 1,
+    "seed": 1,
+    "bank": "../h8-bank"
+  }
+}

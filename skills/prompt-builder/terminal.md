@@ -76,6 +76,10 @@ usuário pedir — e diga o que mudou.
 | Esforço | juiz `high`, gerador de cenários `low`; o resto no default do modelo | `effort` do config |
 | Think level | só o que `models show <id> --json` lista em `thinkLevels.accepted` | nunca chute |
 | Cenários | 8 no exemplo (6–12); `train` por flags = 10; ≤ 5 = modo econômico | `stages` |
+| Rigor | `rapido` no `config example` (= comportamento de hoje); `padrao`/`rigoroso`/`exaustivo` exigem cenários **ancorados** (biblioteca/lista) | `rigor` |
+| Paradas / corrida | `--looks`/`--spending` no treino (`off` = fixed-n); `--candidates` acima de 6 liga a corrida | `docs rigor` |
+| Júri do juiz | sem júri por default; 2–5 snapshots de decisão, `unanimous`/`majority` (`--judge-panel`) | `docs judge` |
+| Ruído | meça com `noise` antes de confiar na tabela σd=0,5 | `docs rigor` |
 | Treino | 3 iterações (3–5), holdout 0,3 (piso 10 cenários), técnicas `persona,constraints,format` | `training`/`variation` |
 | Finais | 3 finalistas, duelos ligados | `finalists` |
 | Orçamento | `estimate.high` do `--dry-run`, com o "sim" do usuário; teto diário US$ 20 | `limits show` |
@@ -146,6 +150,7 @@ obrigatório. Área LGPD sensível: `models list --lgpd-area saude` (docs `model
 
 ```bash
 prompt-builder estimate -c arena.json   # faixa de custo + poder estatístico (sem key)
+prompt-builder noise -c arena.json --scenarios 40 --budget 5 --dry-run   # ruído medido (σd/troca)
 prompt-builder key check                # valida a key e mostra o saldo
 prompt-builder limits show              # teto diário da máquina (soma todos os processos)
 prompt-builder doctor
@@ -173,6 +178,14 @@ Mais: `--judge-cascade b1,b2:forte` (juiz econômico, docs `compare`), `competit
 modelo com esforços diferentes, docs `compare`), `prompt-builder techniques` (as 19 técnicas),
 `library` (dataset estável de cenários, docs `train`), `config validate arena.json`.
 
+Rigor e trilhas novas (anexos em `docs`): `--rigor`/`--target-delta` (`rigor-profiles`),
+`--looks`/`--spending` (`rigor`), `--candidates`/`--repeats`/`--holdout-by`/`--technique-stats`
+(`rigor`, `holdout`, `allocation`), `--max-scenarios` (`rigor`), `--judge-panel`/
+`--judge-aggregation`/`--judge-policy`/`--judge-spec` (`judge`, `judge-policy`). Perfis
+confirmatórios exigem `sampling.maxScenarios` e cenários ancorados; o `config example` é
+sintético (use `--rigor rapido` nele). `runs winner --require-separation` devolve exit 6 no
+empate estatístico (`docs uncertainty`).
+
 ### 4.5 Acompanhar, parar, retomar
 
 ```bash
@@ -180,6 +193,7 @@ prompt-builder runs status <id>             # job (--detach), run ou sessão
 prompt-builder runs wait <id> --timeout 900 # exit 9 se esgotar
 prompt-builder runs cancel <id>             # parada graciosa, guarda o parcial
 prompt-builder runs resume <id>             # retoma sem pagar de novo o que já foi pago
+prompt-builder sessions resume <id> --budget 5   # retoma treino interrompido (só o que falta)
 ```
 
 Eventos do NDJSON e envelope de erro (`{ok:false, error:{code, kind, hint}}`): docs `ndjson`.
@@ -201,9 +215,33 @@ prompt-builder runs export <id> -o run.json
 - Duas réguas, não intercambiáveis: `standings` (taxa de vitória nas finais) ou judge-score médio — o
   CLI diz qual usou (docs `results`).
 - `sessions winner --apply` faz backup + diff e **bloqueia** (exit `10`) se o campeão regrediu no
-  holdout; `--override "<motivo>"` só com o usuário. `--prompt-only` imprime cru, sem o gate.
+  holdout ou se o campeão não foi declarado (itens curados < `minCuratedItems`); `--override
+  "<motivo>"` só com o usuário. `--prompt-only` imprime cru, sem o gate.
 - Relatório para quem decide: o Markdown de `sessions report <id>` vira o brief da skill
   **plannotator-visual-explainer** (os números já vêm prontos; não recalcule — docs `report`).
+- `runs winner` avisa empate estatístico (`tieGroup`/`separated`); `--require-separation` só então
+  devolve exit 6. `library review --profile X --suspects` lista rótulos suspeitos (só leitura);
+  `library gold sample --profile X -n N --seed S` sorteia o ouro para `sampling.estimator: "ppi"`
+  (`docs uncertainty`, `docs ppi`).
+
+### 4.6b Juiz: banco, definição e bandas (sem key; `fit`/`build`/`show` sem rede)
+
+```bash
+prompt-builder judge bench build -o <dir> --from-runs [--since 2026-12-01]
+prompt-builder judge bench show <dir>
+prompt-builder judge bench run --bench <dir> --split calib --budget 0.05 --dry-run
+prompt-builder judge bench fit --bench <dir> --model liquid/d1.3-ultra --spec builtin@1 \
+  --target 0.95 --delta 0.1 -o policy.json
+prompt-builder judge spec show --id builtin@1
+prompt-builder judge spec validate spec.json
+prompt-builder judge spec export --id builtin@1 -o spec.json
+prompt-builder judge spec derive --from builtin@1 --apply rename_key,untrusted_guard -o candidata.json
+```
+
+O banco mede o juiz default, o júri e a cascata (`docs calibration`); `fit` ajusta bandas por
+modelo × definição × agregação (`judging.decision.policy`; `docs judge-policy`); as formas
+`choice-keymap`, `binary-pair` e `score-levels` e as transformações H1–H9 estão em `docs judge`.
+Consultas ao split `holdout` são contadas em `looks.jsonl` (2ª exige `--again`).
 
 ### 4.7 Decisões tipadas (liquid/d1.3-ultra) e modo agente
 
@@ -217,8 +255,11 @@ prompt-builder agents run --config agente.json --budget 5 --dry-run
 ```
 
 O modelo de decisão default é o `liquid/d1.3-ultra` (o JEV saiu do produto: o comando `jev` falha
-apontando o `decisions`). A allowlist ZDR não cobre modelos de decisão: em área LGPD sensível o
-modo fica indisponível. No modo agente, `setup[]`/`verify[]`
+apontando o `decisions`). Em área LGPD sensível a allowlist ZDR cobre **chat e modelos de
+decisão**: `liquid/d1.3-ultra`/`baseten/bison-1` rodam; sem rota ZDR o modelo é bloqueado. Recusa
+declarada (`refusal`) conta como inválida e sai à parte (`nRefused`); no treino, os operadores
+novos (`project_state`, `untrusted_guard`, `option_order`, `rename_key`, `translate_spec`) e
+`train.looks` estão em `docs decisions`. No modo agente, `setup[]`/`verify[]`
 EXECUTAM na máquina: mostre-os ao usuário antes do `--allow-exec-config` (docs `agents`).
 
 ### 4.8 MCP (mesmo binário, por stdio)
@@ -228,7 +269,7 @@ prompt-builder mcp
 ```
 
 Tools: `start_run` (+`idempotencyKey`) → `jobId`, `run_status`, `cancel_run`, `get_result`,
-`get_session_report`, `estimate_cost`, `list_models`, `read_docs`. Registro no Claude Code:
+`resume_session`, `get_session_report`, `estimate_cost`, `list_models`, `read_docs`. Registro no Claude Code:
 `claude mcp add --transport stdio arena -- prompt-builder mcp` (sem o lançador no PATH:
 `npx -y prompt-builder-cli mcp`).
 
@@ -245,7 +286,7 @@ Tools: `start_run` (+`idempotencyKey`) → `jobId`, `run_status`, `cancel_run`, 
 | `7` | **parcial** por orçamento | resultado válido e incompleto; `runs resume <id>` com teto novo, se o usuário quiser |
 | `8` | rede | repita com a MESMA `--idempotency-key` |
 | `9` | espera esgotada (`runs wait`) | espere de novo; a run segue |
-| `10` | portão recusou (holdout regredido) | não aplique; mostre o relatório ao usuário |
+| `10` | portão recusou (holdout regredido, campeão não declarado ou caso real sem G3/G6) | não aplique; mostre o relatório ao usuário |
 | `130` | interrompido | `runs resume <id>` |
 
 Problemas comuns (400 no esforço, 402, 403, `run.locked`, teto diário, truncamento): docs

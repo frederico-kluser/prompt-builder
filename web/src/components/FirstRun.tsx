@@ -4,7 +4,7 @@ import { ArrowRight, Check, MessageSquareText, Scale, Trophy } from 'lucide-reac
 import { Button } from '@/components/ui/button';
 import { getStoredKey } from '../api';
 import { KeySetup } from './KeySetup';
-import { GoalCard, GOALS } from './GuidedSetup';
+import { GoalCard, GOALS } from './goalCards';
 import { PageHeader, Screen } from './primitives';
 import type { RunMode } from '../api';
 

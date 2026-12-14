@@ -1,0 +1,233 @@
+{
+  "format": "prompt-builder-session-report@1",
+  "generatedAt": "2026-11-18T14:07:00.000Z",
+  "session": {
+    "id": "sess-2026-11-18-old",
+    "status": "finished",
+    "theme": "suporte ao cliente (legado 2026-11)",
+    "modelId": "fake/a",
+    "startedAt": "2026-11-18T14:00:00.000Z",
+    "finishedAt": "2026-11-18T14:06:40.000Z",
+    "durationMs": 400000,
+    "iterationsPlanned": 2,
+    "cyclesRun": 2,
+    "promotions": 1,
+    "budgetUsd": 3,
+    "judgeModelIds": [
+      "fake/judge-1"
+    ],
+    "datagenModelId": "fake/gen-v1"
+  },
+  "prompts": {
+    "original": "Você é um atendente. Responda com base no contexto.",
+    "champion": "Você é um atendente sênior.\nResponda com base no contexto.\nCite a política quando houver.",
+    "changed": true,
+    "championLabel": "Persona sênior",
+    "promotedAtIteration": 0,
+    "diff": {
+      "linesAdded": 3,
+      "linesRemoved": 1,
+      "charsOriginal": 51,
+      "charsChampion": 89,
+      "charsDelta": 38,
+      "approxTokensDelta": 10
+    }
+  },
+  "quality": {
+    "source": "holdout",
+    "basis": "Holdout: 10 cenário(s) reservados, nunca vistos pela seleção — original × campeão na MESMA run.",
+    "originalScorePp": 50,
+    "championScorePp": 85,
+    "gainPp": 35,
+    "relativeGainPct": 70,
+    "n": 10,
+    "nEfetivo": 10,
+    "ci95Pp": [
+      12.5,
+      60
+    ],
+    "pValue": 0.03125,
+    "pKind": "two-sided",
+    "pValueGate": 0.015625,
+    "pOrigin": "holdout",
+    "significant": true,
+    "regressed": false,
+    "verdicts": {
+      "original": {
+        "resolve": 4,
+        "parcial": 2,
+        "nao": 4,
+        "semVeredito": 0
+      },
+      "champion": {
+        "resolve": 7,
+        "parcial": 3,
+        "nao": 0,
+        "semVeredito": 0
+      }
+    }
+  },
+  "cycles": [
+    {
+      "iteration": 0,
+      "label": "Ciclo 1",
+      "runId": "run-2026-11-18-it0",
+      "runStatus": "finished",
+      "controlId": "original",
+      "championId": "v1",
+      "championLabel": "Persona sênior",
+      "technique": "persona",
+      "variants": 2,
+      "decision": "promoted",
+      "controlScorePp": 25,
+      "bestScorePp": 92.86,
+      "gainPp": 67.86,
+      "gainCorrectedPp": 60.1,
+      "pAdjusted": 0.0078,
+      "minGainPp": 5,
+      "minGainSource": "config",
+      "gateN": 14,
+      "alpha": 0.05,
+      "reeval": {
+        "gainPp": 40,
+        "confirmed": true,
+        "size": 5,
+        "ran": true,
+        "n": 5
+      },
+      "costUsd": 0.36,
+      "cumulativeCostUsd": 0.36,
+      "championScorePp": 92.86,
+      "originalScorePp": 25
+    },
+    {
+      "iteration": 1,
+      "label": "Ciclo 2",
+      "runId": "run-2026-11-18-it1",
+      "runStatus": "finished",
+      "controlId": "carry",
+      "championId": "carry",
+      "championLabel": "Carry",
+      "variants": 1,
+      "decision": "held",
+      "heldBy": [
+        "min-gain",
+        "significance"
+      ],
+      "controlScorePp": 92.86,
+      "bestScorePp": 71.43,
+      "gainPp": -21.43,
+      "gainCorrectedPp": -21.43,
+      "pAdjusted": 1,
+      "minGainPp": 5,
+      "minGainSource": "config",
+      "gateN": 14,
+      "alpha": 0.05,
+      "costUsd": 0.24,
+      "cumulativeCostUsd": 0.6,
+      "championScorePp": 92.86,
+      "originalScorePp": null
+    }
+  ],
+  "cost": {
+    "source": "holdout",
+    "basis": "Run de holdout: original e campeão responderam às MESMAS perguntas, na mesma run.",
+    "pairs": 10,
+    "original": {
+      "n": 10,
+      "meanCostUsd": 0.0010000000000000002,
+      "meanTokensIn": 400,
+      "meanTokensOut": 200,
+      "meanReasoningTokens": null,
+      "meanLatencyMs": 1000,
+      "totalCostUsd": 0.01,
+      "zeroCostCalls": 0,
+      "retriedCalls": 0,
+      "refusedCalls": 0
+    },
+    "champion": {
+      "n": 10,
+      "meanCostUsd": 0.0012999999999999997,
+      "meanTokensIn": 520,
+      "meanTokensOut": 210,
+      "meanReasoningTokens": null,
+      "meanLatencyMs": 1200,
+      "totalCostUsd": 0.013,
+      "zeroCostCalls": 0,
+      "retriedCalls": 0,
+      "refusedCalls": 0
+    },
+    "deltaCostPerCallUsd": 0.0003,
+    "deltaCostPct": 30,
+    "deltaTokensIn": 120,
+    "deltaTokensOut": 10,
+    "deltaReasoningTokens": null,
+    "deltaLatencyMs": 200,
+    "deltaLatencyPct": 20,
+    "per1kCalls": {
+      "originalUsd": 1,
+      "championUsd": 1.3,
+      "deltaUsd": 0.3
+    },
+    "projection": {
+      "callsPerMonth": 50000,
+      "originalUsd": 50,
+      "championUsd": 65,
+      "deltaUsd": 15
+    },
+    "paybackCalls": null,
+    "extraUsdPer1kPerPp": 0.0086
+  },
+  "optimization": {
+    "totalUsd": 0.76,
+    "pendingUsd": 0,
+    "sessionOverheadUsd": 0,
+    "byRole": [
+      {
+        "role": "judge",
+        "usd": 0.31,
+        "calls": 74,
+        "pct": 40.8
+      },
+      {
+        "role": "competitor",
+        "usd": 0.22,
+        "calls": 92,
+        "pct": 28.9
+      },
+      {
+        "role": "rewriter",
+        "usd": 0.18,
+        "calls": 9,
+        "pct": 23.7
+      },
+      {
+        "role": "datagen",
+        "usd": 0.05,
+        "calls": 4,
+        "pct": 6.6
+      }
+    ],
+    "budgetUsd": 3,
+    "budgetUsedPct": 25.3,
+    "accuracy": {
+      "exact": 179,
+      "estimated": 0,
+      "unknown": 0
+    },
+    "perCycleMeanUsd": 0.3
+  },
+  "verdict": "melhorou",
+  "power": {
+    "level": "ok",
+    "stages": 24,
+    "selectionScenarios": 14,
+    "minPAdjusted": 0.00006103515625,
+    "alpha": 0.05,
+    "tieAllowance": 9,
+    "recommendedStages": 8
+  },
+  "noChange": null,
+  "headline": "O campeão entrega +35,0 p.p. de qualidade (50,0 → 85,0) no holdout, estatisticamente significativo, com custo por chamada MAIOR em 30,0% (+US$ 0,3000 por mil chamadas). Otimizar custou US$ 0,7600 em 2 ciclo(s).",
+  "warnings": []
+}

@@ -47,6 +47,8 @@ import { cmdCalib } from './commands/calib.js';
 import { cmdPrompts } from './commands/prompts.js';
 import { cmdJev } from './commands/jev.js';
 import { cmdVision } from './commands/vision.js';
+import { cmdJudge } from './commands/judge.js';
+import { cmdNoise } from './commands/noise.js';
 
 const VERSION = pkgVersion();
 
@@ -69,6 +71,10 @@ MODELOS (catálogo público: não exigem key)
 
 CUSTO
   estimate -c <arquivo>    estima o custo antes de gastar (sem key)
+  noise -c <arena.json> --scenarios N --budget <usd> [--dry-run]
+                           mede o ruído do prompt de controle (2 execuções nos
+                           mesmos N cenários), grava <data-dir>/noise/<chave>.json
+                           e calibra o σd do estimate/pré-voo (origem measured)
   key check                valida a key e mostra o saldo
   key set --stdin          grava a key (leia da entrada padrão, nunca de argv)
   limits show              teto diário da máquina (UTC) e quem gastou hoje
@@ -88,6 +94,8 @@ RUNS
   <cmd> --allow-concurrent réplica intencional: sem o lock da config
                            (2º processo com a mesma config → run.locked)
   <cmd> --detach           roda num processo destacado (NDJSON em arquivo) e sai
+  <cmd> --judge-spec <id|arq>  definição versionada do juiz: builtin@1 (default)
+                           ou arquivo judge-spec@1 (ver: docs judge)
 
 RESULTADOS
   runs list | show <id> | winner <id> [--prompt-only]
@@ -138,6 +146,26 @@ CALIBRAÇÃO DO JUIZ (juiz × humano; só disco, sem key)
                            α humano ≥ 0,667; exit 10 se reprovar (ver: docs calibration)
   calib template [-o <arq.jsonl>]
                            exemplo comentado do formato (itens SINTÉTICOS)
+
+JUIZ (banco do juiz e definição versionada — mede o juiz de decisão, o júri e a cascata)
+  judge bench build -o <dir> [--from-runs [--since <data>] | --from-calib <arq> |
+          --from-file <arq> --map ...] [--inject <frases>] [--max-per-scenario 3]
+          [--seed 1] [--holdout-ratio 0.2] [--calib-ratio 0.2] [--allow-pii]
+                           monta cases.jsonl (jev-dataset@1), verdict.config.json
+                           (jev-config@1 com a pergunta verdict) e manifest.json
+                           (composição, seeds, hashes); build e show sem rede
+  judge bench run --bench <dir> --split <s> --budget <usd|none> [--model <id>]
+          [--cascade] [--judge <ids>] [--again] [--dry-run] [--out <arq>]
+                           passa o banco pelo caminho REAL do juiz (spec, bandas,
+                           cascata); a 2ª consulta ao holdout com o mesmo modelo
+                           e spec exige --again e fica marcada como repetição
+  judge bench show [<dir>] composição, avisos, hashes e consultas ao holdout
+  judge spec show [--id builtin@1]
+                           mostra a definição versionada (judge-spec@1) e o hash
+  judge spec validate <arq.json>
+                           valida um arquivo judge-spec@1 (exit 3 com o campo)
+  judge spec export [--id builtin@1] [-o <arq.json>]
+                           grava a definição embutida em JSON
 
 DECISÕES TIPADAS (modo de decisões — noul/choice/score em casos rotulados)
   decisions validate|example|models|import|run|eval|compare|train|list|show|report|export|techniques
@@ -288,6 +316,10 @@ async function dispatch(cmd: string | undefined, argv: string[]): Promise<number
       return cmdJev(argv);
     case 'vision':
       return cmdVision(argv);
+    case 'judge':
+      return cmdJudge(argv);
+    case 'noise':
+      return cmdNoise(argv);
     default: {
       const sugestao = cmd ? closestMatch(cmd, COMMANDS) : undefined;
       throw new CliError(

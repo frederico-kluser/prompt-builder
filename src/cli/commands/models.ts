@@ -254,15 +254,20 @@ export function allowlistCheck(
     h.message,
     `  estado ${h.state} · validade ${h.maxAgeDays} dias · alvo ${h.targetAgeDays} dias`,
     `  ${h.modelos} modelos no snapshot · ${h.modelosComZdr} com endpoint ZDR · ${h.endpoints} endpoints ZDR`,
+    `  modalidades: chat=${h.modalidades.chat.modelos} (com ZDR=${h.modalidades.chat.comZdr}) · ` +
+      `decisões=${h.modalidades.decisao.modelos} (com ZDR=${h.modalidades.decisao.comZdr})`,
     `  modelos com endpoint elegível na UE: ${rep.modelosComEndpointUe}`,
   ];
   if (rep.provedoresForaDoMapa.length) {
     lines.push(`  provedores fora do mapa (excluídos): ${rep.provedoresForaDoMapa.join(', ')}`);
   }
   for (const [id, a] of Object.entries(rep.porArea)) {
+    const chat = a.porModalidade.chat.permitidos + a.porModalidade.chat.com_ressalvas;
+    const decisao = a.porModalidade.decisao.permitidos + a.porModalidade.decisao.com_ressalvas;
     lines.push(
       `  ${id.padEnd(22)} ${a.sensivel ? 'sensível  ' : 'consultiva'} permitidos=${a.permitidos} ` +
-        `ressalvas=${a.com_ressalvas} bloqueados=${a.bloqueados} desconhecidos_liberados=${a.desconhecidos_liberados}`,
+        `ressalvas=${a.com_ressalvas} bloqueados=${a.bloqueados} desconhecidos_liberados=${a.desconhecidos_liberados} ` +
+        `(chat=${chat} · decisões=${decisao})`,
     );
   }
 
@@ -291,6 +296,7 @@ export function allowlistCheck(
       maxAgeDays: h.maxAgeDays,
       targetAgeDays: h.targetAgeDays,
       counts: { modelos: h.modelos, modelosComZdr: h.modelosComZdr, endpoints: h.endpoints },
+      modalidades: h.modalidades,
       desconhecidosLiberados: desconhecidos,
       modelosComEndpointUe: rep.modelosComEndpointUe,
       provedoresForaDoMapa: rep.provedoresForaDoMapa,

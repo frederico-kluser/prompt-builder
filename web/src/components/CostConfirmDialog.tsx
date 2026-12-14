@@ -8,6 +8,7 @@ import {
   UNKNOWN_PRICE_LABEL,
   type LaunchCostEstimate,
 } from '../api';
+import { formatShadowSummary } from '../engine/estimate';
 
 // Confirmação de custo ANTES de rodar (IMPL-020, R-10:REC-3 Q5c): acima de
 // US$ 1 (faixa alta) — ou com preço desconhecido — a run só começa com um "sim"
@@ -27,12 +28,20 @@ function usd(v: number): string {
 export function CostConfirmDialog({
   estimate,
   mode,
+  juryPanel = [],
+  juryAggregation = 'unanimous',
+  judgeEngine,
   onConfirm,
   onClose,
 }: {
   /** null = fechado. */
   estimate: LaunchCostEstimate | null;
   mode: 'compare' | 'variation' | 'training';
+  /** W2 — júri do juiz de decisão da config pendente (vazio = juiz único). */
+  juryPanel?: readonly string[];
+  juryAggregation?: 'unanimous' | 'majority';
+  /** W2 — motor do juiz (`decision` default | `llm`); ausente = pelo estimate. */
+  judgeEngine?: 'decision' | 'llm';
   onConfirm: () => void;
   onClose: () => void;
 }) {
@@ -40,6 +49,14 @@ export function CostConfirmDialog({
   const a = estimate?.assumptions;
   const motivo = estimate ? costConfirmationReason(estimate) : null;
   const alvo = mode === 'training' ? 'sessão de treino' : 'run';
+  const decisao =
+    judgeEngine !== undefined
+      ? judgeEngine === 'decision'
+      : (a?.decisionCalls ?? 0) > 0 || juryPanel.length > 0;
+  const chamadasDecisao = a?.decisionCalls ?? 0;
+  const escalada = a?.escalationRate;
+  const repetPlan = (a as { repeatsPlan?: { notes?: readonly string[] } } | undefined)?.repeatsPlan;
+  const sombra = estimate?.shadow;
   return (
     <Modal open={estimate !== null} onClose={onClose} label="Confirmar custo estimado" initialFocus={backRef}>
       {estimate && a && (
@@ -81,10 +98,66 @@ export function CostConfirmDialog({
             </div>
             <div className="mt-1 text-[12px] text-muted-foreground tabular">
               {a.stages} cenário(s)
-              {a.repeats > 1 ? ` × ${a.repeats} repetições` : ''} × {a.contestants} participante(s) × {a.judges} juiz(es)
+              {a.repeats > 1 ? ` × ${a.repeats} repetições` : ''} × {a.contestants} participante(s) ×{' '}
+              {decisao
+                ? juryPanel.length > 0
+                  ? `júri de ${juryPanel.length} modelo(s) de decisão`
+                  : 'juiz de decisão único'
+                : `${a.judges} juiz(es)`}
+              {decisao && a.judges > 0 ? ` + ${a.judges} juiz(es) de painel` : ''}
               {a.iterations > 1 ? ` × até ${a.iterations} rodadas` : ''}
             </div>
+            {decisao && (
+              <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground" data-cost-jury="">
+                {juryPanel.length > 0 ? (
+                  <>
+                    <strong className="font-medium text-foreground">Júri de {juryPanel.length}:</strong> cada célula
+                    sem rótulo chama {juryPanel.length} modelos de decisão (×{juryPanel.length} as chamadas de decisão
+                    de um juiz único); agregação{' '}
+                    {juryAggregation === 'majority' ? 'por maioria estrita' : 'unânime'}, e a divergência escala ao
+                    painel LLM.
+                  </>
+                ) : (
+                  <>
+                    <strong className="font-medium text-foreground">Juiz de decisão único:</strong> uma chamada de
+                    decisão por célula sem rótulo; o que ficar em dúvida escala ao painel LLM.
+                  </>
+                )}{' '}
+                {chamadasDecisao > 0 ? `${chamadasDecisao} chamada(s) de decisão planejada(s) no total.` : ''}
+              </p>
+            )}
           </div>
+
+          {sombra && (
+            <div className="rounded-lg border border-border px-4 py-3" data-cost-shadow="">
+              <div className="text-[11px] tracking-wide text-muted-foreground uppercase">sombra do juiz (auditoria)</div>
+              <p className="mt-1 text-[13px] leading-relaxed">{formatShadowSummary(sombra, usd)}</p>
+              <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+                A sombra não entra em placar, médias, gate nem finais — o custo dela já está somado nos drivers de
+                julgamento/gabaritos acima.
+              </p>
+            </div>
+          )}
+
+          {decisao && escalada && (
+            <p className="text-[13px] leading-relaxed text-muted-foreground" data-cost-escalation="">
+              <strong className="font-medium text-foreground">Escalada ao painel LLM:</strong> p ={' '}
+              {escalada.value.toFixed(2).replace('.', ',')} (
+              {escalada.origin === 'history'
+                ? `histórico: ${escalada.n} célula(s) em ${escalada.runs} run(s) do mesmo modelo/painel`
+                : 'prior: sem histórico do usuário — o teto p=1'}
+              ). A faixa vai de p=0 (só a chamada de decisão) a p=1 (decisão + painel inteiro); o ponto usa a taxa
+              acima.
+            </p>
+          )}
+
+          {a.repeats > 1 && (
+            <p className="text-[13px] leading-relaxed text-muted-foreground" data-cost-repeats="">
+              <strong className="font-medium text-foreground">Repetições:</strong> {a.repeats}× por cenário — cada
+              repetição é uma resposta e um julgamento a mais; a nota do cenário é a média das repetições.
+              {repetPlan?.notes?.length ? ` ${repetPlan.notes.join(' ')}` : ''}
+            </p>
+          )}
 
           <div>
             <div className="mb-2 text-[11px] tracking-wide text-muted-foreground uppercase">o que pesa na conta</div>

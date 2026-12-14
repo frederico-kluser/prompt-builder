@@ -18,9 +18,12 @@ Uma **run** é um mini-benchmark auto-contido, repetido em N **cenários**:
    as ordens = empate); a classificação é a **taxa de vitória**
    `(vitórias + 0,5 × empates) / duelos disputados`.
 
-Todas as etapas rodam **em paralelo**. A concorrência das chamadas é controlada
-por um limitador global adaptativo (cresce no sucesso, recua pela metade em
-HTTP 429) — não existe cap por comando.
+As etapas rodam **em paralelo** dentro de cada bloco; com gate sequencial
+(`--looks`), comparação com `rigor` em `compare`/`vary` (paradas da E6) ou
+corrida de candidatos, as etapas são avaliadas em **blocos** e uma parada pode
+encerrar os blocos seguintes (`skipped: 'early-stop'`). A concorrência das
+chamadas é controlada por um limitador global adaptativo (cresce no sucesso,
+recua pela metade em HTTP 429) — não existe cap por comando.
 
 ## "Contestant": o que está competindo
 
@@ -47,24 +50,41 @@ HTTP 429) — não existe cap por comando.
   Quem passa no gate ainda é **re-avaliado limpo**: candidato e régua respondem
   de novo (vereditos novos) num minibatch de `max(5; ceil(0,3·n))` cenários de
   treino, e só promove com melhora estrita. Com **paciência 2**, o treino só
-  **converge** e para depois de 2 iterações SEGUIDAS sem promoção. Acima de 6
-  técnicas, cada iteração usa 6 (elas rodam entre as iterações).
+  **converge** e para depois de 2 iterações SEGUIDAS sem promoção. Cada iteração
+  usa 6 candidatos (`--candidates`/`training.candidates.perIteration`, 1..24;
+  acima de 6 liga a corrida); as fontes podem ser `techniques` (default),
+  `demos` e `failures`, com alocação `rotation` ou `adaptive` (`docs rigor`,
+  `docs allocation`). Com `--rigor`/`--looks`, as paradas são pré-registradas
+  (`docs rigor-profiles`), e `--repeats` faz cada cenário responder m vezes
+  (nota do cenário = média; `docs rigor`).
 - **Iterações seguintes** — o campeão vira a nova base, é re-testado *verbatim*
   como controle, e as variantes recebem as **lições** das falhas dele.
 - **Gate final** — campeão e base disputam nos cenários de holdout, com
   significância estatística (teste pareado exato por troca de sinais). É o que
-  separa "melhorou" de "sobreajustou aos cenários de treino".
+  separa "melhorou" de "sobreajustou aos cenários de treino". Com
+  `training.holdout` (ou `--holdout-by date`) o split é **pinado** por id e o
+  livro-razão conta as consultas (`holdout.looks`/`reused`; `docs holdout`).
 
 Se o holdout for pulado (poucos cenários, orçamento, cancelamento), o resultado
 traz `holdoutSkipped: true`, o motivo em `holdoutSkipReason` e um aviso: **o
 campeão não está validado contra sobreajuste**.
 
+Uma sessão sem promoção com plano de rigor e ganho-alvo fecha com
+`outcome: "no-detectable-gain"` ("sem ganho detectável acima de X pp (poder
+80%)") ou `"insufficient-power"` ("sem poder para concluir: …; faltam N
+cenários") — exit `0` nos dois (`docs rigor-profiles`).
+
 ## Onde ficam os dados
 
 `~/.prompt-builder/` — `runs/`, `sessions/`, `cache/` e `key` (modo 0600), mais
 `library/` (dataset estável), `jev-runs/`/`jev-sessions/` (modo de decisões, `docs decisions`),
-`agent-runs/` (modo agente) e `handoffs.jsonl` (auditoria do `sessions winner
---apply`). Mude com `--data-dir` ou `$PROMPT_BUILDER_HOME`. Retenção: TTL de 90
+`agent-runs/` (modo agente), `noise/` (perfis de ruído, `docs rigor`),
+`judge-bench/` (banco do juiz, `docs calibration`) e `handoffs.jsonl` (auditoria
+do `sessions winner --apply`). Runs grandes (`> 200` etapas) guardam as
+respostas em sidecar `runs/<id>.responses.ndjson`; o split pinado e o
+livro-razão do holdout ficam em `library/<perfil>/` (`docs holdout`). Mude com
+`--data-dir` ou
+`$PROMPT_BUILDER_HOME`. Retenção: TTL de 90
 dias por default (`runs prune`, `docs results`).
 
 Depois de um `train`, `sessions report <id>` resume os ciclos: quanto o prompt
