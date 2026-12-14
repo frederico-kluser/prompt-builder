@@ -31,12 +31,15 @@
 
 import { GATE_ALPHA, GATE_SEED, resolveMinGain } from '../bestOfK.js';
 import { HOLDOUT_RATIO_DEFAULT, splitHoldout } from '../../holdout.js';
+import { exactHoldoutSpecs, resolveHoldoutPlan } from '../holdoutPlan.js';
 import { MONTE_CARLO_B, mulberry32, stageScoresByContestant, type PairScore } from '../../stats.js';
 import { z } from 'zod';
 import type {
   Contestant,
+  HoldoutPlanConfig,
   IterationLookRecord,
   RigorProfile,
+  StageSpec,
   TrainingConfig,
 } from '../../types.js';
 import { evaluateSelectionLookGate, revealedSelectionStages } from './selection.js';
@@ -57,6 +60,12 @@ export const SAMPLING_TRAINING_ONLY_CODE = 'config.sampling_training_only';
 export const SAMPLING_TRAINING_ONLY_MESSAGE =
   '"sampling.looks"/"sampling.spending" só valem no modo training — compare e vary ainda não têm ' +
   'paradas pré-registradas; remova o campo para rodar nesses modos.';
+/** Código estável de `sampling.spending` sem `sampling.looks`. */
+export const SPENDING_WITHOUT_LOOKS_CODE = 'config.spending_without_looks';
+/** Mensagem PT-BR de `sampling.spending` sem `sampling.looks`. */
+export const SPENDING_WITHOUT_LOOKS_MESSAGE =
+  '"sampling.spending" exige "sampling.looks" (auto ou lista de paradas): sem paradas não há gasto de α a configurar; ' +
+  'defina looks ou remova spending.';
 
 /**
  * `true` quando o config traz `sampling.looks`/`spending` fora do treino
@@ -68,6 +77,42 @@ export function samplingTrainingOnlyIssues(
   sampling: LooksPlanConfig['sampling'] | undefined,
 ): boolean {
   return mode !== 'training' && (sampling?.looks !== undefined || sampling?.spending !== undefined);
+}
+
+/**
+ * Recusa de consistência de `sampling` no TREINO: `spending` exige `looks`
+ * (sem paradas não há gasto de α a configurar). Em compare/vary campos de
+ * treino são aceitos no arquivo e ignorados com aviso no formulário (paridade
+ * arena-form); o CLI avisa e o RunConfig cru é recusado por modo.
+ */
+export function samplingConfigIssue(
+  mode: string,
+  sampling: LooksPlanConfig['sampling'] | undefined,
+): { code: string; message: string; hint?: string } | undefined {
+  if (mode !== 'training') return undefined;
+  if (sampling?.spending !== undefined && sampling?.looks === undefined) {
+    return {
+      code: SPENDING_WITHOUT_LOOKS_CODE,
+      message: SPENDING_WITHOUT_LOOKS_MESSAGE,
+      hint: 'Ex.: "sampling": { "looks": "auto", "spending": "pocock" }.',
+    };
+  }
+  return undefined;
+}
+
+/** Recusa de `sampling.looks`/`spending` num RunConfig cru fora do treino (compare/vary). */
+export function samplingRunConfigIssue(
+  mode: string,
+  sampling: LooksPlanConfig['sampling'] | undefined,
+): { code: string; message: string; hint?: string } | undefined {
+  if (samplingTrainingOnlyIssues(mode, sampling)) {
+    return {
+      code: SAMPLING_TRAINING_ONLY_CODE,
+      message: SAMPLING_TRAINING_ONLY_MESSAGE,
+      hint: 'Remova `sampling.looks`/`sampling.spending` para compare/vary; no treino eles ligam o gate sequencial.',
+    };
+  }
+  return samplingConfigIssue(mode, sampling);
 }
 
 // ---------------------------------------------------------------------------
@@ -177,6 +222,17 @@ export interface LooksPlanConfig {
 /** Entrada aceita pelas funções de layout (config da sessão + holdoutRatio). */
 export type SequentialConfig = LooksPlanConfig & {
   holdoutRatio?: number;
+  /**
+   * D4 — índices de SELEÇÃO da iteração 0 quando o split não é o posicional
+   * (`pinned`/`by:'date'`): o trainer passa os índices do `resolveHoldoutPlan`;
+   * ausente = `splitHoldout` de hoje (byte a byte).
+   */
+  selectionIndices?: readonly number[];
+  /** D4 — `training.holdout`/specs exatas (fallback quando os índices não vêm prontos). */
+  holdout?: HoldoutPlanConfig;
+  customStages?: readonly StageSpec[];
+  scenarioSeed?: readonly StageSpec[];
+  stages?: number;
 };
 
 /** Uma parada pré-registrada (resolvida contra o nº de cenários de seleção). */
@@ -539,13 +595,40 @@ export function buildSequentialLayout(
   const ratio = cfg?.holdoutRatio ?? HOLDOUT_RATIO_DEFAULT;
   let selectionStageIndices: number[];
   if (iteration === 0) {
-    // `splitHoldout` devolve os próprios índices (lista de 0..n−1): os de
-    // treino são os cenários de seleção da iteração 0.
-    const split = splitHoldout(
-      Array.from({ length: nStages }, (_, i) => i),
-      ratio,
-    );
-    selectionStageIndices = [...split.train].sort((a, b) => a - b);
+    // D4: split pinado/por data → índices de seleção vindos do
+    // `resolveHoldoutPlan`; sem eles, `splitHoldout` de hoje (o de sempre).
+    const informados = Array.isArray(cfg?.selectionIndices)
+      ? [...new Set(cfg!.selectionIndices!)].filter((i) => Number.isInteger(i) && i >= 0 && i < nStages).sort((a, b) => a - b)
+      : [];
+    if (informados.length > 0) {
+      selectionStageIndices = informados;
+    } else {
+      // D4: sem índices prontos, com `training.holdout` e specs exatas o split
+      // sai do MESMO resolvedor (`resolveHoldoutPlan`); sem o campo, `splitHoldout`
+      // de hoje (byte a byte).
+      const exatas =
+        cfg?.holdout !== undefined
+          ? exactHoldoutSpecs({
+              ...(cfg.customStages ? { customStages: cfg.customStages } : {}),
+              ...(cfg.scenarioSeed ? { scenarioSeed: cfg.scenarioSeed } : {}),
+              ...(cfg.stages !== undefined ? { stages: cfg.stages } : {}),
+            })
+          : undefined;
+      if (exatas && exatas.length === nStages) {
+        selectionStageIndices = resolveHoldoutPlan(exatas, {
+          holdoutRatio: ratio,
+          holdout: cfg!.holdout,
+        }).selectionIndices;
+      } else {
+        // `splitHoldout` devolve os próprios índices (lista de 0..n−1): os de
+        // treino são os cenários de seleção da iteração 0.
+        const split = splitHoldout(
+          Array.from({ length: nStages }, (_, i) => i),
+          ratio,
+        );
+        selectionStageIndices = [...split.train].sort((a, b) => a - b);
+      }
+    }
   } else {
     selectionStageIndices = Array.from({ length: nStages }, (_, i) => i);
   }
@@ -714,7 +797,10 @@ function reuseTerminal(decision: SelectionDecision): SelectionDecision {
 }
 
 function layoutForEvidence(evidence: SelectionEvidence): SequentialLayout {
-  return buildSequentialLayout(evidence.stages.length, evidence.iteration, evidence.config);
+  return buildSequentialLayout(evidence.stages.length, evidence.iteration, {
+    ...evidence.config,
+    ...(evidence.selectionIndices !== undefined ? { selectionIndices: evidence.selectionIndices } : {}),
+  });
 }
 
 function alphaSpentBefore(evidence: SelectionEvidence): number {
@@ -908,7 +994,10 @@ export function decideSequential(evidence: SelectionEvidence): SelectionDecision
 
 /** Plano de blocos da política sequencial (partição exata de 0..stageCount−1). */
 export function planSequential(input: SelectionPlanInput): SelectionPlan {
-  const layout = buildSequentialLayout(input.stageCount, input.iteration, input.config);
+  const layout = buildSequentialLayout(input.stageCount, input.iteration, {
+    ...input.config,
+    ...(input.selectionIndices !== undefined ? { selectionIndices: input.selectionIndices } : {}),
+  });
   if (layout.plan.issues.length > 0) {
     throw new Error(`sampling.looks inválido: ${layout.plan.issues.join('; ')}`);
   }

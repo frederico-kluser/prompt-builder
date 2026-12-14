@@ -19,3 +19,4 @@ export * from './session.js';
 export * from './designs.js';
 export * from './lab.js';
 export * from './sequential.js';
+export * from './race.js';

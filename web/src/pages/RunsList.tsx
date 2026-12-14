@@ -4,6 +4,7 @@ import { Download, Search, Upload } from 'lucide-react';
 import type { RunMode, RunSummary, SessionSummary } from '../api';
 import { fetchRuns, fetchSessions } from '../api';
 import { SegmentedToggle, SegmentedToggleOption } from '@/components/motion-ui/segmented-toggle';
+import { ProgressBar } from '@/components/motion-ui/progress-bar';
 import { SkeletonResolveList, SkeletonResolveRow, Skeleton } from '@/components/motion-ui/skeleton';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -138,6 +139,68 @@ type ImportState =
 
 const plural = (n: number, um: string, varios: string): string => `${n} ${n === 1 ? um : varios}`;
 
+/* ------------------------------------------------ importação com progresso */
+
+/** Estado do progresso reportado por `importRecordFiles` (W1/D3). */
+export interface ImportProgress {
+  /** Registros concluídos + fração do atual (pode ser fracionário). */
+  done: number;
+  /** Nº de registros do pacote. `0` = ainda lendo/validando o arquivo. */
+  total: number;
+  /** Id em processamento (run/sessão). */
+  currentId?: string;
+}
+
+/** Fração 0..1 para a barra (0 enquanto o pacote ainda não foi lido). */
+export function importProgressShare(p: ImportProgress): number {
+  if (!(p.total > 0) || !Number.isFinite(p.done)) return 0;
+  return Math.max(0, Math.min(1, p.done / p.total));
+}
+
+/**
+ * Texto do progresso da importação (13 px, leitor de tela): um record grande
+ * (>200 etapas, com sidecar) mostra a porcentagem do próprio registro; um
+ * pacote com vários registros mostra "X de Y".
+ */
+export function importProgressLabel(p: ImportProgress): string {
+  if (!(p.total > 0)) return 'Lendo o pacote…';
+  const id = p.currentId ? ` · ${p.currentId.slice(0, 8)}` : '';
+  if (p.total === 1) {
+    return `Importando record grande — ${Math.round(importProgressShare(p) * 100)}%${id}`;
+  }
+  const feitos = Math.min(p.total, Math.max(0, Math.floor(p.done)));
+  return `Importando ${feitos} de ${p.total} ${p.total === 1 ? 'registro' : 'registros'}${id}`;
+}
+
+/**
+ * Bloco de progresso da importação (W1/D3): ProgressBar do Motion UI com rótulo
+ * ao vivo (`role="status"`). Exportado para o teste de componente renderizar o
+ * mesmo markup que o Histórico usa durante um import grande.
+ */
+export function ImportProgressView({ progresso }: { progresso: ImportProgress }) {
+  return (
+    <div
+      data-import-progress=""
+      role="status"
+      aria-live="polite"
+      className="rounded-lg border border-border bg-card p-3"
+    >
+      <ProgressBar
+        value={importProgressShare(progresso)}
+        size="sm"
+        progressbar
+        aria-label="Progresso da importação"
+        label={<span className="text-[13px] text-foreground">{importProgressLabel(progresso)}</span>}
+        valueLabel={
+          <span className="text-[12px] text-muted-foreground tabular">
+            {Math.round(importProgressShare(progresso) * 100)}%
+          </span>
+        }
+      />
+    </div>
+  );
+}
+
 /** Resumo do que entrou (e do que o pacote declara ter perdido NA ORIGEM). */
 function ImportOk({ result: r }: { result: RecordImportResult }) {
   const partes = [
@@ -188,11 +251,19 @@ function HistoryTransfer({ onImported }: { onImported: () => void }) {
   const ref = useRef<HTMLInputElement>(null);
   const [estado, setEstado] = useState<ImportState | null>(null);
   const [ocupado, setOcupado] = useState(false);
+  // W1/D3: progresso de importação (record grande com sidecar ou pacote com
+  // vários registros) — nunca uma trava muda: o ProgressBar + rótulo ao vivo.
+  const [progresso, setProgresso] = useState<ImportProgress | null>(null);
 
   async function importar(files: Arquivo[], overwrite = false) {
     setOcupado(true);
+    setEstado(null);
+    setProgresso({ done: 0, total: 0 });
     try {
-      const result = await importRecordFiles(files, { overwrite });
+      const result = await importRecordFiles(files, {
+        overwrite,
+        onProgress: (p) => setProgresso({ done: p.done, total: p.total, ...(p.currentId ? { currentId: p.currentId } : {}) }),
+      });
       setEstado({ kind: 'ok', result });
       onImported();
     } catch (err) {
@@ -203,6 +274,7 @@ function HistoryTransfer({ onImported }: { onImported: () => void }) {
       }
     } finally {
       setOcupado(false);
+      setProgresso(null);
     }
   }
 
@@ -221,7 +293,7 @@ function HistoryTransfer({ onImported }: { onImported: () => void }) {
   }
 
   return (
-    <div className="mb-4 flex flex-col gap-3">
+    <div className="mb-4 flex flex-col gap-3" aria-busy={ocupado}>
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"
@@ -252,6 +324,9 @@ function HistoryTransfer({ onImported }: { onImported: () => void }) {
           }}
         />
       </div>
+      {progresso && (
+        <ImportProgressView progresso={progresso} />
+      )}
       {estado?.kind === 'ok' && (
         <Banner tone="neutral">
           <ImportOk result={estado.result} />

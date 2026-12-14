@@ -31,6 +31,15 @@ import { FEWSHOT_MAX_DEMOS, fewShotDemosOf, labeledScenariosFrom, type LabeledSc
 import { stageHasHumanApproval } from './libraryCore.js';
 import { GATE_ALPHA } from './bestOfK.js';
 import type { ChampionDeclaration, PairCoverage, StageSpec } from '../types.js';
+// P4 — alocação adaptativa: o sorteio Thompson mora em `training/allocation.ts`
+// (puro); aqui fica só a POLÍTICA de escolha (rodízio default × adaptativo).
+import {
+  ALLOCATION_DEFAULT,
+  ALLOCATION_EXPLORATION_WINDOW,
+  selectAdaptiveTechniques,
+  type AllocationMode,
+  type TechniqueAllocationRecord,
+} from './training/allocation.js';
 
 /** Iterações seguidas SEM promoção que encerram a sessão. */
 export const TRAINING_PATIENCE = 2;
@@ -39,6 +48,59 @@ export const TRAINING_ITERATIONS = { min: 3, max: 5, default: 3 } as const;
 /** Técnicas (variantes reescritas) por iteração. */
 export const TECHNIQUES_PER_ITERATION = { min: 4, max: 6 } as const;
 
+// ---------------------------------------------------------------------------
+// E3 — CORRIDA DE CANDIDATOS: teto configurável e PORTÃO DE EVIDÊNCIA
+// ---------------------------------------------------------------------------
+// A corrida (`src/engine/training/racePolicy.ts`) só liga quando o laboratório
+// da F1 aprova nos três limiares (ROADMAP §7 E3): P(eliminar a melhor) ≤ 5%,
+// economia ≥ 20% com P(melhor sobreviver) ≥ 0,9 e viés do ganho ≤ 1 p.p., com
+// FWER ≤ 5% sob H0. A medição está no laboratório (`src/engine/gateLab/race.ts`)
+// e nos testes de regressão (`test/race-policy.test.ts`); o resultado fica
+// AQUI para o resto do código (config, estimador, treinador) ler fonte única.
+// O laboratório (H4/H5/H6/FWER e cenários 1–6) vive em `test/e3-race.test.ts`.
+
+/** Faixa de `training.candidates.perIteration` (E3). `raceMin` = 7 (acima do teto de técnicas). */
+export const CANDIDATES_PER_ITERATION = { min: 1, max: 24, raceMin: TECHNIQUES_PER_ITERATION.max + 1 } as const;
+
+/**
+ * Resultado do PORTÃO DE EVIDÊNCIA da E3 (laboratório F1, regime novo:
+ * n 100..1.600, K 8..24, 1ª parada ≥ 20 cenários; plano de Boole, 3 e 4
+ * paradas; 1 variante com efeito de +10/+15 p.p. e 2 variantes em +15 p.p.):
+ * - H4 (P(eliminar a melhor)): máximo observado 2,33% (n=100, K=12, 2 bons
+ *   +15 p.p.); nas células de perfil (n=400/+10 e n=1.600/+5) 0–1,25%.
+ * - H5 (economia ≥ 20% com P(melhor sobreviver) ≥ 0,9): 27,5–74,9% nas
+ *   células de perfil/grade (3 paradas) e 30,8–70,0% com 4 paradas;
+ *   sobrevivência 98,0–100%. K=12/+15/p=400: economia 64% (critério ≥ 40%) e
+ *   11 nulos eliminados em 97,5% dos ensaios até a 2ª parada. Nota: a célula
+ *   fora dos perfis n=400/K=24/+5pp com 3 paradas dá 18,8%; com 4 paradas
+ *   (rigoroso/exaustivo) sobe a 30,8% e o alvo de +5pp do exaustivo usa n=1.600.
+ * - H6 (viés do ganho ≤ 1 p.p.): ganho do holdout/reavaliação fora da corrida
+ *   com |viés| ≤ 0,83 p.p. na grade; reutilizar as avaliações da
+ *   corrida infla o ganho em +4,2 a +8,2 p.p. em n=100 (o H6 antigo).
+ * - FWER sob H0: 0–3,75% em toda a grade (n 100..1.600 × K 8..24, 3 e 4
+ *   paradas), dentro dos 5% garantidos pela união de Boole + Bonferroni
+ *   com o K ORIGINAL.
+ * Como passou, `RACE_ENABLED = true`: `perIteration` vale 1..24 e valores > 6
+ * ligam a corrida; sem `sampling.looks` ela usa paradas `'auto'`; `looks:
+ * 'off'` desliga a corrida e `perIteration > 6` é recusado.
+ */
+export const RACE_EVIDENCE_GATE = {
+  passed: true,
+  regime: 'n 100..1600, K 8..24, 1a parada >= 20 cenarios; Boole; 3/4 paradas',
+  h4: { limit: 0.05, measuredMax: 0.0233, profileMax: 0.0125 },
+  h5: {
+    limitSavings: 0.2,
+    limitSurvival: 0.9,
+    measuredMinSavings: 0.2754,
+    measuredMinSavings4: 0.3079,
+    minSurvival: 0.98,
+    outOfProfileSavings3: 0.1879,
+  },
+  h6: { limitBiasPp: 1, measuredMaxCleanBiasPp: 0.83, reuseBiasMaxPp: 8.22 },
+  fwer: { limit: 0.05, measuredMax: 0.0375 },
+} as const;
+export const RACE_ENABLED = RACE_EVIDENCE_GATE.passed;
+
 /**
  * Forma mínima da config que a costura de variantes lê (evita acoplar o módulo
  * puro ao `RunConfig` inteiro; a E3 só precisa do bloco `candidates`).
@@ -46,17 +108,84 @@ export const TECHNIQUES_PER_ITERATION = { min: 4, max: 6 } as const;
 export interface VariantsCapConfig {
   mode?: string;
   candidates?: { perIteration?: number };
+  sampling?: { looks?: unknown };
 }
 
 /**
  * Teto de VARIANTES (técnicas) por iteração para a config — costura aberta
- * pela F6 para a E3 (`training.candidates.perIteration`). Hoje devolve SEMPRE
- * `TECHNIQUES_PER_ITERATION.max` (6): nenhuma config de hoje muda o teto. A E3
- * troca o corpo por ler o campo configurado (e liga-lo à corrida de
- * candidatos); até lá o estimador e o treinador continuam com 6.
+ * pela F6 para a E3 (`training.candidates.perIteration`).
+ *
+ * Com a corrida liberada (portão de evidência aprovado), devolve o valor
+ * CONFIGURADO em `candidates.perIteration` (1..24; ausente = 6). Com a corrida
+ * reprovada, o teto fica em 6 (o campo é limitado a 1..6 na validação). A
+ * defensiva do clamp aqui garante que o estimador e o treinador nunca rodem
+ * fora da faixa aceita, mesmo chamados direto (sem parser).
  */
-export function variantsCapFor(_config?: VariantsCapConfig | null): number {
-  return TECHNIQUES_PER_ITERATION.max;
+export function variantsCapFor(config?: VariantsCapConfig | null): number {
+  const max = RACE_ENABLED ? CANDIDATES_PER_ITERATION.max : TECHNIQUES_PER_ITERATION.max;
+  const raw = config?.candidates?.perIteration;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return TECHNIQUES_PER_ITERATION.max;
+  // Defensiva: `sampling.looks: 'off'` desliga a corrida; acima de 6 fica no
+  // teto da E2 mesmo se o chamador pulou a validação de config.
+  if (raw > TECHNIQUES_PER_ITERATION.max && config?.sampling?.looks === 'off') return TECHNIQUES_PER_ITERATION.max;
+  return Math.min(max, Math.max(CANDIDATES_PER_ITERATION.min, Math.floor(raw)));
+}
+
+/** Recusa semântica de `candidates.perIteration` (o zod cuida da faixa 1..24). */
+export interface CandidatesPerIterationIssue {
+  code: string;
+  message: string;
+  hint?: string;
+}
+
+/**
+ * Regra de `training.candidates.perIteration` além do zod:
+ * - só existe no modo training;
+ * - acima de 6 só com a corrida ligada (portão aprovado e `sampling.looks`
+ *   diferente de `'off'` — sem `looks`, a corrida usa `'auto'`).
+ * Devolve `undefined` quando válido. É a MESMA regra nos dois parsers de
+ * arquivo e no `RunConfig` cru (fonte única).
+ */
+export function candidatesPerIterationIssue(
+  mode: string,
+  candidates?: { perIteration?: number } | null,
+  sampling?: { looks?: unknown } | null,
+  opts: { raceEnabled?: boolean } = {},
+): CandidatesPerIterationIssue | undefined {
+  const per = candidates?.perIteration;
+  if (per === undefined) return undefined;
+  const raceEnabled = opts.raceEnabled ?? RACE_ENABLED;
+  if (mode !== 'training') {
+    return {
+      code: 'config.candidates_training_only',
+      message:
+        '"training.candidates.perIteration" só vale no modo training — compare/vary não elegem candidatos por iteração.',
+      hint: 'Remova `training.candidates` (ou rode no modo training).',
+    };
+  }
+  if (typeof per !== 'number' || !Number.isFinite(per) || !Number.isInteger(per) || per < 1 || per > CANDIDATES_PER_ITERATION.max) {
+    return undefined; // faixa/forma: o zod já recusa com o caminho do campo
+  }
+  if (per <= TECHNIQUES_PER_ITERATION.max) return undefined;
+  if (!raceEnabled) {
+    return {
+      code: 'config.candidates_race_required',
+      message:
+        `"training.candidates.perIteration": ${per} — acima de 6 só com a corrida de candidatos ligada; ` +
+        'o portão de evidência da E3 reprovou a corrida, então o teto é 6.',
+      hint: 'Use `training.candidates.perIteration` entre 1 e 6 (ou rode `--looks` com até 6 variantes).',
+    };
+  }
+  if (sampling?.looks === 'off') {
+    return {
+      code: 'config.candidates_race_required',
+      message:
+        `"training.candidates.perIteration": ${per} — acima de 6 só com a corrida de candidatos ligada; ` +
+        '`sampling.looks: "off"` desliga as paradas e, com elas, a corrida.',
+      hint: 'Use `sampling.looks: "auto"` (ou uma lista de paradas) para ligar a corrida, ou `perIteration` ≤ 6.',
+    };
+  }
+  return undefined;
 }
 /** Piso do minibatch de re-avaliação limpa. */
 export const REEVAL_MIN_SCENARIOS = 5;
@@ -476,4 +605,90 @@ export function demoQuestionsOf(prompts: readonly (string | undefined)[]): Set<s
     for (const d of fewShotDemosOf(p)) out.add(questionKey(d.question));
   }
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// P4 — ALOCAÇÃO ADAPTATIVA DE TÉCNICAS: política de escolha
+// ---------------------------------------------------------------------------
+// `allocation: 'rotation'` (DEFAULT) mantém o rodízio de `techniquesForIteration`
+// — a sequência de técnicas de cada iteração é a de `main`, byte a byte.
+// `allocation: 'adaptive'` consulta o estado da sessão (`techniqueAllocation`) e
+// sorteia por Thompson com exploração mínima (`selectAdaptiveTechniques`).
+// O estado só existe quando o campo novo foi configurado (`allocation` ou
+// `techniqueStats`); sem ele o record e o laço são os de `main`.
+
+/** Forma mínima da config que a política de alocação lê (candidates). */
+export interface AllocationConfigShape {
+  candidates?: {
+    allocation?: AllocationMode;
+    techniqueStats?: { path: string };
+  };
+}
+
+/** Estratégia de alocação em vigor: `rotation` (default) ou `adaptive`. */
+export function allocationModeOf(config?: AllocationConfigShape | null): AllocationMode {
+  return config?.candidates?.allocation === 'adaptive' ? 'adaptive' : ALLOCATION_DEFAULT;
+}
+
+/**
+ * O record/estado de alocação deve existir? Só quando `candidates.allocation`
+ * ou `candidates.techniqueStats` foi configurado — sem o campo novo, o record
+ * é o de `main`, byte a byte (contrato §6, regra 20).
+ */
+export function allocationRecordEnabled(config?: AllocationConfigShape | null): boolean {
+  return config?.candidates?.allocation !== undefined || config?.candidates?.techniqueStats !== undefined;
+}
+
+/** Caminho do arquivo `--technique-stats` (ausente/vazio = sem arquivo). */
+export function techniqueStatsPathOf(config?: AllocationConfigShape | null): string | undefined {
+  const p = config?.candidates?.techniqueStats?.path;
+  return typeof p === 'string' && p.trim() ? p.trim() : undefined;
+}
+
+/** Resultado de escolher as técnicas de UMA iteração (rodízio × adaptativo). */
+export interface IterationTechniquesSelection {
+  /** Técnicas da iteração (ausente quando a sessão não tem `techniqueIds`). */
+  techniques: string[] | undefined;
+  /** `true` = sorteio adaptativo; `false` = rodízio de `main`. */
+  adaptive: boolean;
+  /** Sorteios Thompson por técnica (auditoria; só no adaptativo). */
+  draws?: Record<string, number>;
+  /** Técnicas que entraram pela exploração mínima (só no adaptativo). */
+  mandatory?: string[];
+}
+
+/**
+ * Escolhe as técnicas da iteração `iteration` sob a política configurada.
+ * `rotation` delega a `techniquesForIteration` (mesma seed/iteração/vagas =>
+ * mesma janela de `main`). `adaptive` sorteia por Thompson com exploração
+ * mínima (janela `max(3, ceil(n/vagasExploração))` — 3 até 18 técnicas com 6
+ * vagas; 4 para 19–24; nunca pior que o rodízio); quando todas as técnicas
+ * cabem nas vagas, devolve a mesma lista habilitada (não há decisão de
+ * alocação a tomar).
+ */
+export function selectIterationTechniques(input: {
+  techniqueIds: readonly string[] | undefined;
+  iteration: number;
+  seed: number;
+  max: number;
+  allocation?: AllocationMode | null;
+  state?: Pick<TechniqueAllocationRecord, 'byTechnique'> | null;
+  explorationWindow?: number;
+}): IterationTechniquesSelection {
+  const mode: AllocationMode = input.allocation === 'adaptive' ? 'adaptive' : ALLOCATION_DEFAULT;
+  if (mode !== 'adaptive' || !input.techniqueIds || input.techniqueIds.length === 0) {
+    return {
+      techniques: techniquesForIteration(input.techniqueIds, input.iteration, input.seed, input.max),
+      adaptive: false,
+    };
+  }
+  const r = selectAdaptiveTechniques({
+    techniqueIds: input.techniqueIds,
+    iteration: input.iteration,
+    seed: input.seed,
+    slots: input.max,
+    state: input.state ?? { byTechnique: {} },
+    ...(input.explorationWindow !== undefined ? { explorationWindow: input.explorationWindow } : {}),
+  });
+  return { techniques: r.techniques, adaptive: true, draws: r.draws, mandatory: r.mandatory };
 }

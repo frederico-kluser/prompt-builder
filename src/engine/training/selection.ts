@@ -26,13 +26,17 @@ import {
 import {
   HOLDOUT_RATIO_DEFAULT,
   selectionView,
-  splitHoldout,
   type HoldoutStrength,
 } from '../../holdout.js';
+import {
+  resolveHoldoutPlan,
+  type HoldoutRoles,
+  type ResolvedHoldoutPlan,
+} from '../holdoutPlan.js';
 import { demoQuestionsOf, questionKey } from '../trainingPolicy.js';
 import { buildBlockEvidence, type BlockEvidence, type BlockStageLike } from '../blockPolicy.js';
-import { stageScoresByContestant, type PairScore } from '../../stats.js';
-import type { Contestant, StageSpec } from '../../types.js';
+import { VERDICT_SCORE, stageScoresByContestant, type PairScore } from '../../stats.js';
+import type { Contestant, HoldoutPlanConfig, MultiplicityMethod, StageSpec } from '../../types.js';
 import type {
   SelectionDecision,
   SelectionEvidence,
@@ -53,6 +57,25 @@ export interface SelectionRunLike {
 export function judgeScoreOf(run: SelectionRunLike, contestantId: string): number {
   const agg = run.judgeScoreByContestant?.[contestantId];
   if (agg !== undefined) return agg;
+  // E4 — cenário com `sampling.repeats` > 1: a nota é a MÉDIA por cenário
+  // (`meanScoreByContestant`), um valor por cenário; sem ela (records antigos,
+  // agente, m=1), cai no veredito categórico de sempre — byte a byte.
+  const mediaDe = (s: SelectionRunLike['stages'][number]): number | undefined =>
+    s.referenceJudge?.meanScoreByContestant?.[contestantId] ??
+    s.judge?.meanScoreByContestant?.[contestantId];
+  if (run.stages.some((s) => typeof mediaDe(s) === 'number')) {
+    const notas = run.stages
+      .map((s) => {
+        const media = mediaDe(s);
+        if (typeof media === 'number' && Number.isFinite(media)) return media;
+        const v =
+          s.referenceJudge?.verdictByContestant?.[contestantId] ??
+          s.judge?.verdictByContestant?.[contestantId];
+        return v === undefined ? undefined : VERDICT_SCORE[v];
+      })
+      .filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+    return notas.length > 0 ? (notas.reduce((a, b) => a + b, 0) / notas.length) * 100 : 0;
+  }
   return judgeScoreFromVerdicts(
     run.stages.map(
       (s) =>
@@ -124,6 +147,13 @@ export interface SelectionSplitOptions {
   holdoutStages?: readonly StageSpec[];
   /** `config.holdoutRatio` (default = `HOLDOUT_RATIO_DEFAULT`; 0 desliga). */
   holdoutRatio?: number;
+  /** D4 — `training.holdout` (pinned/by:'date'/maxLooks/strict). */
+  holdout?: HoldoutPlanConfig;
+  /**
+   * D4 — mapa id→papel lido de `library/<profile>/holdout-split.json` (split
+   * pinado). Ausente = primeira sessão pinada (alocação determinística).
+   */
+  holdoutRoles?: HoldoutRoles;
 }
 
 export interface SelectionSplitResult<R extends SelectionRunLike> {
@@ -139,6 +169,8 @@ export interface SelectionSplitResult<R extends SelectionRunLike> {
   holdoutDemoRemoved: number;
   /** Split da iteração 0 (quando calculado aqui): reservados e força. */
   split?: { reserved: StageSpec[]; strength: HoldoutStrength };
+  /** D4 — plano completo resolvido na iteração 0 (papéis/avisos para o trainer). */
+  holdoutPlan?: ResolvedHoldoutPlan<StageSpec>;
 }
 
 /**
@@ -160,13 +192,24 @@ export function selectionSplitView<R extends SelectionRunLike>(
   let pinned: StageSpec[] | undefined = opts.pinnedStages ? [...opts.pinnedStages] : undefined;
   let holdout: StageSpec[] = opts.holdoutStages ? [...opts.holdoutStages] : [];
   let split: { reserved: StageSpec[]; strength: HoldoutStrength } | undefined;
+  let holdoutPlan: ResolvedHoldoutPlan<StageSpec> | undefined;
   if (opts.iteration === 0 && pinned === undefined) {
     const ratio = opts.holdoutRatio ?? HOLDOUT_RATIO_DEFAULT;
     if (ratio !== 0) {
-      const s = splitHoldout(specs, ratio);
-      pinned = s.train;
-      holdout = s.holdout;
-      split = { reserved: s.reserved, strength: s.strength };
+      // D4 — fonte ÚNICA do split: sem `training.holdout` é `splitHoldout` como
+      // hoje, byte a byte; com pinned/by:'date' usa os papéis do split file.
+      const plan = resolveHoldoutPlan(
+        specs,
+        {
+          holdoutRatio: ratio,
+          ...(opts.holdout !== undefined ? { holdout: opts.holdout } : {}),
+        },
+        opts.holdoutRoles,
+      );
+      pinned = plan.selection;
+      holdout = plan.holdout;
+      split = { reserved: plan.reserved, strength: plan.strength };
+      holdoutPlan = plan;
     } else {
       pinned = specs;
       holdout = [];
@@ -209,6 +252,7 @@ export function selectionSplitView<R extends SelectionRunLike>(
     demoQuestions,
     holdoutDemoRemoved,
     ...(split ? { split } : {}),
+    ...(holdoutPlan ? { holdoutPlan } : {}),
   };
 }
 
@@ -222,9 +266,11 @@ export interface SelectionGateInput {
   iteration: number;
   controlId: string;
   /** Configuração da sessão (lê `holdoutRatio`/`contracts` e o `minGain` da iteração). */
-  config: { holdoutRatio?: number; contracts?: unknown };
+  config: { holdoutRatio?: number; contracts?: unknown; holdout?: HoldoutPlanConfig };
   pinnedStages?: readonly StageSpec[];
   holdoutStages?: readonly StageSpec[];
+  /** D4 — papéis do split pinado (i=0; ausente = primeira sessão). */
+  holdoutRoles?: HoldoutRoles;
   minGain?: number;
   contractsActive?: boolean;
   /** Candidatos fora da disputa (eliminados por `drop`/corrida) — a régua nunca sai. */
@@ -264,6 +310,8 @@ export function evaluateSelectionGate(input: SelectionGateInput): SelectionGateR
       pinnedStages: input.pinnedStages,
       holdoutStages: input.holdoutStages,
       holdoutRatio: input.config.holdoutRatio,
+      ...(input.config.holdout !== undefined ? { holdout: input.config.holdout } : {}),
+      ...(input.holdoutRoles !== undefined ? { holdoutRoles: input.holdoutRoles } : {}),
     },
   );
   const view = split.view;
@@ -311,11 +359,22 @@ export interface SelectionEvidenceContext {
   decisions: readonly SelectionDecision[];
   pinnedStages?: readonly StageSpec[];
   holdoutStages?: readonly StageSpec[];
+  /** D4 — papéis do split pinado (i=0; repassados ao `selectionSplitView`). */
+  holdoutRoles?: HoldoutRoles;
 }
 
 function contextFields(ctx: SelectionEvidenceContext): Pick<
   SelectionEvidence,
-  'iteration' | 'controlId' | 'config' | 'minGain' | 'contractsActive' | 'plan' | 'decisions' | 'pinnedStages' | 'holdoutStages'
+  | 'iteration'
+  | 'controlId'
+  | 'config'
+  | 'minGain'
+  | 'contractsActive'
+  | 'plan'
+  | 'decisions'
+  | 'pinnedStages'
+  | 'holdoutStages'
+  | 'holdoutRoles'
 > {
   return {
     iteration: ctx.iteration,
@@ -327,6 +386,7 @@ function contextFields(ctx: SelectionEvidenceContext): Pick<
     decisions: [...ctx.decisions],
     ...(ctx.pinnedStages !== undefined ? { pinnedStages: [...ctx.pinnedStages] } : {}),
     ...(ctx.holdoutStages !== undefined ? { holdoutStages: [...ctx.holdoutStages] } : {}),
+    ...(ctx.holdoutRoles !== undefined ? { holdoutRoles: { ...ctx.holdoutRoles } } : {}),
   };
 }
 
@@ -426,6 +486,13 @@ export interface SelectionLookOptions {
   iterations?: number;
   /** E2: semente do Monte Carlo da parada. */
   seed?: number;
+  /**
+   * E3: correção de multiplicidade do teste da parada — `max-t` (default, o de
+   * hoje) ou `holm`. A corrida usa `holm` com `alpha` reduzido
+   * (`α_k · m / K_orig`) para implementar Bonferroni com o K ORIGINAL após a
+   * primeira eliminação (ver `racePolicy.ts`). Sem o campo, comportamento de hoje.
+   */
+  multiplicity?: MultiplicityMethod;
 }
 
 /** Visão de seleção REVELADA de uma parada: split sobre a run inteira + estágios já revelados. */
@@ -453,6 +520,8 @@ export function revealedSelectionStages(
     pinnedStages: evidence.pinnedStages,
     holdoutStages: evidence.holdoutStages,
     holdoutRatio: evidence.config.holdoutRatio,
+    ...(evidence.config.holdout !== undefined ? { holdout: evidence.config.holdout } : {}),
+    ...(evidence.holdoutRoles !== undefined ? { holdoutRoles: evidence.holdoutRoles } : {}),
   });
   const revelados = new Set(revealedStages.map((s) => s.index));
   return { split, stages: split.view.stages.filter((s) => revelados.has(s.index)) };
@@ -498,6 +567,7 @@ export function evaluateSelectionLookGate(
     ...(opts.alpha !== undefined ? { alpha: opts.alpha } : {}),
     ...(opts.iterations !== undefined ? { iterations: opts.iterations } : {}),
     ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
+    ...(opts.multiplicity !== undefined ? { multiplicity: opts.multiplicity } : {}),
   });
   return { split, controlId: evidence.controlId, entries, scoresById, pick };
 }

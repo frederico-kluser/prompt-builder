@@ -38,6 +38,7 @@
 import { sha256Hex } from './hash.js';
 import { blindRankMap, seedFromId, VERDICT_SCORE } from './duelCore.js';
 import { itemSaturationReport } from '../datagen.js';
+import { responseRep } from './repeats.js';
 import type {
   CompetitorResponse,
   DecisionJudgeCell,
@@ -87,6 +88,12 @@ export interface RunCellSidecarLine {
   stage: number;
   /** Id do contestant (chave da célula). */
   cid: string;
+  /**
+   * E4 — repetição (0-based) quando o cenário tem m > 1 respostas do mesmo
+   * contestant (`sampling.repeats` em train/vary). Ausente/0 = primeira (ou
+   * única) resposta — sidecars antigos e m = 1 continuam idênticos.
+   */
+  rep?: number;
   /** Texto da resposta do competidor. */
   text: string;
   /** `sidecarHash(text)`. */
@@ -169,6 +176,7 @@ export function hasSidecarMarker(record: { responsesSidecar?: unknown } | null |
 interface StripCtx {
   config: RunConfig;
   specIndexByHash: Map<string, number>;
+  customRaw: StageSpec[];
 }
 
 const stripCtxCache = new WeakMap<object, StripCtx>();
@@ -185,9 +193,33 @@ function buildStripCtx(record: RunRecord): StripCtx {
       if (!specIndexByHash.has(h)) specIndexByHash.set(h, i);
     }
   });
-  const ctx: StripCtx = { config, specIndexByHash };
+  const ctx: StripCtx = { config, specIndexByHash, customRaw: custom };
   stripCtxCache.set(config as object, ctx);
   return ctx;
+}
+
+/**
+ * Diff mínimo de `spec` contra um spec-base do config: chaves mudadas/novas
+ * (`set`) e chaves removidas (`del`). `null` = idêntico. Permite guardar no
+ * record grande só o que difere de `config.customStages[k]` (ex.: a `reference`
+ * gerada pelo gabarito nesta run) em vez do spec inteiro.
+ */
+function specPatchOf(base: StageSpec, spec: StageSpec): { set?: Record<string, unknown>; del?: string[] } | null {
+  const b = base as unknown as Record<string, unknown>;
+  const s = spec as unknown as Record<string, unknown>;
+  const set: Record<string, unknown> = {};
+  const del: string[] = [];
+  for (const k of Object.keys(s)) {
+    if (!(k in b) || contentKey(b[k]) !== contentKey(s[k])) set[k] = s[k];
+  }
+  for (const k of Object.keys(b)) {
+    if (!(k in s)) del.push(k);
+  }
+  if (Object.keys(set).length === 0 && del.length === 0) return null;
+  return {
+    ...(Object.keys(set).length ? { set } : {}),
+    ...(del.length ? { del } : {}),
+  };
 }
 
 const contentKeyCache = new WeakMap<object, string>();
@@ -233,11 +265,22 @@ function cachedHash(owner: object, slot: string, text: string): string {
   return h;
 }
 
-function ensureCell(cells: Map<string, RunCellSidecarLine>, stage: number, cid: string): RunCellSidecarLine {
-  let c = cells.get(cid);
+/** Chave da célula no mapa do strip: `cid` para a rep 0, `cid\0repN` para N > 0. */
+function cellKeyOf(cid: string, rep = 0): string {
+  return rep > 0 ? `${cid}\u0000rep${rep}` : cid;
+}
+
+function ensureCell(
+  cells: Map<string, RunCellSidecarLine>,
+  stage: number,
+  cid: string,
+  rep = 0,
+): RunCellSidecarLine {
+  const key = cellKeyOf(cid, rep);
+  let c = cells.get(key);
   if (!c) {
-    c = { t: 'cell', stage, cid, text: '', hash: EMPTY_HASH };
-    cells.set(cid, c);
+    c = { t: 'cell', stage, cid, ...(rep > 0 ? { rep } : {}), text: '', hash: EMPTY_HASH };
+    cells.set(key, c);
   }
   return c;
 }
@@ -340,12 +383,31 @@ function stripStage(ctx: StripCtx, stage: StageRecord): {
       specIndexed = true;
     }
   }
+  // Spec igual ao config na MESMA posição, mas com diferenças (ex.: referência
+  // gerada pelo gabarito): guarda `customStages[i]` + patch se ficar menor.
+  if (stage.spec && !specIndexed) {
+    const base = ctx.customRaw[stage.index];
+    if (base && typeof base === 'object') {
+      const patch = specPatchOf(base, stage.spec);
+      if (
+        patch &&
+        JSON.stringify(patch).length < JSON.stringify(stage.spec).length
+      ) {
+        delete stored.spec;
+        stored.specIndex = stage.index;
+        stored.specPatch = patch;
+        specIndexed = true;
+      }
+    }
+  }
 
   const defMax = stage.spec?.maxTokens ?? ctx.config.maxOutputTokens;
   const responses = Array.isArray(stage.responses) ? stage.responses : [];
   stored.responses = responses.map((r: CompetitorResponse) => {
     const text = typeof r.text === 'string' ? r.text : '';
-    const line = ensureCell(cells, stage.index, r.contestantId);
+    // E4 — m respostas do mesmo contestant no mesmo cenário: cada repetição é
+    // uma célula própria (`rep`), com o próprio texto/hash.
+    const line = ensureCell(cells, stage.index, r.contestantId, responseRep(r));
     line.text = text;
     line.hash = cachedHash(r, 'text', text);
     const out: Record<string, unknown> = { ...r };
@@ -435,14 +497,15 @@ function stripStage(ctx: StripCtx, stage: StageRecord): {
   const ordered: RunCellSidecarLine[] = [];
   const vistos = new Set<string>();
   for (const r of responses) {
-    if (vistos.has(r.contestantId)) continue;
-    vistos.add(r.contestantId);
-    const line = cells.get(r.contestantId);
+    const key = cellKeyOf(r.contestantId, responseRep(r));
+    if (vistos.has(key)) continue;
+    vistos.add(key);
+    const line = cells.get(key);
     if (line) ordered.push(line);
   }
-  for (const cid of [...cells.keys()].sort()) {
-    if (vistos.has(cid)) continue;
-    ordered.push(cells.get(cid)!);
+  for (const key of [...cells.keys()].sort()) {
+    if (vistos.has(key)) continue;
+    ordered.push(cells.get(key)!);
   }
 
   return {
@@ -945,11 +1008,19 @@ function buildTextPlan(record: RunRecord, parsed: ParsedSidecar): TextPlan {
     mismatches: 0,
   };
   const byKey = new Map<string, RunCellSidecarLine[]>();
+  // E4 — células por (etapa, contestant, repetição): respostas do mesmo
+  // contestant no mesmo cenário têm `rep` 0..m−1; explicações/decisões moram
+  // na rep 0. Sidecars antigos/sem `rep` agrupam em rep 0.
+  const byKeyRep = new Map<string, RunCellSidecarLine[]>();
   for (const l of parsed.lines) {
     const key = `${l.stage}\u0000${l.cid}`;
     const arr = byKey.get(key);
     if (arr) arr.push(l);
     else byKey.set(key, [l]);
+    const keyRep = `${l.stage}\u0000${l.cid}\u0000${l.rep ?? 0}`;
+    const arrRep = byKeyRep.get(keyRep);
+    if (arrRep) arrRep.push(l);
+    else byKeyRep.set(keyRep, [l]);
   }
   const achar = (
     stage: number,
@@ -969,17 +1040,25 @@ function buildTextPlan(record: RunRecord, parsed: ParsedSidecar): TextPlan {
 
   for (const st of record.stages ?? []) {
     for (const r of st.responses ?? []) {
+      const rep = responseRep(r);
+      const listaRep = byKeyRep.get(`${st.index}\u0000${r.contestantId}\u0000${rep}`) ?? [];
+      const acharRep = (match: (l: RunCellSidecarLine) => boolean): RunCellSidecarLine | undefined => {
+        for (let i = listaRep.length - 1; i >= 0; i--) {
+          if (match(listaRep[i])) return listaRep[i];
+        }
+        return undefined;
+      };
       const h = r.textHash;
       if (typeof h !== 'string') {
-        falta((byKey.get(`${st.index}\u0000${r.contestantId}`) ?? []).length > 0);
+        falta(listaRep.length > 0);
         continue;
       }
-      const achado = achar(st.index, r.contestantId, (l) => l.hash === h && sidecarHash(l.text) === h);
-      if (!achado.line) {
-        falta(achado.hadAny);
+      const linha = acharRep((l) => l.hash === h && sidecarHash(l.text) === h);
+      if (!linha) {
+        falta(listaRep.length > 0);
         continue;
       }
-      plan.responses.push({ r, text: achado.line.text });
+      plan.responses.push({ r, text: linha.text });
     }
     const rj = st.referenceJudge;
     if (rj) {
@@ -1135,8 +1214,18 @@ export function rehydrateRunFromSidecar(
       if (spec && typeof spec === 'object') {
         // Referência ao spec do config (read-only na leitura): clonar 2.000
         // specs com structuredClone custava ~150 ms por `loadRun`.
-        st.spec = spec as StageSpec;
+        if (st.specPatch) {
+          const merged: Record<string, unknown> = {
+            ...(spec as unknown as Record<string, unknown>),
+            ...(st.specPatch.set ?? {}),
+          };
+          for (const k of st.specPatch.del ?? []) delete merged[k];
+          st.spec = merged as unknown as StageSpec;
+        } else {
+          st.spec = spec as StageSpec;
+        }
         delete st.specIndex;
+        delete st.specPatch;
       }
     }
   }
@@ -1232,6 +1321,7 @@ export function exportableRunRecord(record: RunRecord): RunRecord {
     if (st.specIndex === undefined) return st;
     const copy: StageRecord = { ...st };
     delete copy.specIndex;
+    delete copy.specPatch;
     return copy;
   }) };
   delete out.responsesSidecar;
@@ -1244,6 +1334,7 @@ function stripInternalFieldsDeep(record: RunRecord): RunRecord {
   delete (out as { importedAt?: string }).importedAt;
   for (const st of out.stages ?? []) {
     delete st.specIndex;
+    delete st.specPatch;
     for (const r of st.responses ?? []) delete r.textHash;
     const rj = st.referenceJudge;
     if (rj) {

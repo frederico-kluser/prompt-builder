@@ -451,13 +451,16 @@ export interface RunResumeInfoLike {
 }
 
 /**
- * Esta run grava journal? Só a run AVULSA de chat: a rodada de treino tem
- * id novo a cada iteração e a sessão não é retomável; o modo agente roda
- * processos com efeito no sandbox (repetir as chamadas de LLM de um agente
- * sem repetir o agente não reproduz a execução).
+ * Esta run grava journal? Chat avulso E rodadas filhas de sessão de treino
+ * (D6): a sessão retomável precisa que a run filha incompleta volte do journal
+ * a US$ 0 — `sessions resume` chama a retomada com a mesma lógica de
+ * `runs resume`. A recusa PÚBLICA de `runs resume` para run de sessão continua
+ * em `resumeRefusal` (quem retoma run filha é o trainer, não o comando). O
+ * modo agente roda processos com efeito no sandbox (repetir as chamadas de
+ * LLM de um agente sem repetir o agente não reproduz a execução).
  */
 export function journalEnabledFor(rec: Pick<ResumableRunLike, 'sessionId' | 'config'>): boolean {
-  return !rec.sessionId && !rec.config.agent;
+  return !rec.config.agent && rec.config.mode !== 'training';
 }
 
 /**

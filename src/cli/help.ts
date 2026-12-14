@@ -86,7 +86,7 @@ const RESUMO: Record<string, string> = {
   registry: 'guarda de drift dos prompts de produção',
   baseline: 'pina e confere juiz/gabarito/contrato de uma run',
   calib: 'calibração juiz × humano (α de Krippendorff, AC2 de Gwet, IC95%)',
-  judge: 'banco do juiz e definição versionada (judge-spec@1): mede o juiz de decisão, o júri e a cascata',
+  judge: 'banco do juiz, definição versionada (judge-spec@1), júri e bandas calibradas (judge bench fit)',
   prompts: 'regressão dos meta-prompts internos (reescritor, reflexão, datagen, gabarito, juiz)',
   doctor: 'diagnostica key, limites e o ambiente do modo agente',
   limits: 'teto diário de gasto da máquina',
@@ -123,7 +123,10 @@ const USO: Record<string, string> = {
   O arquivo pode ser arena-config@1 ou RunConfig cru.
   estimate -c <arq> --pilot-run <runId> | --pilot-session <id>
                            plano de poder com σd calibrado pelo IC95% MEDIDO do
-                           piloto gravado (sem a flag: σd de tabela, não calibrado)`,
+                           piloto gravado (sem a flag: σd de tabela, não calibrado)
+  estimate -c <arq> --rigor <perfil> [--target-delta <p.p.>]
+                           resolve o plano de rigor (perfil/alvo) e mostra
+                           P(validar), cenários/paradas e custo min–max (ver: docs rigor-profiles)`,
   noise: `  noise -c <arena.json> --scenarios N --budget <usd> [--dry-run]
                            mede o ruído do prompt de controle: roda o MESMO
                            prompt DUAS vezes nos mesmos N cenários (respostas
@@ -148,6 +151,11 @@ const USO: Record<string, string> = {
   --max-scenarios <N>      teto de cenários ancorados (51..5000): lista inline
                            acima de 50 exige o campo; a biblioteca roda a seleção
                            inteira sem ele; o teto sintético (datagen) segue 50
+  --rigor <perfil>         perfil de rigor: rapido (default) | padrao (15 pp/200) |
+                           rigoroso (10 pp/400) | exaustivo (5 pp/1.600) — resolve
+                           cenários/paradas/P(validar) e o custo min–max; sem o
+                           campo nada muda (ver: docs rigor-profiles)
+  --target-delta <p.p.>    ganho-alvo (1..50 p.p.) que vence o alvo do perfil
   --require-approved       biblioteca: item não aprovado recusa (exit 3)
   --languages pt-BR,en     idiomas do datagen (opt-in; sem a flag, 100% pt-BR —
                            cenário fora da política vira aviso no record)
@@ -162,18 +170,30 @@ const USO: Record<string, string> = {
   --judge-panel a,b,c      júri de modelos de decisão: 2 a 5 ids de snapshot
                            (o primeiro é o principal; sem alias ~); o acordo decide
   --judge-aggregation <m>  agregação do júri: unanimous (default) ou majority
+  --judge-policy <p>       bandas: default | calibrated (tabela; sem linha =
+                           exit 3) | arquivo judge-bench-policy@1 (judge bench fit)
   --semantic-dedup         dedup semântico dos cenários (embeddings, papel datagen)`,
   vary: `  vary --model <id>        testa variações de prompt num modelo
   vary --config <arq>      usa um arena-config@1 (ver: docs config)
   Comuns: --theme --stages --judge --techniques --budget --dry-run --detach
   --max-scenarios <N>      teto de cenários ancorados (51..5000): lista inline
                            acima de 50 exige o campo; o teto sintético segue 50
+  --rigor <perfil>         perfil de rigor: rapido (default) | padrao (15 pp/200) |
+                           rigoroso (10 pp/400) | exaustivo (5 pp/1.600) — resolve
+                           cenários/paradas/P(validar) e o custo min–max; sem o
+                           campo nada muda (ver: docs rigor-profiles)
+  --target-delta <p.p.>    ganho-alvo (1..50 p.p.) que vence o alvo do perfil
+  --repeats <1..5|auto>    repetições por cenário (só chat): cada cenário
+                           responde m×, cada resposta recebe veredito e a nota do
+                           cenário é a MÉDIA (verdictsByRep); auto escolhe m pelo
+                           ruído medido e custo (ver: docs rigor)
   --judge-engine decision|llm  motor do juiz (default decision, com cascata — ver docs compare)
   --judge-spec <id|arquivo>  definição versionada do juiz: builtin@1 (default)
                            ou arquivo judge-spec@1 (ver: docs judge)
   --judge-panel a,b,c      júri de modelos de decisão: 2 a 5 ids de snapshot
                            (o primeiro é o principal; sem alias ~); o acordo decide
   --judge-aggregation <m>  agregação do júri: unanimous (default) ou majority
+  --judge-policy <p>       bandas: default | calibrated | arquivo judge-bench-policy@1
   --reference <id>         quem escreve o gabarito — OBRIGATÓRIO (≠ juiz, ≠ --model)
   --require-approved       biblioteca: item não aprovado recusa (exit 3)
   --languages pt-BR,en     idiomas do datagen (opt-in; sem a flag, 100% pt-BR)`,
@@ -182,12 +202,45 @@ const USO: Record<string, string> = {
   Comuns: --iterations --holdout-ratio --budget --dry-run --detach
   --max-scenarios <N>      teto de cenários ancorados (51..5000): lista inline
                            acima de 50 exige o campo; o teto sintético segue 50
+  --rigor <perfil>         perfil de rigor: rapido (default) | padrao (15 pp/200) |
+                           rigoroso (10 pp/400) | exaustivo (5 pp/1.600) — resolve
+                           cenários/paradas/P(validar) e o custo min–max; sem o
+                           campo nada muda (ver: docs rigor-profiles)
+  --target-delta <p.p.>    ganho-alvo (1..50 p.p.) que vence o alvo do perfil
+                           (perfil confirmatório pede 200/400/1.600 cenários
+                           ANCORADOS: biblioteca ou lista com gabarito/rótulo)
+  --repeats <1..5|auto>    repetições por cenário (só chat): cada cenário
+                           responde m×, cada resposta recebe veredito e a nota do
+                           cenário é a MÉDIA (verdictsByRep; par analítico = n
+                           cenários, nunca n×m); auto escolhe m pelo ruído
+                           medido e custo (ver: docs rigor)
+  --looks <auto|off|N,…>   gate sequencial: paradas pré-registradas em cenários
+                           de SELEÇÃO (auto: 3 paradas 1/4, 1/2, 1; 4 com perfil
+                           rigoroso; off = fixed-n); ex.: --looks 50,100,200;
+                           a lista tem de ser crescente (--looks 50,40 = exit 2)
+  --spending obf|pocock    gasto de α entre paradas (default obf, conservadora
+                           no começo; pocock gasta α igual em cada parada)
+  --candidates <N>         candidatos por iteração, 1..24 (default 6); acima de
+                           6 liga a corrida: os que não podem mais vencer saem
+                           nas paradas (eliminar não gasta α; após a 1ª
+                           eliminação o teste vira Bonferroni com o K original).
+                           K ≤ 6 = comportamento da E2; exige looks ≠ off
+  --holdout-by hash|date   critério do split de holdout (default hash: o split
+                           intercalado de sempre; date: holdout = itens com
+                           observedAt mais recente; D4 — ver docs holdout)
+  --technique-stats <arq>  estado de técnicas entre sessões (\`technique-stats@1\`,
+                           por modelo+perfil de biblioteca); com
+                           \`training.candidates.allocation: "adaptive"\` as
+                           contagens carregadas entram no Thompson Beta(1+s,1+f).
+                           Outro modelo/perfil no arquivo é ignorado com aviso
+                           (ver: docs allocation)
   --judge-engine decision|llm  motor do juiz (default decision, com cascata — ver docs compare)
   --judge-spec <id|arquivo>  definição versionada do juiz: builtin@1 (default)
                            ou arquivo judge-spec@1 (ver: docs judge)
   --judge-panel a,b,c      júri de modelos de decisão: 2 a 5 ids de snapshot
                            (o primeiro é o principal; sem alias ~); o acordo decide
   --judge-aggregation <m>  agregação do júri: unanimous (default) ou majority
+  --judge-policy <p>       bandas: default | calibrated | arquivo judge-bench-policy@1
   --reference <id>         quem escreve o gabarito — OBRIGATÓRIO (≠ juiz, ≠ --model)
   --require-approved       biblioteca: item não aprovado recusa (exit 3); sem a flag
                            a run relata curatedKofN e avisa (run.warning); o holdout
@@ -201,11 +254,17 @@ const USO: Record<string, string> = {
   default 20 — proposta SEM fonte (calibrar). Abaixo disso o resultado traz
   championDeclaration.declared=false e o prompt sai como melhor do bootstrap.`,
   runs: `  runs list [--status X]   lista runs (teto 50; --all/--limit N)
-  runs show <id>           record completo + diagnóstico do juiz
-  runs winner <id> [--prompt-only]
+  runs show <id>           record completo + diagnóstico do juiz + incerteza
+                           (IC95 do judge-score por competidor, grupo de empate
+                           estatístico, P(melhor); ver: docs uncertainty)
+  runs winner <id> [--prompt-only] [--require-separation]
+                           vencedor pela régua das finais; o JSON/texto traz
+                           tieGroup/separated/pBest/ci95. --require-separation:
+                           exit 6 se o líder NÃO se separa dos rivais (empate
+                           estatístico); sem a flag o exit continua 0
   runs reproduce <id>      config reconstruído + comando p/ re-rodar
   runs reproduce <id> --replay  re-pontua as respostas gravadas a US$ 0 (exit 3 se divergir)
-  runs export <id> [-o <arq>]  artefato auditável (record + gabaritos + vereditos)
+  runs export <id> [-o <arq>]  artefato auditável (record + gabaritos + vereditos + incerteza)
   runs export <id> --format exchange [-o <dir|arq.json>]
                            pacote prompt-builder-exchange@1 (record VERBATIM)
   runs import <dir|arq.json> [--overwrite]
@@ -241,7 +300,15 @@ const USO: Record<string, string> = {
   sessions report <id> [--html <arq>] [--markdown <arq>] [--calls-per-month N] [--annotate]
            relatório de ciclos: quanto melhorou (original × campeão, por ciclo
            e no holdout) e quanto a mudança muda o custo por chamada; --html
-           grava a página no tema do Plannotator, --annotate abre na UI dele`,
+           grava a página no tema do Plannotator, --annotate abre na UI dele
+  sessions resume <id> [--budget <usd>|none]
+           retoma a sessão interrompida/cancelada/sem orçamento/com erro: a run
+           filha incompleta volta do journal a US$ 0 e o laço continua do ponto
+           gravado; --budget é o teto SÓ do que falta (o gasto anterior é somado,
+           nunca recobrado); holdout já consultado é reaproveitado sem nova
+           linha no livro-razão; sessão concluída, formato antigo ou outro
+           contrato de juiz recusa (exit 3); duas retomadas simultâneas: a 2ª
+           recebe \`session.locked\` (exit 2)`,
   library: `  library list [--profile <id>]      perfis (ou itens de um perfil; teto 50; --all/--limit N)
   library init --profile <id> [--name <n>] [--description <d>]
                [--rules <arq.json>] [--targets <arq.json>]
@@ -326,8 +393,33 @@ const USO: Record<string, string> = {
                                      run, lossy — o que se perde sai em lostFields)
   library rm --profile <id> <itemId> remove um item
   library drop --profile <id>        remove o perfil inteiro
+  library holdout show --profile <id>
+                                     inspeciona o split pinado (papéis, época,
+                                     consultas desde a última rotação)
+  library holdout rotate --profile <id>
+                                     sorteia holdout NOVO entre itens livres
+                                     (nunca usados em seleção), devolve o antigo
+                                     à seleção e zera a contagem de consultas;
+                                     sem livres suficientes = exit 3 com a
+                                     contagem do que falta
+  library gold show --profile <id>   origem do ouro (goldSampling random ×
+                                     convenience), sorteio gravado e itens com expected
+  library gold sample --profile <id> -n N --seed S
+                                     sorteia N ids (determinístico pela seed) para
+                                     rotular e grava o sorteio + goldSampling: "random"
+                                     no perfil (rotular = dar \`expected\` aos itens)
+  library gold mark --profile <id> --sampling convenience
+                                     marca o ouro como escolhido à mão: DESLIGA o
+                                     estimador PPI++ com aviso explícito
 
   A biblioteca mora em <data-dir>/library/<profileId>/ (um JSON por item).
+  Holdout pinado: library/<profileId>/holdout-split.json (papel por id) e
+  holdout-ledger.jsonl (uma linha por consulta; append-only).
+  Ouro parcial (PPI++): \`sampling.estimator: "ppi"\` em compare/vary aceita itens
+  da biblioteca sem gabarito (julgados contra gabarito de IA) e liga a sombra
+  pipeline nos itens com expected; só roda com ouro aleatório (\`gold sample\`),
+  ≥ 30 itens com ouro e acerto do juiz ≥ 0,85 (senão: só a clássica + motivo;
+  ver: docs rigor). No treino \`ppi\` é recusado (o gate usa só ouro).
   --generate gasta LLM: fora de um terminal exige --budget <usd|none>.
   Regras de geração (--rules): { templates: { system, user? }, grounding?: {
   context?, fewShot?, setupKeys?[] } } — placeholders {{context}}, {{fewShot}},
@@ -401,6 +493,16 @@ const USO: Record<string, string> = {
   judge bench show [<dir>]
            relatório de composição, avisos (classe < 30 casos; camada human
            < 150), hashes, injeção e consultas ao holdout (sem rede)
+  judge bench fit --bench <dir> --model <id> --spec <id> [--target 0.95]
+          [--delta 0.1] [--aggregation single|unanimous|majority]
+          [--min-main-confidence 0..1] [--report <arq>] [-o policy.json]
+           ajusta as bandas com GARANTIA (Clopper-Pearson; <20 pontos recusa)
+           sobre o split calib (thresholds.json/report.json da campanha ou
+           judge bench run --split calib): devolve auto/hitl, cobertura,
+           precisão e limite; nenhum limiar aprovado = auto desligado (tudo
+           escala). Grava judge-bench-policy@1 para judging.decision.policy
+           ({ path } ou --judge-policy). NÃO usa o holdout; não chama a rede.
+           Ver: docs judge-policy.
   judge spec show [--id builtin@1]
            mostra a definição versionada do juiz (judge-spec@1): texto do
            contrato, estado, veredito, checklist e duelo, com o hash da
@@ -411,7 +513,15 @@ const USO: Record<string, string> = {
            = exit 3 (ex.: verdict.questions[0].keyMap)
   judge spec export [--id builtin@1] [-o <arquivo.json>]
            grava a definição embutida em JSON — ponto de partida para editar
-           e usar em \`judging.decision.spec\` ou \`--judge-spec <arquivo>\``,
+           e usar em \`judging.decision.spec\` ou \`--judge-spec <arquivo>\`
+  judge spec derive --from <id|arq> --apply <transformações> [--params <arq>]
+          [--id <id>] [-o <spec.json>]
+           deriva uma spec candidata (H1–H9) compondo transformações puras
+           (rename_key, untrusted_guard, option_order, translate_spec,
+           split_binary, project_state, add_examples, as_score); sem rede/LLM.
+           --params: JSON por transformação (ou o bloco único); em add_examples,
+           \`bank\` lê só cases.jsonl (nunca injection.jsonl). Transformação
+           desconhecida = exit 2; spec derivada inválida = exit 3. Ver: docs judge.`,
   prompts: `  prompts regression --model <id> --judge <id> [--roles a,b] [--budget <usd|none>] [--dry-run]
            roda a suíte FIXA dos meta-prompts: 80 reescritas × técnicas + 40
            canários de contrato + reflexão, datagen, gabarito e juiz rotulados.

@@ -11,8 +11,23 @@
 // `estimateRunCost` que alimenta as portas de orçamento do motor — a faixa que o
 // usuário confirma é a mesma conta que o ledger usa para parar a run.
 
-import { estimateInputFromConfig, estimateRunCost, type CostEstimate, type EstimateInput } from '../estimate.js';
+import {
+  estimateInputFromConfig,
+  estimateRunCost,
+  type CostEstimate,
+  type EstimateInput,
+  type ShadowCostEstimate,
+} from '../estimate.js';
 import { HOLDOUT_RATIO_DEFAULT, splitHoldout } from '../holdout.js';
+import {
+  assertHoldoutSpecs,
+  exactHoldoutSpecs,
+  isHoldoutPlanError,
+  holdoutPolicy,
+  resolveHoldoutPlan,
+  type HoldoutRoles,
+  type ResolvedHoldoutPlan,
+} from './holdoutPlan.js';
 import type { CostRole, OpenRouterModel, RunConfig } from '../types.js';
 import { COST_ROLES } from '../types.js';
 
@@ -55,6 +70,14 @@ export interface LaunchCostEstimate {
    */
   unknownPriceModelIds: string[];
   assumptions: CostEstimate['assumptions'];
+  /**
+   * J8 — sombra do juiz em LINHA PRÓPRIA (só quando `judging.decision.shadow`
+   * !== `off`): mesmas células/chamadas/custo do `CostEstimate`. O custo JÁ
+   * está somado em `low`/`high` e nos drivers (`judge`/`gabarito`); esta linha
+   * é o recorte da auditoria, nunca um papel de custo novo. W2: o diálogo de
+   * confirmação a mostra sem recalcular no front.
+   */
+  shadow?: ShadowCostEstimate;
   thresholdUsd: number;
   /** true = iniciar exige confirmação (faixa alta > limiar, ou custo desconhecido). */
   requiresConfirmation: boolean;
@@ -106,9 +129,25 @@ export function costConfirmationReason(
  * Cenários que o treino reserva para o holdout (mesmo split do trainer). Zero
  * fora de training, com `holdoutRatio: 0` ou quando a fatia ficaria abaixo do
  * piso (o trainer descarta o holdout inteiro nesse caso).
+ *
+ * D4: usa o MESMO planejador dos outros três lugares (`resolveHoldoutPlan`).
+ * Com `training.holdout` (pinned/by:'date'/quase-duplicatas) o número pode
+ * diferir do split posicional; sem o campo, é `splitHoldout` byte a byte.
+ * `roles` = mapa id→papel lido de `holdout-split.json` (para splits pinados já
+ * existentes; ausente = primeira sessão, alocação determinística).
  */
-export function plannedHoldoutStages(config: RunConfig): number {
+export function plannedHoldoutStages(config: RunConfig, opts: { roles?: HoldoutRoles } = {}): number {
   if (config.mode !== 'training' || config.holdoutRatio === 0) return 0;
+  const holdout = (config as { holdout?: RunConfig['holdout'] }).holdout;
+  if (holdout !== undefined) {
+    try {
+      const plan = plannedHoldoutPlan(config, opts.roles);
+      if (plan) return plan.holdout.length;
+    } catch (err) {
+      if (isHoldoutPlanError(err)) throw err;
+      throw err;
+    }
+  }
   const pinned = config.customStages?.length ?? 0;
   const seed = config.scenarioSeed?.length ?? 0;
   const planned = pinned > 0 ? pinned : Math.max(config.stages, seed);
@@ -117,10 +156,51 @@ export function plannedHoldoutStages(config: RunConfig): number {
     .holdout.length;
 }
 
+/**
+ * Plano completo de holdout estimado a partir do config (D4). Devolve
+ * `undefined` fora de training/`holdoutRatio: 0`. Cobre pinned/by:'date' (as
+ * specs exatas vêm de `customStages`/`scenarioSeed`) e o split posicional com
+ * quase-duplicatas quando `training.holdout` está presente.
+ */
+export function plannedHoldoutPlan(
+  config: RunConfig,
+  roles?: HoldoutRoles,
+): ResolvedHoldoutPlan | undefined {
+  if (config.mode !== 'training' || config.holdoutRatio === 0) return undefined;
+  const exatas = exactHoldoutSpecs(config);
+  if (exatas) {
+    return resolveHoldoutPlan(exatas, config, roles);
+  }
+  // Sem lista exata: pinned/by:'date' recusam (precisam de id/data); sem eles,
+  // o split é por posição e quem chama cai no `splitHoldout` de hoje.
+  const policy = holdoutPolicy(config);
+  if (policy.pinned || policy.by === 'date') {
+    assertHoldoutSpecs(undefined, config);
+  }
+  return undefined;
+}
+
+/**
+ * Ids do holdout estimados a partir do config (D4) — o MESMO conjunto que o
+ * pré-voo de curadoria e o treinador veem quando as specs exatas têm id
+ * (biblioteca/`customStages`/`scenarioSeed`). Vazio sem lista exata.
+ */
+export function plannedHoldoutIds(config: RunConfig, roles?: HoldoutRoles): string[] {
+  const plan = plannedHoldoutPlan(config, roles);
+  if (!plan) return [];
+  return plan.holdout
+    .map((s) => (s as { id?: string }).id)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
+}
+
 /** Chamadas por papel em UMA iteração (mesma contabilidade de `estimateRunCost`). */
 function callsPerIteration(input: EstimateInput, a: CostEstimate['assumptions']): Record<CostRole, number> {
   const judges = input.judgeModelIds.length;
-  // Etapas EXECUTADAS (repeats clona cenários no compare); gabarito segue 1×/cenário.
+  // E4: `a.repeats` é o multiplicador efetivo (repeats do compare ou
+  // `sampling.repeats` resolvido em train/vary). "Etapas executadas" =
+  // cenários × m: competidor e juiz/duelo dos cenários sem rótulo multiplicam;
+  // gabarito segue 1×/cenário.
+  const m = Math.max(1, Math.floor(a.repeats));
   const exec = a.stages * a.repeats;
   // F6: cenário com `expected` não chama juiz nem duelo LLM (ground-truth +
   // oráculo). A fração não rotulada estima também a re-avaliação e o holdout
@@ -128,21 +208,24 @@ function callsPerIteration(input: EstimateInput, a: CostEstimate['assumptions'])
   const labeled = Math.min(a.stages, Math.max(0, Math.floor(input.labeledStages ?? 0)));
   const unlabeledBase = Math.max(0, a.stages - labeled);
   const unlabeledFraction = a.stages > 0 ? unlabeledBase / a.stages : 0;
-  const execUnlabeled = unlabeledBase * a.repeats;
+  const execUnlabeled = unlabeledBase * m;
   const refStages = Math.min(a.stages, Math.max(0, input.referenceStages ?? a.stages));
-  const duelUnlabeled = Math.max(0, refStages - Math.min(labeled, refStages)) * a.repeats;
+  const duelUnlabeled = Math.max(0, refStages - Math.min(labeled, refStages)) * m;
   // IMPL-013: a re-avaliação limpa do treino executa 2 contestants × minibatch
   // (candidato + régua) — chamadas que o `usd` do papel JÁ paga em
   // `estimateRunCost`; sem contá-las aqui o driver mostrava chamadas a menos
   // do que o custo dele cobria (a contabilidade tem de fechar com a faixa).
   const reeval = input.mode === 'training' ? Math.max(0, Math.floor(a.reevalStages ?? 0)) : 0;
   const reevalUnlabeled = Math.round(reeval * unlabeledFraction);
-  const reevalJudge = input.referenceJudging ? reevalUnlabeled * 2 : reevalUnlabeled * input.judgePasses;
+  // A reavaliação limpa do treino roda com as mesmas m repetições por cenário.
+  const reevalComp = reeval * 2 * m;
+  const reevalJudge =
+    (input.referenceJudging ? reevalUnlabeled * 2 : reevalUnlabeled * input.judgePasses) * m;
   return {
     datagen: a.datagenBatches,
     gabarito: input.referenceJudging ? a.stages : 0,
     rewriter: input.optimizerModelId ? (input.variantsPerIteration ?? 0) : 0,
-    competitor: exec * input.contestantModelIds.length + reeval * 2,
+    competitor: exec * input.contestantModelIds.length + reevalComp,
     judge:
       (input.referenceJudging ? execUnlabeled * a.contestants * judges : execUnlabeled * input.judgePasses * judges) +
       reevalJudge * judges,
@@ -161,14 +244,24 @@ function callsPerIteration(input: EstimateInput, a: CostEstimate['assumptions'])
 export function estimateLaunchCost(
   config: RunConfig,
   models: OpenRouterModel[],
-  opts: { thresholdUsd?: number } = {},
+  opts: { thresholdUsd?: number; holdoutRoles?: HoldoutRoles; holdoutStages?: number } = {},
 ): LaunchCostEstimate {
   const thresholdUsd = opts.thresholdUsd ?? COST_CONFIRM_THRESHOLD_USD;
-  const holdoutStages = plannedHoldoutStages(config);
+  const holdoutStages =
+    opts.holdoutStages !== undefined
+      ? opts.holdoutStages
+      : plannedHoldoutStages(config, opts.holdoutRoles ? { roles: opts.holdoutRoles } : {});
   const input = estimateInputFromConfig(config, { holdoutStages });
   const est = estimateRunCost(input, models);
   // Sem o holdout, para separar a parte que NÃO se repete por iteração.
-  const semHoldout = holdoutStages > 0 ? estimateRunCost({ ...input, holdoutStages: 0 }, models) : est;
+  // E4: com `sampling.repeats: 'auto'` usa o MESMO m já resolvido no `est`
+  // (senão o teto poderia escolher outro m e a diferença viraria "holdout").
+  const inputResolvido =
+    input.mode !== 'compare' && input.samplingRepeats !== undefined
+      ? { ...input, samplingRepeats: est.assumptions.repeats }
+      : input;
+  const semHoldout =
+    holdoutStages > 0 ? estimateRunCost({ ...inputResolvido, holdoutStages: 0 }, models) : est;
   const iterations = est.assumptions.iterations;
   const porIter = callsPerIteration(input, est.assumptions);
   const judges = input.judgeModelIds.length;
@@ -180,12 +273,14 @@ export function estimateLaunchCost(
       : 0;
 
   const drivers: CostDriver[] = [];
+  // E4: holdout do treino também repete m vezes por cenário.
+  const mHoldout = Math.max(1, Math.floor(est.assumptions.repeats));
   for (const role of COST_ROLES) {
     const holdoutUsd = est.byRole[role] - semHoldout.byRole[role];
     const usd = semHoldout.byRole[role] * iterations + holdoutUsd;
     let calls = porIter[role] * iterations;
-    if (holdoutStages > 0 && role === 'competitor') calls += holdoutStages * 2;
-    if (holdoutStages > 0 && role === 'judge') calls += holdoutUnlabeled * 2 * judges;
+    if (holdoutStages > 0 && role === 'competitor') calls += holdoutStages * 2 * mHoldout;
+    if (holdoutStages > 0 && role === 'judge') calls += holdoutUnlabeled * 2 * judges * mHoldout;
     if (usd <= 0 && calls <= 0) continue;
     drivers.push({ role, label: COST_DRIVER_LABEL[role], usd, calls, share: 0 });
   }
@@ -201,6 +296,7 @@ export function estimateLaunchCost(
     unpricedModelIds: est.unpricedModelIds,
     unknownPriceModelIds: est.unknownPriceModelIds,
     assumptions: est.assumptions,
+    ...(est.shadow ? { shadow: est.shadow } : {}),
     thresholdUsd,
     requiresConfirmation: requiresCostConfirmation(
       est.high,

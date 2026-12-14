@@ -29,6 +29,8 @@ export type {
   LaunchCostEstimate,
 } from '../../src/engine/costConfirmation.js';
 export { COST_CONFIRM_THRESHOLD_USD, costConfirmationReason } from '../../src/engine/costConfirmation.js';
+// D2/W1 — teto absoluto de cenários (5.000): fonte única em stageCount.ts.
+import { SCENARIO_COUNT_ABSOLUTE_MAX } from '../../src/engine/stageCount.js';
 // Papéis separados (IMPL-048): a MESMA regra do runConfigSchema do Node — o
 // formulário mostra a pendência e o createRun/createSession recusa (fail-closed).
 import { assertRoleSeparation } from '../../src/engine/roleSeparation.js';
@@ -91,33 +93,74 @@ import type {
   DecisionJudgeCell,
   DecisionJudgeConfig,
   DecisionJudgeFallback,
+  JudgeAuditAggregate,
+  JudgeAuditStage,
   JudgeEngine,
 } from '../../src/types.js';
 export type {
   JudgeEngine,
+  JudgeShadowMode,
+  JudgeShadowAuditMode,
+  ShadowBand,
   DecisionJudgeBand,
   DecisionJudgeCell,
   DecisionJudgeConfig,
   DecisionJudgeFallback,
   DecisionJudgeMember,
   DecisionJudgeMemberFailure,
+  JudgeAuditMember,
+  JudgeAuditCell,
+  JudgeAuditStage,
+  JudgeAuditAggregate,
+  JudgeAuditWilson,
+  JudgeAuditBandPrecision,
+  JudgeAuditMemberSummary,
+  JudgeAuditModeSummary,
+  JudgeAuditPolicy,
+  JudgePolicy,
+  JudgePolicyAggregation,
+  JudgePolicyDiagnostics,
 } from '../../src/types.js';
 // F2 — contrato de configuração v2: campos reservados (fonte única em src/types.ts).
 import type {
   HoldoutPlanConfig,
+  LibraryGoldConfig,
+  PpiBlock,
+  RepeatsPlan,
+  RigorPlan,
   RigorProfile,
   SamplingConfig,
   ScenarioSampleConfig,
+  SessionOutcome,
+  SessionResumeInfo,
+  SessionResumeState,
   TrainingCandidatesConfig,
+  TechniqueAllocationRecord,
 } from '../../src/types.js';
 export type {
+  RepeatsPlan,
+  RigorPlan,
   RigorProfile,
   SamplingConfig,
+  SessionOutcome,
   ScenarioSampleConfig,
   TrainingCandidatesConfig,
   HoldoutPlanConfig,
+  TechniqueAllocationRecord,
   JudgeSpecRef,
   JudgePolicyRef,
+} from '../../src/types.js';
+// E5 — ouro parcial (PPI++): bloco `ppi` e proveniência do ouro (fonte única em
+// src/types.ts).
+export type {
+  LibraryGoldConfig,
+  LibraryGoldSampling,
+  PpiBlock,
+  PpiContestantEstimate,
+  PpiEstimateInterval,
+  PpiEstimatePoint,
+  PpiPairwiseEstimate,
+  PpiStatus,
 } from '../../src/types.js';
 export type { PromptContracts } from '../../src/engine/contracts.js';
 import type { ModelLifecycleSnapshot } from '../../src/engine/modelLifecycle.js';
@@ -148,7 +191,6 @@ import type * as TrainerModule from './engine/trainer';
 // IMPL-081: o núcleo do journal é puro e leve (shim) — a recusa de retomada é
 // síncrona e não justifica chunk próprio.
 import { resumeRefusal } from './engine/callJournal';
-import { listModels, validateKey as engineValidateKey, currentConcurrency } from './engine/openrouter';
 import { listTechniques } from './engine/techniques';
 import {
   subscribeRun,
@@ -174,8 +216,8 @@ import {
   deletePrompt as engineDeletePrompt,
 } from './engine/promptStore';
 import { parseScenarioPack, SCENARIO_PACK_FORMAT, SCENARIO_PACK_FORMAT_LEGACY } from './engine/scenarioPack';
-import { parseArenaConfig, ARENA_CONFIG_FORMAT, type ArenaConfigFile } from './engine/configFile';
 import { isHeldHere } from './engine/runLocks';
+import type { ArenaConfigFile } from './engine/configFile';
 // http-api#3: servido junto do backend (self-host), o histórico e as telas de
 // run/treino também leem as runs criadas pela API HTTP — somente leitura.
 import {
@@ -435,6 +477,13 @@ export interface RunConfig {
   candidates?: TrainingCandidatesConfig;
   /** Holdout pinado — espelho de `training.holdout` (F2 reservado; D4). */
   holdout?: HoldoutPlanConfig;
+  /**
+   * D4 — perfil da biblioteca de origem (`scenarios.from: 'library'`), gravado
+   * por `resolveArenaLibrary` (espelho de src/types.ts).
+   */
+  libraryProfile?: string;
+  /** E5 — origem do ouro da biblioteca (`sampling.estimator: 'ppi'`). */
+  libraryGold?: LibraryGoldConfig;
   // meta:
   datagenModelId: string;
   /** Um ou mais juizes — rodam em paralelo. */
@@ -453,6 +502,8 @@ export interface RunConfig {
 export interface CompetitorResponse {
   contestantId: string;
   modelId: string;
+  /** E4 — repetição (0-based) em `sampling.repeats` > 1 (train/vary); ausente em m = 1. */
+  rep?: number;
   text: string;
   /** D3 — hash `sidecarHash(text)` quando o texto mora no sidecar (runs > 200 etapas). */
   textHash?: string;
@@ -481,6 +532,8 @@ export interface CompetitorResponse {
 }
 
 export interface StageSpec {
+  /** Id estável do cenário (D4; espelho de src/types.ts). */
+  id?: string;
   question: string;
   productContext: string;
   maxTokens: number;
@@ -597,6 +650,12 @@ export interface JudgeResult {
   /** Fallback do juiz de decisão ao painel LLM (LGPD/indisponível). */
   decisionFallback?: DecisionJudgeFallback;
   inconclusive?: boolean;
+  /** E4 — vereditos por repetição no caminho listwise (`sampling.repeats` > 1). */
+  verdictsByRep?: Record<string, Verdict[]>;
+  /** E4 — reps sem veredito no caminho listwise. */
+  repIncomplete?: Record<string, number>;
+  /** E4 — nota do cenário (média das reps válidas, 0–1) no caminho listwise. */
+  meanScoreByContestant?: Record<string, number>;
 }
 
 /** Julgamento pointwise contra o gabarito (`StageSpec.reference`). Base do judge-score. */
@@ -640,6 +699,12 @@ export interface ReferenceJudgeResult {
   /** Fallback do juiz de decisão ao painel LLM (LGPD/indisponível). */
   decisionFallback?: DecisionJudgeFallback;
   inconclusive?: boolean;
+  /** E4 — vereditos por repetição (`sampling.repeats` > 1) na forma do agente. */
+  verdictsByRep?: Record<string, Verdict[]>;
+  /** E4 — reps sem veredito (erro de infra/juiz) por contestant. */
+  repIncomplete?: Record<string, number>;
+  /** E4 — NOTA DO CENÁRIO: média das reps válidas (0–1). */
+  meanScoreByContestant?: Record<string, number>;
 }
 
 /** Resultado de UM duelo pairwise (2 ordens; desacordo entre ordens = empate). */
@@ -707,6 +772,8 @@ export interface StageRecord {
   spec?: StageSpec;
   /** D3 — spec guardada como referência a `config.customStages[k]` (runs grandes). */
   specIndex?: number;
+  /** D3 — patch sobre `config.customStages[specIndex]` quando o spec executado difere. */
+  specPatch?: { set?: Record<string, unknown>; del?: string[] };
   responses: CompetitorResponse[];
   live?: Record<string, CompetitorLiveState>;
   judge?: JudgeResult;
@@ -728,6 +795,8 @@ export interface StageRecord {
   skippedContestants?: Record<string, 'eliminated'>;
   /** Sinais de fim da chamada do gabarito (IMPL-014). */
   gabaritoCall?: CallFinishSignals;
+  /** J8 — auditoria da sombra do juiz desta etapa (quando a sombra está ligada e há `expected`). */
+  judgeAudit?: JudgeAuditStage;
   startedAt: string;
   finishedAt?: string;
 }
@@ -753,6 +822,10 @@ export interface RunRecord {
   id: string;
   status: 'running' | 'finished' | 'inconclusive' | 'error' | 'aborted';
   config: RunConfig;
+  /** E1 — plano de rigor resolvido (ausente sem `rigor`). */
+  plan?: RigorPlan;
+  /** E4 — plano resolvido de `sampling.repeats` (train/vary; ausente sem o campo). */
+  repeatsPlan?: RepeatsPlan;
   mode?: RunMode;
   contestants?: Contestant[];
   stages: StageRecord[];
@@ -802,6 +875,10 @@ export interface RunRecord {
    * veredito sai MEDIDO do ledger (`costByRole.judge`). Ausente = sem cascata.
    */
   judgeCascade?: JudgeCascadeSummary;
+  /** J8 — agregado da auditoria contínua do juiz (sombra); nunca entra em placar/médias/gate/finais. */
+  judgeAudit?: JudgeAuditAggregate;
+  /** E5 — estimador com ouro parcial (PPI++); presente só com `sampling.estimator: 'ppi'`. */
+  ppi?: PpiBlock;
   /**
    * IMPL-069 — resumo de segurança por contestant (ataques, violações,
    * recusas; gêmeos benignos e recusa excessiva). `classifier: 'none'`: só o
@@ -1063,6 +1140,9 @@ export interface ValidateKeyResponse {
 
 export async function validateKey(key: string): Promise<ValidateKeyResponse> {
   // Client-side: valida direto contra o OpenRouter (GET /key).
+  // W2 (roadmap): `openrouter` é carregado sob demanda — o gateway completo
+  // (196 kB de fonte) não entra no chunk de entrada só por causa do `api.ts`.
+  const { validateKey: engineValidateKey } = await import('./engine/openrouter');
   const r = await engineValidateKey(key);
   if (r.ok) {
     return {
@@ -1079,6 +1159,7 @@ export async function validateKey(key: string): Promise<ValidateKeyResponse> {
 
 export async function fetchModels(): Promise<OpenRouterModel[]> {
   // Client-side: catálogo direto do OpenRouter (/models é público; usa a key p/ conta).
+  const { listModels } = await import('./engine/openrouter');
   return (await listModels(getStoredKey())) as unknown as OpenRouterModel[];
 }
 
@@ -1128,6 +1209,7 @@ async function assertCostConfirmed(config: RunConfig, opts: LaunchOpts): Promise
   if (opts.costConfirmed) return;
   // Catálogo em cache (o formulário já o carregou); indisponível => preço
   // desconhecido, que também exige confirmação.
+  const { listModels } = await import('./engine/openrouter');
   const models = await listModels(getStoredKey()).catch(() => []);
   const est = estimateLaunchCost(config as never, models);
   if (est.requiresConfirmation) throw new CostConfirmationRequiredError(est);
@@ -1281,6 +1363,55 @@ export async function resumeRun(id: string): Promise<string> {
   return runId;
 }
 
+/**
+ * D6 — RETOMA uma sessão de treino nesta aba a partir do estado gravado no
+ * IndexedDB (`session-resume@1`): a run filha incompleta volta do journal a
+ * US$ 0, o holdout já consultado é reaproveitado e o teto novo vale só para o
+ * que falta (`budgetUsd`; ausente = o que sobrou do teto original). Sessão
+ * concluída, de formato antigo ou com outro contrato de juiz recusa com a
+ * mensagem da regra única (`src/engine/sessionResume.ts`).
+ */
+export async function resumeSession(id: string, opts: { budgetUsd?: number } = {}): Promise<string> {
+  void requestPersistentStorage();
+  const apiKey = requireKey();
+  // O DISCO decide (é dele que o motor recarrega estado/config/journal); a
+  // memória só cobre o record vivo desta aba.
+  let rec =
+    ((await loadSession(id)) as unknown as SessionRecord | null) ??
+    (getSessionRecord(id) as unknown as SessionRecord | undefined);
+  if (!rec) throw new Error('Sessão não encontrada');
+  if (rec.status === 'running' && !isHeldHere('session', id)) {
+    const chk = await reconcileSession(id);
+    if (chk.state !== 'missing') rec = chk.record as unknown as SessionRecord;
+  }
+  // D6/W2 (roadmap): a regra única de retomada importa `decisionJudge` (texto
+  // do contrato) — carregada sob demanda para não puxar o juiz/gateway inteiro
+  // no chunk de entrada. A fonte continua `src/engine/sessionResume.ts`.
+  const { sessionResumeBudgetUsd, sessionResumeRefusal } = await import('../../src/engine/sessionResume.js');
+  const refusal = sessionResumeRefusal(rec as never);
+  if (refusal) throw new Error(refusal.message);
+  assertRoleSeparation(rec.config as never);
+  let budgetUsd = opts.budgetUsd;
+  if (budgetUsd === undefined) {
+    const restante = sessionResumeBudgetUsd(rec as never);
+    if (typeof (rec.config as { budgetUsd?: number }).budgetUsd === 'number') {
+      if (restante === undefined || restante <= 0) {
+        throw new Error('O teto original já foi gasto — informe o teto da retomada (em US$).');
+      }
+      budgetUsd = restante;
+    }
+  }
+  if (budgetUsd !== undefined && (!Number.isFinite(budgetUsd) || budgetUsd <= 0)) {
+    throw new Error('O teto da retomada deve ser um valor em US$ maior que zero.');
+  }
+  const { resumeTraining } = await loadTrainer();
+  const { sessionId, record } = await resumeTraining(rec as never, apiKey, {
+    ...(budgetUsd !== undefined ? { budgetUsd } : {}),
+  });
+  cacheSessionRecord(record);
+  return sessionId;
+}
+
 export async function fetchTechniques(): Promise<Technique[]> {
   return listTechniques() as unknown as Technique[];
 }
@@ -1312,11 +1443,6 @@ export async function generateBasePrompt(
 }
 
 // -------------- Telemetria / subscricao ao vivo (cockpit de treino) --------------
-
-/** Estado atual do limitador global de concorrencia (barra de paralelismo). */
-export function getConcurrency(): { limit: number; active: number; queued: number } {
-  return currentConcurrency();
-}
 
 /** Record vivo (em memoria) de um run — semeia a iteracao corrente na cockpit. */
 export function getLiveRun(id: string): RunRecord | undefined {
@@ -1351,6 +1477,21 @@ export async function fetchLgpd(): Promise<LgpdData> {
 
 // -------------- Sessões de treino --------------
 
+/** E3 — auditoria da corrida de candidatos em uma parada (espelho de src/types.ts). */
+export interface IterationRaceLook {
+  method: 'max-t' | 'bonferroni' | 'none';
+  kOriginal: number;
+  eliminatedBefore: string[];
+  dropped: string[];
+  activeCount: number;
+  alphaTested: number;
+  leaderId?: string;
+  leaderGainPp?: number;
+  leaderLowerPp?: number;
+  minGain?: number;
+  gainSource: 'reeval';
+}
+
 /** E2 — estado de uma parada pré-registrada do gate sequencial (espelho de src/types.ts). */
 export interface IterationLookRecord {
   look: number;
@@ -1372,6 +1513,8 @@ export interface IterationLookRecord {
   bestId?: string;
   candidateId?: string;
   alphaSpent?: number;
+  /** E3 — auditoria da corrida (ausente em `sequential`/`fixed-n`). */
+  race?: IterationRaceLook;
 }
 
 export interface SessionIterationSummary {
@@ -1396,6 +1539,10 @@ export interface SessionRecord {
   id: string;
   status: RunRecord['status'];
   config: RunConfig;
+  /** E1 — plano de rigor resolvido (ausente sem `rigor`). */
+  plan?: RigorPlan;
+  /** E1 — desfecho de sessão sem promoção com plano (`no-detectable-gain`/`insufficient-power`). */
+  outcome?: SessionOutcome;
   runIds: string[];
   /** Cenarios congelados apos a iteracao 0 (benchmark pinado). */
   pinnedStages?: StageSpec[];
@@ -1423,6 +1570,16 @@ export interface SessionRecord {
   reevalRunIds?: string[];
   /** E2 — paradas já concluídas da iteração em andamento (estado de interrupção). */
   pendingLooks?: { iteration: number; runId: string; looks: IterationLookRecord[] };
+  /** D6 — estado persistido para retomar a sessão (`session-resume@1`). */
+  resumeState?: SessionResumeState;
+  /** D6 — carimbo da última retomada da sessão. */
+  resume?: SessionResumeInfo;
+  /**
+   * P4 — alocação adaptativa de técnicas: sucessos/fracassos por técnica (ou
+   * fonte), sorteios/resultados por iteração e o ruído medido (F3). Espelho de
+   * `src/types.ts`; presente só com `candidates.allocation`/`techniqueStats`.
+   */
+  techniqueAllocation?: TechniqueAllocationRecord;
   startedAt: string;
   finishedAt?: string;
   error?: string;
@@ -1437,6 +1594,14 @@ export interface SessionRecord {
     nEfetivo?: number;
     excludedPairs?: number;
     completeness?: number;
+    /** D4 — nº da consulta ao holdout, `reused`, p exigido e split (espelho de src/types.ts). */
+    looks?: number;
+    reused?: boolean;
+    pRequired?: number;
+    maxLooks?: number;
+    strict?: boolean;
+    pinned?: boolean;
+    by?: 'hash' | 'date';
   };
   /**
    * Significancia estatistica: teste pareado EXATO por troca de sinais + IC por
@@ -1679,11 +1844,12 @@ export async function readScenarioPackFile(
 
 // -------------- Arquivo de configuração do assistente (arena-config@1) --------------
 
-// Re-exportados do engine para a UI consumir só pela porta única (api.ts).
-// ATENÇÃO: `export { ... } from '...'` NÃO cria binding local neste módulo —
-// por isso parseArenaConfig/ArenaConfigFile/ARENA_CONFIG_FORMAT também são
-// importados no topo, para uso em readArenaConfigFile/readImportFile.
-export { parseArenaConfig, arenaConfigSummary, ARENA_CONFIG_FORMAT } from './engine/configFile';
+// W2 (roadmap): `parseArenaConfig`/`arenaConfigSummary` vivem em
+// `engine/configFile`, carregado SOB DEMANDA (import dinâmico abaixo) — o
+// validador completo do arena-config@1 puxa os schemas das tasks do roadmap
+// (rigor, holdout, PPI, juiz...) e não pode entrar no chunk de entrada só
+// porque o `api.ts` é importado por toda tela. A UI que importa config file
+// (NewRun) fala direto com `engine/configFile`.
 export type { ArenaConfigFile, ArenaConfigScenario } from './engine/configFile';
 
 /**
@@ -1700,6 +1866,7 @@ export async function readArenaConfigFile(
   } catch {
     return { ok: false, error: 'Arquivo não é um JSON válido' };
   }
+  const { parseArenaConfig } = await import('./engine/configFile');
   return parseArenaConfig(json);
 }
 
@@ -1713,8 +1880,12 @@ export type ImportedFile =
   | { kind: 'pack'; pack: ScenarioPack }
   | { kind: 'stages'; stages: StageSpec[] };
 
-/** Teto de cenarios crus por arquivo — protege a UI de um JSON gigante. */
-const MAX_IMPORTED_STAGES = 200;
+/**
+ * Teto de cenários crus por arquivo — o teto ABSOLUTO da fonte única D2 (5.000).
+ * Antes era 200 cravado: recusava uma biblioteca de 300 ancorados importada como
+ * array cru, enquanto `arena-config@1`, o pacote e o CLI já aceitavam até 5.000.
+ */
+const MAX_IMPORTED_STAGES = SCENARIO_COUNT_ABSOLUTE_MAX;
 /** maxTokens usado quando o cenario cru nao traz o campo (o assistente pode sobrescrever). */
 const IMPORTED_STAGE_MAX_TOKENS = 500;
 
@@ -1779,7 +1950,10 @@ export async function readImportFile(
     json && typeof json === 'object' && !Array.isArray(json)
       ? (json as Record<string, unknown>).format
       : undefined;
-  if (formato === ARENA_CONFIG_FORMAT) {
+  // O literal é o discriminador do formato (estável); `configFile` é carregado
+  // sob demanda só quando o arquivo é de fato um arena-config@1.
+  if (formato === 'arena-config@1') {
+    const { parseArenaConfig } = await import('./engine/configFile');
     const r = parseArenaConfig(json, opts);
     // Chave descontinuada (ex.: training.halving, IMPL-012): lida e ignorada.
     if (r.ok) for (const w of r.warnings ?? []) console.warn(w);

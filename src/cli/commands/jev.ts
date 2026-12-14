@@ -31,8 +31,10 @@ import {
   lintJevCases,
   lintJevSpec,
   lintResolved,
+  measureJevRepeatNoiseFromRuns,
   parseJevConfig,
   parseJevDataset,
+  planJevTrainPower,
   renderJevRunReportMarkdown,
   renderJevSessionReportMarkdown,
   resolveJevConfig,
@@ -63,6 +65,7 @@ import {
   findJevRecord,
   jevOwner,
   listJevRecords,
+  loadJevRun,
   loadJevSessionRuns,
   saveJevRun,
   saveJevSession,
@@ -306,6 +309,47 @@ function exitFor(stoppedReason: string | undefined, budgetExhausted: boolean | u
   return EXIT.OK;
 }
 
+/**
+ * J10 — poder do `decisions train --dry-run`: usa o `flipRate` medido entre
+ * repetições nas runs de decisão já gravadas (mesmo modelo) quando existe;
+ * sem histórico, cai no prior JEV e DIZ que é prior. Recomenda `repeats` e n.
+ */
+async function trainPowerAdviceOf(resolved: ResolvedJevConfig): Promise<ReturnType<typeof planJevTrainPower> | undefined> {
+  const t = resolved.train;
+  if (!t) return undefined;
+  const nSelection = resolved.cases.filter((c) => c.split === 'train').length;
+  let measured: ReturnType<typeof measureJevRepeatNoiseFromRuns> = null;
+  try {
+    const lista = await listJevRecords('run');
+    const runs = (
+      await Promise.all(
+        lista.slice(0, 20).map((x) =>
+          loadJevRun(x.id).catch(() => null),
+        ),
+      )
+    ).filter((r): r is NonNullable<typeof r> => Boolean(r));
+    const modelId = resolved.contestants.find((c) => c.kind === 'decision')?.modelId;
+    measured = measureJevRepeatNoiseFromRuns(runs, { ...(modelId ? { modelId } : {}), minScored: 20 });
+  } catch {
+    measured = null;
+  }
+  return planJevTrainPower({
+    nSelection,
+    repeats: t.repeats,
+    targetDeltaPp: t.minGainPp,
+    ...(measured
+      ? {
+          sigmaPerRep: measured.sigmaPerRep,
+          sigmaSource: 'measured' as const,
+          sigmaSamples: measured.nScored,
+          sigmaFlipRate: measured.flipRate,
+          sigmaRuns: measured.runs,
+        }
+      : {}),
+    ...(t.looks !== undefined ? { looks: t.looks } : {}),
+  });
+}
+
 async function cmdRunJev(argv: string[], forcedMode?: JevMode): Promise<number> {
   const parsed = parse(argv, RUN_OPTIONS);
   const ctx = buildContext(parsed);
@@ -340,6 +384,7 @@ async function cmdRunJev(argv: string[], forcedMode?: JevMode): Promise<number> 
       resolved.mode === 'train'
         ? estimateJevTrain(resolved, { chatCatalog, decisionCatalog })
         : estimateJev(resolved, { chatCatalog, decisionCatalog });
+    const trainPower = resolved.mode === 'train' ? await trainPowerAdviceOf(resolved) : undefined;
     // Mesma ordem da execução real: orçamento → lint → LGPD/PII → lock/teto diário.
     const recusas = [];
     if (budget.kind === 'missing') recusas.push(toRefusal(budgetRequiredError()));
@@ -366,6 +411,7 @@ async function cmdRunJev(argv: string[], forcedMode?: JevMode): Promise<number> 
       contestants: resolved.contestants.map((c) => ({ id: c.id, kind: c.kind, modelId: c.modelId })),
       repeats: resolved.repeats,
       estimate: est,
+      ...(trainPower ? { trainPower } : {}),
       lint: [...resolveIssues, ...lint].filter((i) => i.level !== 'info').slice(0, 40),
       wouldRefuse: recusas,
       requires,
@@ -375,6 +421,17 @@ async function cmdRunJev(argv: string[], forcedMode?: JevMode): Promise<number> 
       out.line(`${resolved.mode} · ${resolved.cases.length} casos · ${resolved.contestants.length} competidor(es) · ${resolved.repeats} rep.`);
       out.line(`Estimativa: ${est.requests} requests · ${usd(est.usdLow)} – ${usd(est.usdHigh)} (reserva ${usd(est.reserveUsd)})${est.detectableDeltaPp !== null ? ` · Δ detectável ≈ ${est.detectableDeltaPp} p.p.` : ''}`);
       for (const n of est.notes) out.line(`  nota: ${n}`);
+      if (trainPower) {
+        out.line(
+          `Poder do treino: Δ detectável ≈ ${trainPower.detectableDeltaPp ?? '—'} p.p. com n=${trainPower.nSelection} caso(s) de seleção e repeats=${trainPower.repeats} (ruído ${trainPower.sigmaSource === 'measured' ? `medido entre repetições: σ=${trainPower.sigmaPerRep}` : `prior: σ=${trainPower.sigmaPerRep}`}).`,
+        );
+        if (trainPower.recommended) {
+          out.line(
+            `  Recomendação: repeats=${trainPower.recommended.repeats} e n=${trainPower.recommended.n} para certificar ganho ≥ ${trainPower.targetDeltaPp} p.p.`,
+          );
+        }
+        for (const n of trainPower.notes) out.line(`  nota: ${n}`);
+      }
       for (const x of recusas) out.line(`  RECUSARIA  ${x.code} — ${x.message.split('\n')[0]}`);
       for (const x of requires) out.line(`  REQUER     ${x.code} — ${x.message}`);
     }
@@ -670,8 +727,11 @@ async function cmdTechniques(argv: string[]): Promise<number> {
   const { out } = buildContext(parsed);
   const ops = Object.values(JEV_OPERATORS);
   if (out.isText) {
-    out.line('OPERADORES DO MODO DE DECISÕES (evolução da definição)');
-    for (const o of ops) out.line(`  ${o.id.padEnd(17)} ${o.ref.padEnd(4)} ${o.kind.padEnd(13)} ${o.available ? '' : '(adiado) '}${o.what}`);
+    const statusLabel: Record<string, string> = { available: 'disponível', deferred: 'adiado', policy: 'política' };
+    out.line(`OPERADORES DO MODO DE DECISÕES (${ops.length}; evolução da definição)`);
+    for (const o of ops) {
+      out.line(`  ${o.id.padEnd(17)} ${o.ref.padEnd(4)} ${o.kind.padEnd(13)} ${(statusLabel[o.status] ?? o.status).padEnd(11)} ${o.what}`);
+    }
     out.line('');
     out.line('AS 19 TÉCNICAS DE PROMPT LLM NO MODO DE DECISÕES (T = transfere · T± = muda de lugar · NA = não se aplica)');
     for (const t of JEV_TECHNIQUE_MAP) out.line(`  ${t.id.padEnd(15)} ${t.verdict.padEnd(3)} ${t.jev}`);

@@ -116,7 +116,11 @@ describe('trainJev — gate, promoção e holdout', () => {
     const it1 = s.iterations.find((i) => i.gate.decision === 'promoted')!;
     const trainN = r.cases.filter((c) => c.split === 'train').length;
     expect(it1.gate.excludedExampleCaseIds.length).toBeGreaterThan(0);
-    expect(it1.gate.nPairs).toBe(trainN - it1.gate.excludedExampleCaseIds.length);
+    // O exemplo de treino passou a ligar `train.looks` (J10): a parada antecipada
+    // pode decidir antes de revelar todo o train. `nPairs` é o revelado até a
+    // parada que decidiu — nunca mais que o train sem os casos-exemplo.
+    expect(it1.gate.nPairs).toBeGreaterThan(0);
+    expect(it1.gate.nPairs).toBeLessThanOrEqual(trainN - it1.gate.excludedExampleCaseIds.length);
     for (const id of it1.gate.excludedExampleCaseIds) expect(r.cases.find((c) => c.id === id)?.split).toBe('train');
     // holdout: nenhum pedido com estado de holdout antes da última run
     const reqs = fake.decisionRequests();

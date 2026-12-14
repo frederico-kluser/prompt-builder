@@ -27,7 +27,7 @@ import {
   type NoiseHistoryEntry,
   type NoiseProfile,
 } from './engine/noiseProfile.js';
-import { migrateLegacyJudgeConfig, normalizeRunRecord } from './normalize.js';
+import { normalizeRunRecord, normalizeSessionRecord } from './normalize.js';
 import {
   assertValidRecordId,
   chmodPrivate,
@@ -214,7 +214,11 @@ function addSidecarLines(map: Map<string, RunCellSidecarLine>, lines: readonly R
  * rabo rasgado (kill no meio do append), reescreve-o atomicamente com as
  * linhas válidas + novas (auto-cura; nunca perde linha íntegra).
  */
-async function syncRunResponses(runId: string, lines: readonly RunCellSidecarLine[]): Promise<void> {
+async function syncRunResponses(
+  runId: string,
+  lines: readonly RunCellSidecarLine[],
+  opts: { fsync?: boolean } = {},
+): Promise<void> {
   if (lines.length === 0) return;
   await ensureDir();
   const file = responsesFileFor(runId);
@@ -265,7 +269,12 @@ async function syncRunResponses(runId: string, lines: readonly RunCellSidecarLin
   try {
     fh = await fs.open(file, 'a', PRIVATE_FILE_MODE);
     await fh.writeFile(append);
-    await fh.sync(); // checkpoint: kill depois daqui não perde a célula já gravada
+    // O record (escrito em seguida, COM fsync) é o checkpoint durável; o
+    // sidecar é texto derivado e pode perder o rabo num corte de energia
+    // (a leitura detecta por hash e reporta `run.responses_missing`). Em
+    // processo morto (SIGKILL/Ctrl-C) a página já escrita fica visível —
+    // cenário da retomada — então só o save TERMINAL paga o fsync do sidecar.
+    if (opts.fsync) await fh.sync();
     await fh.close();
     fh = null;
   } catch (err) {
@@ -422,7 +431,9 @@ export async function saveRun(record: RunRecord): Promise<void> {
     // do primeiro record 'running' e some depois do terminal.
     if (running) await acquireOwner('run', record.id, owner);
     // D3: sidecar ANTES do record (ver comentário do bloco do sidecar).
-    if (sidecarLines.length > 0) await syncRunResponses(record.id, sidecarLines);
+    if (sidecarLines.length > 0) {
+      await syncRunResponses(record.id, sidecarLines, { fsync: !running });
+    }
     await writeAtomic(target, data);
     // D3 — saveRun de run VIVA não reescreve o índice durável: em run grande o
     // índice (fsync + fsync do diretório) custava ~40 ms por save e não é
@@ -1038,10 +1049,9 @@ export async function loadSession(id: string): Promise<SessionRecord | null> {
   if (!isValidRecordId(id)) return null; // ver loadRun
   try {
     const data = await readFileInside(sessionsDir(), `${id}.json`);
-    const s = JSON.parse(data) as SessionRecord;
-    // Sessão gravada quando o juiz se chamava JEV: motor/config com o nome novo.
-    migrateLegacyJudgeConfig(s?.config);
-    return s;
+    // Sessão gravada quando o juiz se chamava JEV: motor/config com o nome novo;
+    // D6: `resumeState`/`resume` preservados na releitura (normalizeSessionRecord).
+    return normalizeSessionRecord(JSON.parse(data));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;

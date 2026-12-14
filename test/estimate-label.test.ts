@@ -177,15 +177,18 @@ describe('F6 (i) — cenário com `expected` não paga juiz nem duelo LLM', () =
 });
 
 describe('F6 (iii) — costura `variantsCapFor`', () => {
-  it('devolve 6 (TECHNIQUES_PER_ITERATION.max) para toda config de hoje', () => {
+  it('sem `candidates.perIteration` devolve 6; com o campo (E3) devolve o valor configurado (1..24)', () => {
     const cfgs = [
       compareConfig([stage(0), stage(1)]),
       { mode: 'variation', theme: 't', stages: 2, contestantModelId: 'fake/a', techniqueIds: ['persona', 'cot'] },
       trainingConfig(),
-      trainingConfig({ candidates: { perIteration: 12 } } as Partial<RunConfig>),
       undefined,
     ];
     for (const cfg of cfgs) expect(variantsCapFor(cfg as never)).toBe(6);
+    // E3 — a corrida passou no portão de evidência: o teto lê o campo (1..24).
+    expect(variantsCapFor(trainingConfig({ candidates: { perIteration: 12 } } as Partial<RunConfig>) as never)).toBe(12);
+    expect(variantsCapFor(trainingConfig({ candidates: { perIteration: 8 } } as Partial<RunConfig>) as never)).toBe(8);
+    expect(variantsCapFor(trainingConfig({ candidates: { perIteration: 3 } } as Partial<RunConfig>) as never)).toBe(3);
   });
 
   it('a estimativa usa a costura: 8 técnicas no treino continuam valendo 6 por iteração', () => {

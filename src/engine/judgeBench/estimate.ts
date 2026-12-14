@@ -15,6 +15,7 @@ import { ROLE_MAX_TOKENS } from '../../roleLimits.js';
 import { buildReferenceJudgePrompt } from '../../refJudge.js';
 import { JEV_FALLBACK_PROMPT_PRICE, JEV_HIGH_FACTOR } from '../jev/estimate.js';
 import type { OpenRouterModel } from '../../types.js';
+import type { JudgeSpec } from '../judgeSpec/index.js';
 import type { JudgeBenchCase, JudgeBenchRunSpec } from './types.js';
 import { stageFromBenchCase } from './spec.js';
 import { buildDecisionJudgeSpec } from '../../decisionJudge.js';
@@ -58,6 +59,11 @@ export function estimateJudgeBench(params: {
   identity: JudgeBenchRunSpec;
   decisionCatalog?: readonly OpenRouterModel[];
   chatCatalog?: readonly OpenRouterModel[];
+  /**
+   * J5/J7 (aditivo): definição versionada do juiz cujo custo se estima
+   * (`builtin@1` ou objeto `judge-spec@1`). Ausente = `builtin@1`, como antes.
+   */
+  judgeSpec?: JudgeSpec | string;
 }): JudgeBenchEstimate {
   const { cases, identity } = params;
   const decisionById = new Map((params.decisionCatalog ?? []).map((m) => [m.id, m]));
@@ -86,7 +92,11 @@ export function estimateJudgeBench(params: {
       stage: parsed.stage,
       reference: parsed.stage.reference,
       candidate: parsed.candidate,
-      decisionJudge: { decisionModelId: identity.decisionModelId, rubricQuestions: identity.rubricQuestions },
+      decisionJudge: {
+        decisionModelId: identity.decisionModelId,
+        rubricQuestions: identity.rubricQuestions,
+        ...(params.judgeSpec !== undefined ? { spec: params.judgeSpec } : {}),
+      },
     });
     decTokens += countTextTokens(JSON.stringify({ state: parts.state, questions: parts.questions })) + DECISION_REQUEST_OVERHEAD_TOKENS;
   }

@@ -88,31 +88,25 @@ export interface PendingFeature {
  */
 export const PENDING_FEATURES: Readonly<Record<string, PendingFeature>> = {
   // ── rigores e amostragem ──────────────────────────────────────────────────
-  rigor: {
-    task: 'E1',
-    expected: "'rapido' | 'padrao' | 'rigoroso' | 'exaustivo'",
-    flag: '--rigor',
-  },
+  // E1 liberou `rigor` (`rapido` | `padrao` | `rigoroso` | `exaustivo`; flag
+  // `--rigor`) e `sampling.targetDeltaPp` (1..50 p.p.; flag `--target-delta`):
+  // schema nos dois parsers + RunConfig, `ARENA_FIELD_HANDLING` (json-only),
+  // planejador `src/engine/rigor.ts`, `agent-docs/rigor.md` e `--help`.
   // D2 liberou `sampling.maxScenarios` (51..5000; flag `--max-scenarios`):
   // schema nos dois parsers, RunConfig, `ARENA_FIELD_HANDLING` (json-only) e
   // `agent-docs/rigor.md`.
-  'sampling.targetDeltaPp': {
-    task: 'E1',
-    expected: 'número 1..50 (ganho-alvo em pontos percentuais)',
-    flag: '--target-delta',
-  },
   // E2 liberou `sampling.looks` (lista crescente de cenários de SELEÇÃO |
   // 'auto' | 'off'; flag `--looks`) e `sampling.spending` ('obf' default |
   // 'pocock'; flag `--spending`): schema nos três parsers, RunConfig/sampling,
   // `ARENA_FIELD_HANDLING` (json-only), `agent-docs/rigor.md` e `--help`.
-  'sampling.repeats': {
-    task: 'E4',
-    expected: "1..5 | 'auto' (somente treino e vary)",
-  },
-  'sampling.estimator': {
-    task: 'E5',
-    expected: "'classic' | 'ppi'",
-  },
+  // E4 liberou `sampling.repeats` (1..5 | 'auto'; flag `--repeats` em
+  // train/vary): schema nos três parsers + RunConfig, `ARENA_FIELD_HANDLING`
+  // (json-only), `agent-docs/rigor.md`, `--help` e o recorte compare/agente
+  // (`config.sampling_repeats_compare` / `config.sampling_repeats_agent`).
+  // E5 liberou `sampling.estimator` (`classic` default | `ppi` — só compare/vary;
+  // no treino `ppi` é recusado com `config.estimator_training_only`, exit 3):
+  // schema nos parsers + RunConfig, `ARENA_FIELD_HANDLING` (json-only
+  // ignorado na SPA), `agent-docs/rigor.md` e o bloco `ppi` no record/`--json`.
   // ── cenários (biblioteca) ────────────────────────────────────────────────
   // D2 liberou `scenarios.sample` (`{ size, stratifyBy?, seed? }` com
   // `scenarios.from: 'library'`): schema nos dois parsers, RunConfig
@@ -126,57 +120,30 @@ export const PENDING_FEATURES: Readonly<Record<string, PendingFeature>> = {
   // e `agent-docs/judge.md` (seção "Júri de modelos de decisão").
   // J3 liberou `judging.decision.spec` (nome embutido | { path } | objeto
   // judge-spec@1) — schema nos parsers, ARENA_FIELD_HANDLING e agent-docs/judge.md.
-  'judging.decision.policy': {
-    task: 'J7',
-    expected: "'default' | 'calibrated' | { path }",
-    runPath: 'decisionJudge.policy',
-  },
-  'judging.decision.shadow': {
-    task: 'J8',
-    expected: "'off' | 'judge-only' | 'pipeline'",
-    runPath: 'decisionJudge.shadow',
-  },
-  'judging.decision.shadowRate': {
-    task: 'J8',
-    expected: 'número 0..1',
-    runPath: 'decisionJudge.shadowRate',
-  },
+  // J7 liberou `judging.decision.policy` (`default` | `calibrated` | { path } |
+  // objeto judge-bench-policy@1 inline; RunConfig `decisionJudge.policy`) —
+  // schema nos três parsers, ARENA_FIELD_HANDLING (json-only), `--judge-policy`
+  // e agent-docs/judge-policy.md (anexo do contrato de config).
+  // J8 liberou `judging.decision.shadow` (`off` default | `judge-only` |
+  // `pipeline`) e `judging.decision.shadowRate` (0..1, default 1) — schema nos
+  // parsers, RunConfig, `ARENA_FIELD_HANDLING` (json-only ignorado na SPA),
+  // `agent-docs/judge.md` e a sombra no orquestrador/estimativa.
   // ── treino: candidatos e holdout ─────────────────────────────────────────
-  'training.candidates.perIteration': {
-    task: 'E3',
-    expected: 'inteiro 1..24',
-    runPath: 'candidates.perIteration',
-  },
-  'training.candidates.sources': {
-    // Pendência por VALOR: `techniques` é o default (não recusado); `demos` é
-    // da P1 e `failures` da P2. A lista inteira só entra no zod quando as
-    // tasks donas liberarem os valores (receita acima).
-    task: 'P1',
-    expected: "lista de 'techniques' (default), 'demos' e 'failures'",
-    runPath: 'candidates.sources',
-    values: {
-      demos: { task: 'P1', expected: "valor 'demos' na lista de fontes de candidatos" },
-      failures: { task: 'P2', expected: "valor 'failures' na lista de fontes de candidatos" },
-    },
-  },
-  'training.candidates.allocation': {
-    task: 'P4',
-    expected: "'rotation' | 'adaptive'",
-    runPath: 'candidates.allocation',
-  },
-  'training.candidates.techniqueStats': {
-    task: 'P4',
-    expected: '{ path } (estado opcional entre sessões)',
-    runPath: 'candidates.techniqueStats',
-    flag: '--technique-stats',
-  },
-  'training.holdout': {
-    task: 'D4',
-    expected: "{ pinned?, by: 'hash' | 'date', maxLooks?, strict? }",
-    runPath: 'holdout',
-    flag: '--holdout-by',
-    container: true,
-  },
+  // E3 liberou `training.candidates.perIteration` (inteiro 1..24; acima de 6
+  // exige a corrida ligada — `sampling.looks` ≠ 'off'; o portão de evidência
+  // passou): schema nos dois parsers + RunConfig, `ARENA_FIELD_HANDLING`
+  // (json-only), `agent-docs/rigor.md`, flag `--candidates` e `--help`.
+  // P1/P2 liberaram `training.candidates.sources` (`'techniques'` default |
+  // `'demos'` | `'failures'`): schema nos dois parsers + RunConfig,
+  // `ARENA_FIELD_HANDLING` (json-only), `agent-docs/rigor.md` e testes do gate.
+  // P4 liberou `training.candidates.allocation` ('rotation' default | 'adaptive')
+  // e `training.candidates.techniqueStats` ({ path }, estado opcional entre
+  // sessões; flag `--technique-stats`): schema nos dois parsers + RunConfig,
+  // `ARENA_FIELD_HANDLING` (json-only), `agent-docs/allocation.md`,
+  // `--help` e os helpers em `src/engine/training/allocation.ts`.
+  // D4 liberou `training.holdout` (pinned/by/maxLooks/strict; flag `--holdout-by`):
+  // schema nos dois parsers + RunConfig, `ARENA_FIELD_HANDLING` (json-only),
+  // `agent-docs/rigor.md` e `--help`.
 };
 
 /** Uma recusa concreta devolvida por `pendingFeatureIssues`. */

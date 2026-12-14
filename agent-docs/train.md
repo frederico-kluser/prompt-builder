@@ -35,10 +35,14 @@ prompt-builder train --config arena.json --budget 10 --output-format ndjson
 | `--reference <id>` | quem escreve o gabarito — **obrigatório** em `train`/`vary` (sem ele: exit `3`); não pode ser juiz nem o `--model` |
 | `--techniques a,b,c` | técnicas de reescrita (`prompt-builder techniques`) |
 | `--base-prompt-file` | o prompt de partida; entra como controle |
-| `--iterations N` | teto de iterações (2–10; recomendado 3–5). O laço para antes se convergir: paciência = 2 iterações seguidas sem promoção (`patience` 1–5 num RunConfig cru em `--config` — o `arena-config@1` não tem a chave; default 2) ou parada por platão (IC95 do ganho abaixo de `minGain`; `convergenceReason` diz qual foi) |
+| `--iterations N` | teto de iterações (2–10; recomendado 3–5). Para por paciência 2 (iterações seguidas sem promoção; `patience` 1–5 só no RunConfig cru) ou platô (IC95 do ganho < `minGain`; `convergenceReason`) |
 | `--min-gain N` | margem PRÁTICA mínima em pontos de judge-score para promover. Padrão: `max(1; 50/n)` — meia granularidade (com 8 cenários, 6,25 pontos). Além dela, o gate exige p ajustado ≤ 0,05 (ver abaixo) |
 | `--holdout-ratio N` | fatia reservada para o gate final (padrão 0,3; 0 desliga). **Piso absoluto de 10 cenários**: fatia menor não é holdout — é "confirmação fraca" (`holdoutSkipped`) e a palavra "validado" fica bloqueada no resultado |
-| `--stages N` | quantos cenários (1–50; **padrão 10 no `train`**, 5 nos outros). Recomendado 6–12; veja a tabela de poder abaixo (`stages ≤ 5` = **modo econômico**, o `estimate` avisa) |
+| `--stages N` | quantos cenários (sintético 1–50; ancorado até 5000 com `--max-scenarios`; **padrão 10 no `train`**, 5 nos outros). Perfis de rigor definem o teto (`docs rigor-profiles`). Recomendado 6–12; veja a tabela de poder abaixo (`stages ≤ 5` = **modo econômico**, o `estimate` avisa) |
+| `--rigor <perfil>` / `--target-delta <p.p.>` / `--max-scenarios N` | perfis de rigor (E1) e teto ancorado (51..5000; sintético 50); `rapido` default não muda nada (`docs rigor-profiles`, `docs rigor`) |
+| `--looks auto\|off\|N,…` / `--spending obf\|pocock` / `--candidates N` / `--repeats <1..5\|auto>` | paradas E2, corrida E3 (acima de 6 candidatos), repetições E4 no treino e no vary; `off`/ausente = fixed-n (`docs rigor`) |
+| `--holdout-by hash\|date` / `--technique-stats <arq>` | split D4 (`date` exige `observedAt`; `pinned`/`maxLooks`/`strict` no arquivo) e estado de técnicas P4 com `allocation: adaptive` (`docs holdout`, `docs allocation`) |
+| `--judge-panel` / `--judge-policy` / `--judge-spec` | júri de decisão, bandas calibradas e definição versionada do juiz (`docs judge`, `docs judge-policy`) |
 | `--effort-judge high` | o juiz é a tarefa mais sensível — vale gastar aqui |
 | `--effort-datagen low` | gerar cenários é mecânico |
 | `--finalists N` / `--no-duels` | tamanho da final / desliga a final |
@@ -72,7 +76,10 @@ referência rápida é esta (α=0,05 unilateral, poder 80%, σd=0,5):
   <id>` (a significância gravada da sessão). O σd sai do **limite superior** do
   IC (conservador com n pequeno); piloto com menos de 5 pares efetivos é
   recusado (exit 3, `estimate.pilot_unusable`).
-- `stages ≤ 5` = **modo econômico**: com 5 cenários só se decide Δ ≥ 45 p.p.
+- Melhor: **meça o ruído** com `noise -c arena.json --scenarios N --budget <usd>`;
+  o planejador usa piloto → perfil `noise` (`measured`) → histórico (`history`)
+  → tabela, com origem e data no plano (`docs rigor`).
+- `stages ≤ 5` = **modo econômico**: com 5 cenários só se decide Δ ≥ 55,6 p.p.
 - **Repetição ≠ observação independente** (ICC/design effect): com `repeats`/`repetitions`
   ≥ 2, `runs show` reporta ICC, DE=1+(m−1)·ICC e nEfetivo = n·m/DE (no texto **e**
   no `--json`, campo `repetition`), com pass@k (estimador de Chen) e pass^k.
@@ -80,13 +87,22 @@ referência rápida é esta (α=0,05 unilateral, poder 80%, σd=0,5):
   mais que uma rep nova: **mais cenários**, não mais repetições.
 - Holdout: piso absoluto de 10 cenários (abaixo: "confirmação fraca", nunca
   "holdout"). Seleção com menos de 20 cenários não forma holdout.
-- **Evolução planeada (não implementada)**: controle de erro sequencial nas
-  iterações em cadeia — **alpha-spending** (α gasto por iteração, ex. O'Brien-
-  Fleming) ou **e-values** (testes sempre-válidos, sem correção de multiplicidade
-  entre olhadas). Hoje o controle é: gate max-T **por iteração** + UM teste final
-  em holdout (α=0,05 unilateral, o único p de confirmação da sessão) + paciência ≥
-  2 contra parada falsa — que juntos mantêm P(promoção falsa por sessão) ≤ 6% sob
-  H0 (ver `test/training-session-sim.test.ts`).
+- **Gate sequencial e corrida (E2/E3)**: com `--looks` (`auto` ou lista
+  crescente, ex. `--looks 50,100,200`) e `--spending obf|pocock` (FWER 5%) o
+  treino avalia em blocos e decide em paradas pré-registradas — promove cedo,
+  encerra por futilidade sem gastar α e, acima de 6 candidatos (`--candidates`),
+  elimina os que não podem mais vencer (corrida; depois da 1ª eliminação,
+  Bonferroni com o K ORIGINAL). `looks: 'off'`/ausente = fixed-n (`docs rigor`).
+  Com paciência ≥ 2 + holdout único: P(promoção falsa/sessão) ≤ 6% sob H0
+  (`test/training-session-sim.test.ts`).
+- **Candidatos e alocação (P1/P2/P4)**: `training.candidates.sources`
+  (`techniques` default, `demos`, `failures`), `perIteration` e `allocation`
+  (`rotation` default | `adaptive`; `--technique-stats`) — `docs rigor` e
+  `docs allocation`.
+- **Repetições (E4) e holdout estável (D4)**: `--repeats`/`sampling.repeats`
+  (nota = média; n pares = cenários) e `--holdout-by date` /
+  `training.holdout` (pinado, `maxLooks`, `strict`; livro-razão e
+  `holdout.looks`/`reused`/`pRequired` no record) — `docs rigor`, `docs holdout`.
 
 ## Como ler o resultado
 
@@ -136,6 +152,13 @@ prompt-builder sessions report <sessionId>              # relatório de ciclos (
 - "validado em holdout" só aparece quando o holdout (≥ 10 cenários) RODOU, o
   campeão não regrediu e o p unilateral do próprio holdout ficou ≤ 0,05. Holdout
   que rodou sem confirmar sai "NÃO confirmado" com Δ e p (ou "REGREDIU").
+- `outcome` — sessão **sem promoção** com plano de rigor e ganho-alvo:
+  `no-detectable-gain` = "sem ganho detectável acima de X pp (poder 80%)"
+  (P(validar) planejada ≥ 80%; exit `0`); `insufficient-power` = "sem poder para
+  concluir: …; faltam N cenário(s)…" (< 80%; aumente cenários). Mesmo texto em
+  `sessions show`/`winner`/`report` (`docs rigor-profiles`).
+- `holdout.looks`/`reused` — consultas ao holdout e reuso; com `strict`, o p
+  exigido cai (0,05/`maxLooks`) (`docs holdout`).
 - A fatia de holdout **nunca** entra na seleção: a run da iteração 0 cobre todos
   os cenários (é nela que eles nascem), mas o gate, a re-avaliação e as lições
   leem só os cenários de treino (`gate.pairing.n` da iteração 0 = `pinnedStages`).

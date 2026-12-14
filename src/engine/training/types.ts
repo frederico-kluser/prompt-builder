@@ -38,6 +38,7 @@ import type {
 import type { OpenRouterGateway } from '../../openrouter.js';
 import type { LabeledScenario, TargetModelInfo } from '../../techniques.js';
 import type { BlockStageLike } from '../blockPolicy.js';
+import type { HoldoutRoles } from '../holdoutPlan.js';
 
 // ---------------------------------------------------------------------------
 // Fonte de candidatos
@@ -158,6 +159,12 @@ export interface SelectionPlanInput {
   config: TrainingConfig;
   /** Campeão corrente (ausente na iteração 0 sem base promovida). */
   champion?: CandidateChampion;
+  /**
+   * D4 — índices (na ordem das etapas da run) dos cenários de SELEÇÃO da
+   * iteração 0 quando o split NÃO é o posicional (pinned/by:'date'). Sem o
+   * campo, as políticas usam o `splitHoldout` de hoje.
+   */
+  selectionIndices?: readonly number[];
 }
 
 /**
@@ -247,6 +254,13 @@ export interface SelectionEvidence {
   pinnedStages?: readonly StageSpec[];
   /** Fatia de holdout já decidida (na i=0 a fase `final` traz a fatia já sem demos). */
   holdoutStages?: readonly StageSpec[];
+  /**
+   * D4 — papéis do split pinado (mapa id→papel lido de `holdout-split.json`):
+   * na i=0 o gate da parada recalcula o split com o MESMO mapa do treinador.
+   */
+  holdoutRoles?: HoldoutRoles;
+  /** D4 — índices de seleção da iteração 0 (split pinado/por data; ausente = posicional). */
+  selectionIndices?: readonly number[];
 }
 
 /** Política de seleção registrável (`fixed-n` é o default; E2/E3 registram as novas). */

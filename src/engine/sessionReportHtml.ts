@@ -12,25 +12,40 @@
 
 import {
   DECISION_LABEL,
+  OUTCOME_KIND_BADGE,
+  OUTCOME_KIND_LABEL,
   ROLE_LABEL,
+  SHADOW_VERDICT_COLUMNS,
   VERDICT_LABEL,
   fmtDuration,
+  fmtFractionPct,
   fmtInt,
   fmtPct,
-  cycleReevalText,
-  cycleHoldLabels,
-  cycleHoldText,
-  noChangeText,
   fmtPp,
-  fmtReportP,
-  fmtReportPLine,
+  fmtScore1,
+  fmtScoreInterval,
   fmtSignedNumber,
   fmtSignedUsd,
   fmtUsd,
+  cycleReevalText,
+  cycleHoldLabels,
+  cycleHoldText,
+  costForecastLines,
+  formatPpiBlockLines,
+  holdoutReportLines,
+  judgeReportLines,
+  labelAuditHeadlineText,
+  noChangeText,
+  fmtReportP,
+  fmtReportPLine,
+  noiseReportLines,
+  outcomeReportLines,
   reportPLabel,
+  shadowMatrixRows,
   type CycleRow,
   type SessionReport,
 } from './sessionReport.js';
+import { formatLabelSuspectLine } from './labelAudit.js';
 
 // ---------------------------------------------------------------------------
 // diff de linhas (para exibição)
@@ -429,6 +444,193 @@ prompt-builder sessions winner ${e(s.id)} --prompt-only</code></pre></div>`;
 }
 
 // ---------------------------------------------------------------------------
+// V3 — seções novas (os MESMOS números do objeto; só chamadas quando o bloco
+// existe no relatório). Sessão antiga não entra em nenhuma delas e o HTML sai
+// byte a byte igual ao de antes.
+// ---------------------------------------------------------------------------
+
+function htmlList(lines: readonly string[]): string {
+  return `<ul class="v3-list">${lines.map((l) => `<li>${e(l.trim())}</li>`).join('')}</ul>`;
+}
+
+function badgeOf(cls: string, text: string): string {
+  return `<span class="badge ${cls}">${e(text)}</span>`;
+}
+
+function rigorSection(r: SessionReport): string {
+  const g = r.rigor!;
+  const cards = [
+    stat(g.pValidated !== null ? fmtFractionPct(g.pValidated) : '—', 'P(validar) planejada', 'flat', g.targetDeltaPp !== null ? `para ${fmtPp(g.targetDeltaPp)}` : 'sem ganho-alvo'),
+    stat(`${g.stops.used} de ${g.stops.planned}`, 'paradas usadas', 'flat', `${g.stops.countPerIteration} por ciclo`),
+    stat(fmtInt(g.scenarios.saved), 'cenários poupados', g.scenarios.saved > 0 ? 'good' : 'flat', `de ${fmtInt(g.scenarios.planned.total)} planejados`),
+  ];
+  if (g.certifiableDeltaPp !== null) {
+    cards.push(
+      stat(
+        fmtPp(g.certifiableDeltaPp, false),
+        'menor ganho certificável',
+        'flat',
+        g.certifiablePower !== null ? `poder ${fmtFractionPct(g.certifiablePower)}` : undefined,
+      ),
+    );
+  }
+  const rows: [string, string][] = [
+    ['Perfil', `${g.profile} (${g.label})`],
+    ['Ganho-alvo', g.targetDeltaPp !== null ? fmtPp(g.targetDeltaPp) : 'sem ganho-alvo'],
+    ['Variantes por iteração', String(g.variantsPerIteration)],
+    [
+      'Cenários',
+      `${g.scenarios.planned.total} planejado(s) (seleção ${g.scenarios.planned.selection} + holdout ${g.scenarios.planned.holdout}) · ` +
+        `${g.scenarios.evaluated.total} avaliado(s) (seleção ${g.scenarios.evaluated.selection} + holdout ${g.scenarios.evaluated.holdout})`,
+    ],
+  ];
+  return `<div class="summary-strip">${cards.join('')}</div><div class="table-wrap"><table class="kv"><tbody>${rows
+    .map(([k, v]) => `<tr><th>${e(k)}</th><td>${e(v)}</td></tr>`)
+    .join('')}</tbody></table></div>${
+    g.shortfall ? `<div class="callout warn"><h3>Dado insuficiente</h3><p>${e(g.shortfall)}</p></div>` : ''
+  }`;
+}
+
+function outcomeSection(r: SessionReport): string {
+  const o = r.outcome!;
+  const [text, ...extras] = outcomeReportLines(o);
+  return `<div class="callout"><h3>${badgeOf(OUTCOME_KIND_BADGE[o.kind], OUTCOME_KIND_LABEL[o.kind])}</h3><p>${e(text)}</p>${
+    extras.length ? `<span class="decide-with">${e(extras.join(' · '))}</span>` : ''
+  }</div>`;
+}
+
+function holdoutSection(r: SessionReport): string {
+  const h = r.holdout!;
+  const badges = [
+    h.reused === true ? badgeOf('med', 'REUSADO') : h.reused === false ? badgeOf('low', 'intocado') : '',
+    h.pinned === true ? badgeOf('neutral', 'pinado') : h.pinned === false ? badgeOf('neutral', 'não pinado') : '',
+  ].filter(Boolean);
+  return `${badges.length ? `<div class="tags">${badges.join('')}</div>` : ''}${htmlList(holdoutReportLines(h))}`;
+}
+
+function costForecastSection(r: SessionReport): string {
+  const f = r.costForecast!;
+  const lines = costForecastLines(f);
+  const head = lines[0] ?? '';
+  const notes = lines.slice(1).filter((l) => !l.startsWith('  ') && l !== 'cobrado por papel:');
+  const rows = f.byRole
+    .map(
+      (x) =>
+        `<tr><td>${e(ROLE_LABEL[x.role] ?? x.role)}</td><td>${e(fmtUsd(x.usd))}</td><td>${e(fmtPct(x.pct, false))}</td><td>${e(fmtInt(x.calls))}</td></tr>`,
+    )
+    .join('');
+  return `<p class="basis">${e(head)}</p>${notes
+    .map((n) => `<div class="callout${n.startsWith('aviso:') ? ' warn' : ''}"><p>${e(n)}</p></div>`)
+    .join('')}${
+    rows
+      ? `<div class="table-wrap"><table><thead><tr><th>Papel</th><th>Cobrado</th><th>Fatia</th><th>Chamadas</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : ''
+  }`;
+}
+
+function noiseSection(r: SessionReport): string {
+  return htmlList(noiseReportLines(r.noise!));
+}
+
+function judgeSection(r: SessionReport): string {
+  const j = r.judge!;
+  const lines = judgeReportLines(j);
+  const matrixHeader = lines.findIndex((l) => l.startsWith('matriz ('));
+  if (!j.shadow || matrixHeader < 0) return htmlList(lines);
+  const before = lines.slice(0, matrixHeader);
+  // 3 linhas de matriz (resolve/parcial/nao) logo depois do cabeçalho.
+  const after = lines.slice(matrixHeader + 1 + 3);
+  const table = `<div class="table-wrap"><table><thead><tr><th>Rótulo esperado</th>${SHADOW_VERDICT_COLUMNS.map(
+    (c) => `<th>${e(c)}</th>`,
+  ).join('')}</tr></thead><tbody>${shadowMatrixRows(j.shadow.confusion)
+    .map(
+      (row) =>
+        `<tr><td>${e(row.expected)}</td>${row.cells.map((c) => `<td>${c.n}</td>`).join('')}</tr>`,
+    )
+    .join('')}</tbody></table></div>`;
+  return `${htmlList(before)}<p class="basis">matriz (rótulo esperado × veredito da sombra):</p>${table}${htmlList(after)}`;
+}
+
+function labelsSection(r: SessionReport): string {
+  const l = r.labels!;
+  const rows = l.suspects
+    .map(
+      (s) =>
+        `<div class="risk-row"><div>${badgeOf(s.level === 'forte' ? 'high' : 'med', s.level)}</div><div class="risk-name">${e(
+          formatLabelSuspectLine(s),
+        )}</div></div>`,
+    )
+    .join('');
+  const note =
+    l.suspects.length > 0
+      ? '<div class="callout warn"><p>Auditoria só leitura: nada foi corrigido — confira o cenário e edite o rótulo manualmente.</p></div>'
+      : '';
+  return `<p class="basis">${e(labelAuditHeadlineText(l))}</p>${rows ? `<div class="risk-grid">${rows}</div>` : ''}${note}`;
+}
+
+function ppiSection(r: SessionReport): string {
+  const p = r.ppi!;
+  const labelOf = (id: string): string => p.labels?.[id] ?? id;
+  const lines = formatPpiBlockLines(p, labelOf);
+  const head = lines[0] ?? '';
+  const reason = p.reason ? `<div class="callout warn"><p>${e(p.reason)}</p></div>` : '';
+  const ce = p.contestants
+    .map(
+      (c) =>
+        `<tr><td>${e(labelOf(c.id))}</td><td>${e(`${fmtScore1(c.classic)} ${fmtScoreInterval(c.classicInterval)}`)}</td><td>${e(
+          c.corrected !== undefined && c.correctedInterval
+            ? `${fmtScore1(c.corrected)} ${fmtScoreInterval(c.correctedInterval)}`
+            : '—',
+        )}</td><td>${e(c.lambda !== undefined ? c.lambda.toFixed(3).replace('.', ',') : '—')}</td><td>${e(
+          c.sampleGain !== undefined ? fmtFractionPct(c.sampleGain) : '—',
+        )}</td><td>${e(c.effectiveN !== undefined ? fmtScore1(c.effectiveN) : '—')}</td><td>${e(`${c.n} / ${c.N}`)}</td></tr>`,
+    )
+    .join('');
+  const pairs = (p.pairs ?? [])
+    .map(
+      (x) =>
+        `<tr><td>${e(`${labelOf(x.a)} − ${labelOf(x.b)}`)}</td><td>${e(`${fmtPp(x.classic)} ${fmtScoreInterval(x.classicInterval)}`)}</td><td>${e(
+          x.corrected !== undefined && x.correctedInterval
+            ? `${fmtPp(x.corrected)} ${fmtScoreInterval(x.correctedInterval)}`
+            : '—',
+        )}</td><td>${e(x.lambda !== undefined ? x.lambda.toFixed(3).replace('.', ',') : '—')}</td><td>${e(
+          x.sampleGain !== undefined ? fmtFractionPct(x.sampleGain) : '—',
+        )}</td><td>${e(`${x.n} / ${x.N}`)}</td></tr>`,
+    )
+    .join('');
+  return `<p class="basis">${e(head)}</p>${reason}${
+    ce
+      ? `<div class="table-wrap"><table><thead><tr><th>Competidor</th><th>Clássica (IC95)</th><th>Corrigida (IC95)</th><th>λ</th><th>Ganho de amostra</th><th>n efetivo</th><th>n / N</th></tr></thead><tbody>${ce}</tbody></table></div>`
+      : ''
+  }${
+    pairs
+      ? `<div class="table-wrap"><table><thead><tr><th>Diferença (A − B)</th><th>Clássica (IC95)</th><th>Corrigida (IC95)</th><th>λ</th><th>Ganho de amostra</th><th>n / N</th></tr></thead><tbody>${pairs}</tbody></table></div>`
+      : ''
+  }`;
+}
+
+function searchSection(r: SessionReport): string {
+  const s = r.search!;
+  return s.iterations
+    .map((it) => {
+      const rows = it.candidates
+        .map((c) => {
+          const origem = `${c.origin}${c.techniqueId ? `/${c.techniqueId}` : ''}`;
+          const extra = [c.techniqueId, c.strategy].filter(Boolean).join(' · ') || '—';
+          const status = c.promoted ? 'PROMOVIDO' : c.winner ? 'vencedor' : '—';
+          return `<tr><td>${e(`${c.label} (${c.id})`)}</td><td>${e(c.role === 'control' ? 'controle' : 'candidato')}</td><td>${e(
+            origem,
+          )}</td><td>${e(extra)}</td><td>${e(c.behaviorDelta === null ? '—' : fmtInt(c.behaviorDelta))}</td><td>${e(status)}</td></tr>`;
+        })
+        .join('');
+      return `<p class="basis">ciclo ${it.iteration + 1} (run ${e(it.runId.slice(0, 8))}): ${it.candidates.length} competidor(es) · base ${e(
+        it.baseId ?? '—',
+      )}</p><div class="table-wrap"><table><thead><tr><th>Competidor</th><th>Papel</th><th>Origem</th><th>Técnica/estratégia</th><th>behaviorDelta</th><th>Situação</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    })
+    .join('');
+}
+
+// ---------------------------------------------------------------------------
 // CSS (tokens do Plannotator; claro por padrão, escuro por preferência)
 // ---------------------------------------------------------------------------
 
@@ -532,18 +734,59 @@ footer{margin-top:72px;padding-top:16px;border-top:1.5px solid var(--border);fon
 @media print{body{background:#fff}.container{padding:0}details{break-inside:avoid}}
 `;
 
+// ---------------------------------------------------------------------------
+// V3 — CSS dos blocos novos + tokens de veredito com contraste AA medido
+//
+// Só é anexado quando o relatório TEM bloco novo (sessão antiga sai byte a
+// byte igual ao de antes). Os tokens `--warning`/`--destructive` e o preenchimento
+// de `--v-parcial` foram ajustados para ≥ 4,5:1 em 13 px nos dois temas (o teste
+// `test/session-report-v3.test.ts` mede os pares). O texto de `.v-parcial.seg`
+// usa tinta escura sobre o preenchimento claro (10,3:1 claro / 9,9:1 escuro).
+// ---------------------------------------------------------------------------
+const V3_CSS = `
+:root{--warning:oklch(0.47 0.15 80);--destructive:oklch(0.47 0.19 27);--v-parcial-fill:oklch(0.82 0.12 85)}
+.v-parcial{background:var(--v-parcial-fill)}
+.v-parcial.seg{color:oklch(0.20 0.02 85)}
+@media (prefers-color-scheme:dark){:root{--warning:oklch(0.78 0.15 82);--destructive:oklch(0.74 0.17 25);--v-parcial-fill:oklch(0.80 0.14 82)}.v-parcial.seg{color:oklch(0.18 0.02 260)}}
+.v3-list{margin:8px 0 0;padding-left:20px;list-style:disc;font-size:.9rem;line-height:1.6;color:var(--foreground)}
+.v3-list li{margin:3px 0}
+.v3-list li::marker{color:var(--muted-foreground)}
+.v3-list + .v3-list{margin-top:10px}
+`;
+
 /** Página HTML completa do relatório (autocontida, sem rede). */
 export function renderSessionReportHtml(r: SessionReport): string {
+  // V3 — blocos novos entram só quando existem; sem nenhum deles, a lista e a
+  // numeração das seções são exatamente as de antes (fixture antiga idêntica).
+  const hasV3Blocks = Boolean(
+    r.rigor || r.outcome || r.holdout || r.costForecast || r.noise || r.judge || r.labels || r.ppi || r.search,
+  );
+  const secoes: { id: string; title: string; body: string }[] = [
+    { id: 'qualidade', title: 'Quanto melhorou', body: qualitySection(r) },
+    ...(r.rigor ? [{ id: 'rigor', title: 'Plano de rigor', body: rigorSection(r) }] : []),
+    ...(r.outcome ? [{ id: 'resultado', title: 'Resultado', body: outcomeSection(r) }] : []),
+    ...(r.holdout ? [{ id: 'holdout', title: 'Holdout', body: holdoutSection(r) }] : []),
+    { id: 'ciclos', title: 'Ciclos de melhoria', body: cyclesSection(r) },
+    { id: 'custo', title: 'Quanto a mudança mexe no custo de uso', body: costSection(r) },
+    { id: 'otimizacao', title: 'Quanto custou otimizar', body: optimizationSection(r) },
+    ...(r.costForecast
+      ? [{ id: 'custo-previsto', title: 'Custo previsto × cobrado', body: costForecastSection(r) }]
+      : []),
+    ...(r.noise ? [{ id: 'ruido', title: 'Ruído', body: noiseSection(r) }] : []),
+    ...(r.judge ? [{ id: 'juiz', title: 'Juiz e auditoria da sombra', body: judgeSection(r) }] : []),
+    ...(r.labels ? [{ id: 'rotulos', title: 'Rótulos suspeitos', body: labelsSection(r) }] : []),
+    ...(r.ppi
+      ? [{ id: 'ppi', title: 'Nota corrigida com ouro parcial (PPI++)', body: ppiSection(r) }]
+      : []),
+    ...(r.search ? [{ id: 'busca', title: 'Busca: candidatos', body: searchSection(r) }] : []),
+    { id: 'prompt', title: 'O que mudou no prompt', body: promptSection(r) },
+    { id: 'ressalvas', title: 'Ressalvas', body: warningsSection(r) },
+    { id: 'metodo', title: 'Método e reprodução', body: methodSection(r) },
+  ];
   const body = [
     header(r),
     summaryStrip(r),
-    section(1, 'Quanto melhorou', qualitySection(r), 'qualidade'),
-    section(2, 'Ciclos de melhoria', cyclesSection(r), 'ciclos'),
-    section(3, 'Quanto a mudança mexe no custo de uso', costSection(r), 'custo'),
-    section(4, 'Quanto custou otimizar', optimizationSection(r), 'otimizacao'),
-    section(5, 'O que mudou no prompt', promptSection(r), 'prompt'),
-    section(6, 'Ressalvas', warningsSection(r), 'ressalvas'),
-    section(7, 'Método e reprodução', methodSection(r), 'metodo'),
+    ...secoes.map((s, i) => section(i + 1, s.title, s.body, s.id)),
   ].join('\n');
   return `<!doctype html>
 <html lang="pt-BR">
@@ -553,7 +796,7 @@ export function renderSessionReportHtml(r: SessionReport): string {
 <meta name="plannotator-theme" content="host">
 <meta name="generator" content="prompt-builder ${e(r.format)}">
 <title>${e(`Relatório de ciclos — ${r.session.theme || r.session.id}`)}</title>
-<style>${CSS}</style>
+<style>${hasV3Blocks ? CSS + V3_CSS : CSS}</style>
 </head>
 <body>
 <main class="container">

@@ -45,6 +45,7 @@ const state = {
   listeners: new Map<string, Set<Listener>>(),
   prompts: [] as SavedPromptLike[],
   cancelCalls: [] as string[],
+  resumeCalls: [] as { sessionId: string; budgetUsd?: number }[],
 };
 
 function listenersOf(id: string): Set<Listener> {
@@ -67,6 +68,7 @@ const control = {
     state.listeners.clear();
     state.prompts = [];
     state.cancelCalls = [];
+    state.resumeCalls = [];
   },
   /** Emite um evento de sessão para quem assina (como `emitSessionEvent`). */
   emit(sessionId: string, event: AnyRecord): void {
@@ -120,6 +122,18 @@ export function canCancelSession(id: string): boolean {
 export function cancelSession(id: string): boolean {
   state.cancelCalls.push(id);
   return state.cancellable.has(id);
+}
+
+/** D6 — botão Retomar da TrainingView: registra a chamada e marca a sessão como live. */
+export function resumeSession(id: string, opts: { budgetUsd?: number } = {}): Promise<string> {
+  state.resumeCalls.push({ sessionId: id, ...(opts.budgetUsd !== undefined ? { budgetUsd: opts.budgetUsd } : {}) });
+  const live = state.sessions.get(id);
+  if (live) {
+    live.status = 'running';
+    state.cancellable.add(id);
+    control.emit(id, { type: 'snapshot', record: live });
+  }
+  return Promise.resolve(id);
 }
 
 export async function markSessionInterrupted(): Promise<null> {

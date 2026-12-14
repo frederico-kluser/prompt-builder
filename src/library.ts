@@ -35,6 +35,7 @@ import {
   type CoverageTargets,
   type LibraryItem,
   type LibraryProfile,
+  type LibraryGoldSample,
   type LibraryTier,
   type ScenarioRules,
   type SeedResult,
@@ -50,6 +51,23 @@ import {
   type ExchangeManifestFile,
   type ExchangeSingleFile,
 } from './engine/exchange.js';
+import {
+  HOLDOUT_LEDGER_FILE,
+  HOLDOUT_LEDGER_FORMAT,
+  HOLDOUT_SPLIT_FILE,
+  HOLDOUT_SPLIT_FORMAT,
+  holdoutLedgerLine,
+  holdoutSplitFromPlan,
+  parseHoldoutLedger,
+  parseHoldoutSplitFile,
+  rotateHoldoutRoles,
+  type HoldoutLedgerEntry,
+  type HoldoutRotateEntry,
+  type HoldoutRoles,
+  type HoldoutSplitFile,
+  type ResolvedHoldoutPlan,
+} from './engine/holdoutPlan.js';
+import { HOLDOUT_RATIO_DEFAULT } from './holdout.js';
 import { SCENARIO_PACK_FORMAT, SCENARIO_PACK_FORMAT_LEGACY } from './scenarioPack.js';
 import { checkImportPii } from './engine/pii.js';
 import { contentHash as jcsContentHash } from './engine/hash.js';
@@ -63,6 +81,7 @@ import {
   type EmbedFn,
 } from './dedup.js';
 import { normalizeLabel, type ExpectedSpec } from './engine/groundTruth.js';
+import { mulberry32 } from './stats.js';
 import {
   getFieldPath,
   jsonlLinesFromChunks,
@@ -70,7 +89,7 @@ import {
   parseJsonlLine,
 } from './engine/tabular.js';
 import { isControlSignal, type BudgetSnapshot } from './budget.js';
-import type { ScenarioPack, StageSpec } from './types.js';
+import type { LibraryGoldSampling, ScenarioPack, StageSpec } from './types.js';
 
 function libraryDir(): string {
   return path.join(getDataDir(), 'library');
@@ -145,16 +164,28 @@ export async function getProfile(profileId: string): Promise<LibraryProfile | un
   return readJson<LibraryProfile>(profileFile(profileId));
 }
 
-/** Cria (ou atualiza os metadados de) um perfil. `scenarioRules`/`coverageTargets` são opcionais. */
+/**
+ * Cria (ou atualiza os metadados de) um perfil. `scenarioRules`/
+ * `coverageTargets` são opcionais. E5: `goldSampling`/`goldSample` (origem do
+ * ouro) são preservados quando não informados; `goldSample: null` limpa o
+ * sorteio (ex.: ao marcar o ouro como `convenience`).
+ */
 export async function saveProfile(input: {
   id: string;
   name: string;
   description?: string;
   scenarioRules?: ScenarioRules;
   coverageTargets?: CoverageTargets;
+  goldSampling?: LibraryGoldSampling;
+  goldSample?: LibraryGoldSample | null;
 }): Promise<LibraryProfile> {
   const existente = await getProfile(input.id);
+  const { goldSample: _goldSampleAnterior, ...restoExistente } = existente ?? {};
+  const goldSampling = input.goldSampling ?? existente?.goldSampling;
+  const goldSample =
+    input.goldSample === null ? undefined : (input.goldSample ?? existente?.goldSample);
   const perfil: LibraryProfile = {
+    ...restoExistente,
     id: input.id,
     name: input.name || input.id,
     description: input.description ?? existente?.description,
@@ -162,9 +193,153 @@ export async function saveProfile(input: {
     updatedAt: nowIso(),
     scenarioRules: input.scenarioRules ?? existente?.scenarioRules,
     coverageTargets: input.coverageTargets ?? existente?.coverageTargets,
+    ...(goldSampling !== undefined ? { goldSampling } : {}),
+    ...(goldSample !== undefined ? { goldSample } : {}),
   };
   await writeAtomic(profileFile(input.id), JSON.stringify(perfil, null, 2));
   return perfil;
+}
+
+// ----------------------------------------------------------------------------
+// E5 — ouro parcial: sorteio determinístico e origem (`goldSampling`)
+// ----------------------------------------------------------------------------
+
+/** Resultado de `library gold sample`. */
+export type GoldSampleResult =
+  | {
+      ok: true;
+      profile: string;
+      sampling: 'random';
+      n: number;
+      seed: number;
+      ids: string[];
+      drawnAt: string;
+      available: number;
+    }
+  | {
+      ok: false;
+      code: 'library.gold_empty' | 'library.gold_invalid_size';
+      message: string;
+      available: number;
+    };
+
+/**
+ * `library gold sample --profile <id> -n N --seed S` (E5): sorteia N ids SEM
+ * reposição entre os itens do perfil, de forma DETERMINÍSTICA (seed), e grava
+ * o sorteio em `profile.json` (`goldSampling: 'random'` + `goldSample`).
+ *
+ * NÃO rotula nada: o rótulo (`expected`) é escrito por gente (ou importado).
+ * O estimador PPI++ só roda quando os itens com `expected` da seleção são
+ * exatamente os sorteados aqui — o sorteio precisa ser aleatório de verdade.
+ * A ordem canônica dos ids é lexicográfica, então a mesma seed sempre devolve
+ * os mesmos ids.
+ */
+export async function sampleGold(
+  profileId: string,
+  opts: { n: number; seed: number },
+): Promise<GoldSampleResult> {
+  const itens = await listItems(profileId);
+  const available = itens.length;
+  if (available === 0) {
+    return {
+      ok: false,
+      code: 'library.gold_empty',
+      message: `Perfil "${profileId}" sem itens para sortear o ouro. Rode \`library add/seed --profile ${profileId}\`.`,
+      available,
+    };
+  }
+  const n = Math.floor(opts.n);
+  const seed = Math.trunc(opts.seed);
+  if (!Number.isFinite(n) || n < 1 || n > available || !Number.isFinite(seed)) {
+    return {
+      ok: false,
+      code: 'library.gold_invalid_size',
+      message: `--n deve ser inteiro entre 1 e ${available} (itens do perfil "${profileId}").`,
+      available,
+    };
+  }
+  // Fisher-Yates parcial sobre os ids ordenados: determinístico pela seed.
+  const idsOrdenados = itens.map((i) => i.id).sort();
+  const rng = mulberry32(seed >>> 0);
+  for (let i = 0; i < n; i++) {
+    const j = i + Math.floor(rng() * (idsOrdenados.length - i));
+    [idsOrdenados[i], idsOrdenados[j]] = [idsOrdenados[j]!, idsOrdenados[i]!];
+  }
+  const ids = idsOrdenados.slice(0, n).sort();
+  const drawnAt = nowIso();
+  const existente = await getProfile(profileId);
+  const perfil: LibraryProfile = {
+    ...(existente ?? {}),
+    id: profileId,
+    name: existente?.name ?? profileId,
+    createdAt: existente?.createdAt ?? drawnAt,
+    updatedAt: drawnAt,
+    goldSampling: 'random',
+    goldSample: { sampling: 'random', n, seed, ids, drawnAt },
+  };
+  await writeAtomic(profileFile(profileId), JSON.stringify(perfil, null, 2));
+  return { ok: true, profile: profileId, sampling: 'random', n, seed, ids, drawnAt, available };
+}
+
+/** Resultado de `library gold mark`. */
+export type MarkGoldResult =
+  | { ok: true; profile: string; sampling: 'convenience'; sampledCleared: boolean }
+  | { ok: false; code: 'library.profile_missing'; message: string };
+
+/**
+ * Marca o ouro do perfil como `convenience` (escolhido à mão): o estimador
+ * PPI++ fica DESLIGADO com aviso explícito, e o sorteio antigo é limpo para
+ * não deixar um `goldSample` contraditório no perfil.
+ */
+export async function markGoldConvenience(profileId: string): Promise<MarkGoldResult> {
+  const existente = await getProfile(profileId);
+  if (!existente) {
+    return {
+      ok: false,
+      code: 'library.profile_missing',
+      message: `Perfil "${profileId}" não encontrado. Rode \`library init --profile ${profileId}\`.`,
+    };
+  }
+  const { goldSample: anterior, ...resto } = existente;
+  const perfil: LibraryProfile = {
+    ...resto,
+    updatedAt: nowIso(),
+    goldSampling: 'convenience',
+  };
+  await writeAtomic(profileFile(profileId), JSON.stringify(perfil, null, 2));
+  return { ok: true, profile: profileId, sampling: 'convenience', sampledCleared: anterior !== undefined };
+}
+
+/** Estado do ouro de um perfil (para `library gold show`). */
+export interface GoldStatus {
+  profile: string;
+  /** `null` = perfil sem origem declarada. */
+  goldSampling: LibraryGoldSampling | null;
+  goldSample: LibraryGoldSample | null;
+  /** Ids dos itens com `expected` (o ouro efetivo). */
+  goldIds: string[];
+  /** Ids sorteados no `goldSample` (vazio sem sorteio). */
+  sampledIds: string[];
+  items: number;
+  /** Todos os itens sorteados presentes no perfil têm `expected`? */
+  sampleLabeled: boolean;
+}
+
+/** Inspeciona o ouro do perfil: origem declarada, sorteio e itens com `expected`. */
+export async function goldStatus(profileId: string): Promise<GoldStatus> {
+  const [perfil, itens] = await Promise.all([getProfile(profileId), listItems(profileId)]);
+  const goldIds = itens.filter((i) => i.expected !== undefined).map((i) => i.id).sort();
+  const sampledIds = [...(perfil?.goldSample?.ids ?? [])].sort();
+  const goldSet = new Set(goldIds);
+  return {
+    profile: profileId,
+    goldSampling: perfil?.goldSampling ?? null,
+    goldSample: perfil?.goldSample ?? null,
+    goldIds,
+    sampledIds,
+    items: itens.length,
+    sampleLabeled: sampledIds.length > 0 && sampledIds.every((id) => goldSet.has(id)),
+  };
 }
 
 export async function deleteProfile(profileId: string): Promise<boolean> {
@@ -1779,4 +1954,182 @@ export async function profileCoverage(profileId: string): Promise<CoverageReport
 export async function itemsWithoutGabarito(profileId: string): Promise<LibraryItem[]> {
   const itens = await listItems(profileId);
   return itens.filter((i) => !hasGabarito(i));
+}
+
+// ----------------------------------------------------------------------------
+// D4 — holdout pinado e livro-razão (por perfil)
+// ----------------------------------------------------------------------------
+// `library/<profile>/holdout-split.json` guarda o papel (seleção/holdout) de
+// cada id; `library/<profile>/holdout-ledger.jsonl` é APPEND-ONLY (uma linha
+// por consulta ao holdout + marcadores de rotação). A lógica pura mora em
+// `src/engine/holdoutPlan.ts`; aqui é só disco/privacidade (0700/0600).
+
+/** Caminho do split file do perfil (validado — id de perfil é segmento seguro). */
+export function holdoutSplitPath(profileId: string): string {
+  return path.join(profileDir(profileId), HOLDOUT_SPLIT_FILE);
+}
+
+/** Caminho do livro-razão do holdout do perfil. */
+export function holdoutLedgerPath(profileId: string): string {
+  return path.join(profileDir(profileId), HOLDOUT_LEDGER_FILE);
+}
+
+/**
+ * Lê `holdout-split.json`. Ausente = `{ split: undefined }` (primeira sessão);
+ * arquivo corrupto devolve `error` (quem chama decide avisar/recusar).
+ */
+export async function readHoldoutSplit(
+  profileId: string,
+): Promise<{ split?: HoldoutSplitFile; error?: string }> {
+  const file = holdoutSplitPath(profileId);
+  let texto: string;
+  try {
+    texto = await fs.readFile(file, 'utf-8');
+  } catch {
+    return {}; // ainda não existe = primeira sessão pinada
+  }
+  let cru: unknown;
+  try {
+    cru = JSON.parse(texto);
+  } catch (err) {
+    return { error: `holdout-split.json inválido (${(err as Error).message})` };
+  }
+  const parsed = parseHoldoutSplitFile(cru, profileId);
+  return parsed.ok ? { split: parsed.split } : { error: parsed.error };
+}
+
+/** Grava o split file (atômico, 0600, diretório 0700). */
+export async function saveHoldoutSplit(profileId: string, split: HoldoutSplitFile): Promise<void> {
+  await ensurePrivateDataDir(profileDir(profileId));
+  await writeAtomic(holdoutSplitPath(profileId), `${JSON.stringify(split, null, 2)}\n`);
+}
+
+/**
+ * Lê `holdout-ledger.jsonl`. Ausente = vazio. Linha malformada é reportada em
+ * `errors` (nunca derruba a sessão); as válidas valem para a contagem de looks.
+ */
+export async function readHoldoutLedger(profileId: string): Promise<{
+  entries: HoldoutLedgerEntry[];
+  errors: { line: number; message: string }[];
+}> {
+  let texto: string;
+  try {
+    texto = await fs.readFile(holdoutLedgerPath(profileId), 'utf-8');
+  } catch {
+    return { entries: [], errors: [] };
+  }
+  return parseHoldoutLedger(texto);
+}
+
+/**
+ * Acrescenta UMA linha ao livro-razão (append-only). `O_APPEND` em escrita
+ * pequena é atômico no POSIX: duas sessões simultâneas que consultam o holdout
+ * geram duas linhas íntegras — nenhuma sobrescreve a outra (o que um
+ * read-modify-write perderia). Nunca truncamos nem reescrevemos o arquivo.
+ */
+export async function appendHoldoutLedger(profileId: string, entry: HoldoutLedgerEntry): Promise<void> {
+  await ensurePrivateDataDir(profileDir(profileId));
+  const linha = holdoutLedgerLine(entry);
+  await fs.appendFile(holdoutLedgerPath(profileId), linha, { encoding: 'utf-8', mode: 0o600 });
+}
+
+/**
+ * Persiste o mapa de papéis resolvido pelo trainer (`resolveHoldoutPlan`) em
+ * `holdout-split.json`, preservando `createdAt`/`epoch` do arquivo anterior.
+ */
+export async function persistHoldoutPlan(
+  profileId: string,
+  plan: Pick<ResolvedHoldoutPlan, 'roles' | 'ratio' | 'by'>,
+  opts: { now?: string; previous?: HoldoutSplitFile } = {},
+): Promise<HoldoutSplitFile> {
+  const now = opts.now ?? nowIso();
+  const split = holdoutSplitFromPlan(plan, { profile: profileId, now, ...(opts.previous ? { previous: opts.previous } : {}) });
+  await saveHoldoutSplit(profileId, split);
+  return split;
+}
+
+export type RotateHoldoutProfileResult =
+  | {
+      ok: true;
+      profile: string;
+      split: HoldoutSplitFile;
+      ledger: HoldoutRotateEntry;
+      holdoutIds: string[];
+      selectionIds: string[];
+      usedFreeIds: string[];
+      demotedIds: string[];
+      remainingFreeIds: string[];
+    }
+  | {
+      ok: false;
+      code: 'library.holdout_empty' | 'library.holdout_no_free_items';
+      message: string;
+      free: number;
+      needed: number;
+      missing: number;
+    };
+
+/**
+ * `library holdout rotate --profile <id>`: sorteia holdout NOVO entre itens
+ * livres (nunca usados em seleção), devolve o holdout antigo à seleção, grava
+ * o split e acrescenta o marcador `rotate` no livro-razão (zera a contagem de
+ * consultas sem apagar o histórico). Sem itens livres suficientes → `ok:false`
+ * com a contagem do que falta (o CLI vira exit 3).
+ */
+export async function rotateHoldoutProfile(
+  profileId: string,
+  opts: { ratio?: number; now?: string } = {},
+): Promise<RotateHoldoutProfileResult> {
+  const itens = await listItems(profileId);
+  const atual = await readHoldoutSplit(profileId);
+  if (atual.error) {
+    return {
+      ok: false,
+      code: 'library.holdout_no_free_items',
+      message: `${atual.error} — corrija/remova o arquivo ${HOLDOUT_SPLIT_FILE} antes de rotacionar.`,
+      free: 0,
+      needed: 0,
+      missing: 0,
+    };
+  }
+  const splitAnterior = atual.split;
+  const epoch = (splitAnterior?.epoch ?? 0) + 1;
+  const ratio = opts.ratio ?? splitAnterior?.ratio ?? HOLDOUT_RATIO_DEFAULT;
+  const outcome = rotateHoldoutRoles(
+    itens.map((i) => ({ ...i, id: i.id })),
+    splitAnterior?.roles,
+    { ratio, seed: epoch },
+  );
+  if (!outcome.ok) return outcome;
+  const now = opts.now ?? nowIso();
+  const split: HoldoutSplitFile = {
+    format: HOLDOUT_SPLIT_FORMAT,
+    profile: profileId,
+    ratio,
+    by: splitAnterior?.by ?? 'hash',
+    roles: outcome.roles,
+    epoch,
+    createdAt: splitAnterior?.createdAt ?? now,
+    updatedAt: now,
+  };
+  await saveHoldoutSplit(profileId, split);
+  const ledger: HoldoutRotateEntry = {
+    type: 'rotate',
+    format: HOLDOUT_LEDGER_FORMAT,
+    at: now,
+    epoch,
+    n: outcome.holdoutIds.length,
+  };
+  await appendHoldoutLedger(profileId, ledger);
+  return {
+    ok: true,
+    profile: profileId,
+    split,
+    ledger,
+    holdoutIds: outcome.holdoutIds,
+    selectionIds: outcome.selectionIds,
+    usedFreeIds: outcome.usedFreeIds,
+    demotedIds: outcome.demotedIds,
+    remainingFreeIds: outcome.remainingFreeIds,
+  };
 }

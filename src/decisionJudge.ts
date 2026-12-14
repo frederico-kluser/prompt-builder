@@ -50,6 +50,7 @@ import { DECISION_MODEL_DEFAULT } from './engine/judgeEngine.js';
 import { decide } from './openrouter.js';
 import { sha256Hex } from './engine/hash.js';
 import { matchExpected } from './engine/groundTruth.js';
+import { expectedReferenceText } from './engine/judgeShadow.js';
 import { unjudgeableReason } from './engine/verdictIntegrity.js';
 import {
   aggregateJury,
@@ -71,9 +72,20 @@ import {
   deriveVerdict,
   interpolateJudgeQuestion,
   interpolateJudgeText,
+  judgeAuditPolicyOf,
+  policyContractClause,
+  policyDiagnosticsOf,
+  resolveJudgePolicy,
+  JudgePolicyResolutionError,
   resolveJudgeSpecRef,
+  type AutoBandCoverage,
+  type JudgeAuditPolicy,
+  type JudgePolicyAggregation,
+  type JudgePolicyDiagnostics,
+  type JudgePolicyRow,
   type JudgeSpec,
   type JudgeSpecIdentity,
+  type ResolvedJudgePolicy,
 } from './engine/judgeSpec/index.js';
 import {
   projectState,
@@ -147,6 +159,13 @@ export interface DecisionJudgeResolved {
   aggregation: JuryAggregation;
   auto: number;
   hitl: number;
+  /**
+   * J7 — política de bandas resolvida (default, calibrada ou arquivo/inline):
+   * bandas efetivas, avisos de override, alvo/delta/n/hash e `minMainConfidence`.
+   */
+  policy: ResolvedJudgePolicy;
+  /** J7 — com júri: confiança mínima do membro principal para a banda `auto`. */
+  minMainConfidence?: number;
   /** Efetivo: `rubricQuestions !== false` E `spec.criteria.enabled` (precedência da J3). */
   rubricQuestions: boolean;
   /** Definição versionada em uso (`builtin@1` quando ausente/embutida). */
@@ -155,9 +174,10 @@ export interface DecisionJudgeResolved {
   specIdentity: JudgeSpecIdentity;
 }
 
-function resolveDecisionJudge(cfg: DecisionJudgeConfig | undefined): DecisionJudgeResolved {
-  const auto = cfg?.autoBand ?? DECISION_JUDGE_BANDS_DEFAULT.auto;
-  const hitl = cfg?.hitlBand ?? DECISION_JUDGE_BANDS_DEFAULT.hitl;
+function resolveDecisionJudge(
+  cfg: DecisionJudgeConfig | undefined,
+  opts: { policyTable?: readonly JudgePolicyRow[] } = {},
+): DecisionJudgeResolved {
   const resolved = resolveJudgeSpecRef(cfg?.spec);
   if (!resolved.ok) throw new Error(`Definição do juiz inválida: ${resolved.error}`);
   const { spec, embedded, identity } = resolved.resolved;
@@ -168,12 +188,34 @@ function resolveDecisionJudge(cfg: DecisionJudgeConfig | undefined): DecisionJud
     defaultModelId: DECISION_JUDGE_MODEL_DEFAULT,
   });
   if (!jury.ok) throw new Error(`Júri do juiz de decisão inválido: ${jury.error}`);
+  // J7 — política de bandas: `autoBand`/`hitlBand` explícitos vencem; sem
+  // política, as bandas default (0,90/0,50) e o contrato ficam iguais aos de
+  // antes. `single` = sem júri; com júri, a agregação CONFIGURADA entra na
+  // chave da política (mesmo que a LGPD depois reduza o painel efetivo).
+  const policy = resolveJudgePolicy({
+    policy: cfg?.policy,
+    context: {
+      model: jury.plan.primary,
+      specId: identity.id,
+      specHash: identity.hash,
+      aggregation: jury.plan.enabled ? jury.plan.aggregation : 'single',
+      ...(cfg?.autoBand !== undefined ? { autoBand: cfg.autoBand } : {}),
+      ...(cfg?.hitlBand !== undefined ? { hitlBand: cfg.hitlBand } : {}),
+      defaults: DECISION_JUDGE_BANDS_DEFAULT,
+    },
+    ...(opts.policyTable ? { table: opts.policyTable } : {}),
+  });
+  if (!policy.ok) throw new JudgePolicyResolutionError(policy.error);
   return {
     decisionModelId: jury.plan.primary,
     ...(jury.plan.enabled ? { panel: jury.plan.members } : {}),
     aggregation: jury.plan.aggregation,
-    auto: Math.min(1, Math.max(0, auto)),
-    hitl: Math.min(1, Math.max(0, hitl)),
+    auto: policy.resolved.auto,
+    hitl: policy.resolved.hitl,
+    policy: policy.resolved,
+    ...(policy.resolved.minMainConfidence !== undefined
+      ? { minMainConfidence: policy.resolved.minMainConfidence }
+      : {}),
     // Precedência (J3): `rubricQuestions: false` desliga o checklist mesmo
     // quando a spec o liga; a spec desligada também vence o default `true`.
     rubricQuestions: cfg?.rubricQuestions !== false && spec.criteria.enabled,
@@ -193,6 +235,49 @@ export function decisionJudgeSpecIdentity(cfg: DecisionJudgeConfig | undefined):
 }
 
 /**
+ * J7 — política de bandas RESOLVIDA para a config (para record/deriva da
+ * sombra). Pura; lança `JudgePolicyResolutionError` em config inválida (o
+ * pré-voo já converte em exit 3 antes de qualquer gasto).
+ */
+export function decisionJudgePolicyOf(
+  cfg: DecisionJudgeConfig | undefined,
+  opts: { policyTable?: readonly JudgePolicyRow[] } = {},
+): ResolvedJudgePolicy {
+  return resolveDecisionJudge(cfg, opts).policy;
+}
+
+/**
+ * J7 — bloco do record (`judgeDiagnostics.policy`): política resolvida +
+ * cobertura `auto` observada. Devolve `undefined` sem política (default) —
+ * o record fica idêntico ao de antes. `cfg.policy` explícito porém não
+ * aplicado (ex.: `calibrated` com as duas bandas explícitas) ainda é
+ * registrado (com `applied: false` e os avisos).
+ */
+export function decisionJudgePolicyDiagnostics(
+  cfg: DecisionJudgeConfig | undefined,
+  observed: AutoBandCoverage,
+  opts: { policyTable?: readonly JudgePolicyRow[] } = {},
+): JudgePolicyDiagnostics | undefined {
+  if (cfg?.policy === undefined || cfg.policy === 'default') return undefined;
+  const resolved = resolveDecisionJudge(cfg, opts).policy;
+  return policyDiagnosticsOf(resolved, observed);
+}
+
+/**
+ * J7 — bloco de deriva da sombra (`judgeAudit.policy`): precisão da banda
+ * `auto` medida na sombra × alvo da política. `null` quando a política não
+ * foi aplicada (sem política o record de sombra fica igual ao da J8).
+ */
+export function decisionJudgeShadowPolicy(
+  cfg: DecisionJudgeConfig | undefined,
+  autoPrecision: { n: number; correct: number; precision: number | null },
+  opts: { policyTable?: readonly JudgePolicyRow[] } = {},
+): JudgeAuditPolicy | null {
+  if (cfg?.policy === undefined || cfg.policy === 'default') return null;
+  return judgeAuditPolicyOf(resolveDecisionJudge(cfg, opts).policy, autoPrecision);
+}
+
+/**
  * Texto do contrato PINADO no record (`judgeDiagnostics.contract`): a escala
  * tipada + o modelo de decisão EFETIVO + bandas + decomposição da rubrica. O
  * pin dos juízes só lista o painel LLM (`judgeModelIds`); sem o modelo de
@@ -201,9 +286,12 @@ export function decisionJudgeSpecIdentity(cfg: DecisionJudgeConfig | undefined):
  */
 export function decisionJudgeContractText(cfg: DecisionJudgeConfig | undefined): string {
   const dj = resolveDecisionJudge(cfg);
+  // Com auto desligado pela política (`auto = AUTO_OFF`), o texto diz
+  // "desligado" em vez do sentinela 1.01; sem política o texto é o de antes.
+  const autoText = dj.policy.autoDisabled ? 'desligado' : String(dj.auto);
   const baseSemJuri =
     `${dj.judgeSpec.contractText}\n` +
-    `Modelo de decisão: ${dj.decisionModelId} · bandas auto ${dj.auto} / hitl ${dj.hitl} · ` +
+    `Modelo de decisão: ${dj.decisionModelId} · bandas auto ${autoText} / hitl ${dj.hitl} · ` +
     `rubrica decomposta: ${dj.rubricQuestions ? 'sim' : 'não'}.`;
   // J6: sem júri o texto (e o hash) ficam iguais aos de `main`; com júri, o
   // painel (na ordem configurada — o primeiro é o principal) e a agregação
@@ -214,8 +302,14 @@ export function decisionJudgeContractText(cfg: DecisionJudgeConfig | undefined):
   // `builtin@1` (embutida) mantém o TEXTO E O HASH de `main` (trava da J1).
   // Qualquer outra spec (inclusive um arquivo que copie builtin@1) é outra
   // origem: o texto pina id e hash da definição (J3 item 7 e cenário 5).
-  if (dj.specEmbedded) return base;
-  return `${base}\nDefinição do juiz: ${dj.specIdentity.id} (hash ${dj.specIdentity.hash}).`;
+  const baseComSpec = dj.specEmbedded
+    ? base
+    : `${base}\nDefinição do juiz: ${dj.specIdentity.id} (hash ${dj.specIdentity.hash}).`;
+  // J7 — a política resolvida entra no contrato (hash muda com qualquer campo
+  // dela, com as bandas efetivas e com overrides explícitos). Sem política,
+  // a cláusula é `null` e o texto/hash são os de antes (trava da J1).
+  const clausula = policyContractClause(dj.policy);
+  return clausula ? `${baseComSpec}\n${clausula}` : baseComSpec;
 }
 
 /**
@@ -240,13 +334,43 @@ export interface DecisionJudgePlan {
   criteriaUsed: number;
   /** Pior caso de perguntas por célula: perguntas do veredito + critérios efetivos. */
   neededQuestions: number;
+  /** J7 — política de bandas resolvida (bandas efetivas, alvo e avisos). */
+  policy: {
+    source: 'default' | 'calibrated' | 'policy';
+    applied: boolean;
+    model: string;
+    specId: string;
+    specHash: string;
+    aggregation: JudgePolicyAggregation;
+    /** Limiar auto efetivo (`null` = desligado). */
+    auto: number | null;
+    autoDisabled: boolean;
+    hitl: number;
+    minMainConfidence?: number;
+    targetPrecision: number | null;
+    delta: number | null;
+    n: number | null;
+    benchHash: string | null;
+    fittedAt: string | null;
+    policyHash: string | null;
+    overridden: ('autoBand' | 'hitlBand')[];
+    warnings: string[];
+  };
+  /** J7 — avisos do plano (ex.: banda explícita venceu a política — cenário 7). */
+  warnings: string[];
+  /** J7 — confiança mínima do membro principal no júri (da política), quando houver. */
+  minMainConfidence?: number;
 }
 
 export function decisionJudgePlan(
   cfg: DecisionJudgeConfig | undefined,
-  opts: { stages?: readonly StageSpec[]; hasGenerated?: boolean } = {},
+  opts: {
+    stages?: readonly StageSpec[];
+    hasGenerated?: boolean;
+    policyTable?: readonly JudgePolicyRow[];
+  } = {},
 ): DecisionJudgePlan {
-  const dj = resolveDecisionJudge(cfg);
+  const dj = resolveDecisionJudge(cfg, opts.policyTable ? { policyTable: opts.policyTable } : {});
   const js = dj.judgeSpec;
   const stages = opts.stages ?? [];
   const hasGenerated = opts.hasGenerated ?? stages.length === 0;
@@ -269,6 +393,28 @@ export function decisionJudgePlan(
     criteriaMax: js.criteria.max,
     criteriaUsed,
     neededQuestions: verdictQuestions + criteriaUsed,
+    policy: {
+      source: dj.policy.source,
+      applied: dj.policy.applied,
+      model: dj.policy.model,
+      specId: dj.policy.specId,
+      specHash: dj.policy.specHash,
+      aggregation: dj.policy.aggregation,
+      auto: dj.policy.autoDisabled ? null : dj.policy.auto,
+      autoDisabled: dj.policy.autoDisabled,
+      hitl: dj.policy.hitl,
+      ...(dj.policy.minMainConfidence !== undefined ? { minMainConfidence: dj.policy.minMainConfidence } : {}),
+      targetPrecision: dj.policy.targetPrecision,
+      delta: dj.policy.delta,
+      n: dj.policy.n,
+      benchHash: dj.policy.benchHash,
+      fittedAt: dj.policy.fittedAt,
+      policyHash: dj.policy.policyHash,
+      overridden: [...dj.policy.overridden],
+      warnings: [...dj.policy.warnings],
+    },
+    warnings: [...dj.policy.warnings],
+    ...(dj.minMainConfidence !== undefined ? { minMainConfidence: dj.minMainConfidence } : {}),
   };
 }
 
@@ -781,7 +927,16 @@ async function judgeCellsDecision(params: {
           ...(membro.failure ? { failure: membro.failure } : {}),
         });
       }
-      const agregado = aggregateJury(votes, dj.aggregation);
+      // J7 — confiança mínima do membro principal (política calibrada): o
+      // principal é `panel[0]`; se ele saiu (LGPD/omissão) ou não votou, a
+      // confiança é ausente ⇒ abaixo do mínimo (conservador).
+      const chamadaPrincipal = porModelo.get(dj.decisionModelId);
+      const agregado = aggregateJury(votes, dj.aggregation, {
+        ...(dj.minMainConfidence !== undefined ? { minMainConfidence: dj.minMainConfidence } : {}),
+        ...(chamadaPrincipal?.cell.confidence !== undefined
+          ? { mainConfidence: chamadaPrincipal.cell.confidence }
+          : {}),
+      });
       cells[r.contestantId] = juryCellFromAggregate(agregado, members, effectiveJury.removed);
     });
     return cells;
@@ -998,6 +1153,30 @@ export async function judgeStageReferenceDecision(
     }
     return done();
   }
+}
+
+/**
+ * J8 — sombra no modo `judge-only`: chama o juiz de decisão (ou o júri) com a
+ * referência igual ao RÓTULO ESPERADO e devolve as células DECLARADAS, SEM
+ * escalar ao painel LLM (`judgeModelIds: []`). Quem chama compara o veredito
+ * declarado com `matchExpected`; a sombra nunca altera o julgamento real.
+ *
+ * O cenário chega com `expected`: a cópia enviada ao juiz perde `expected` e
+ * `labelSet` (o juiz não pode ver o gabarito) e ganha `reference` = o rótulo.
+ */
+export async function judgeStageShadowJudgeOnly(
+  opts: Omit<JudgeStageReferenceParams, 'judgeModelIds'> & { decisionJudge?: DecisionJudgeConfig },
+): Promise<DecisionReferenceJudgeResult> {
+  if (opts.stage.expected === undefined) {
+    throw new Error('Sombra judge-only exige cenário com expected (nunca chamada sem rótulo).');
+  }
+  const semRotulo: StageSpec = {
+    ...opts.stage,
+    expected: undefined,
+    labelSet: undefined,
+    reference: expectedReferenceText(opts.stage.expected),
+  };
+  return judgeStageReferenceDecision({ ...opts, stage: semRotulo, judgeModelIds: [] });
 }
 
 // ---------------------------------------------------------------------------
@@ -1355,7 +1534,15 @@ export async function judgeDuelOrderDecision(params: {
     const votes: JuryVote<DecisionDuelOrderValue['winner']>[] = results.map((r) =>
       r.ok ? { verdict: r.mapped } : { failure: r.error.kind },
     );
-    const agregado = aggregateJury(votes, dj.aggregation);
+    // J7 — confiança mínima do membro principal (o `panel[0]` efetivo).
+    const idxPrincipal = membros.indexOf(dj.decisionModelId);
+    const principal = idxPrincipal >= 0 ? results[idxPrincipal] : undefined;
+    const agregado = aggregateJury(votes, dj.aggregation, {
+      ...(dj.minMainConfidence !== undefined ? { minMainConfidence: dj.minMainConfidence } : {}),
+      ...(principal && principal.ok && principal.apiConfidence !== undefined
+        ? { mainConfidence: principal.apiConfidence }
+        : {}),
+    });
     const finish = results.map((r) => (r.ok ? r.finish : undefined)).find((f): f is JudgeCallFinish => !!f);
     const chamadas = membros.length;
     const notaRemovidos =

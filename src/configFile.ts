@@ -32,7 +32,12 @@ import { JUDGE_ENGINES, judgeEngineValueMessage } from './engine/judgeEngine.js'
 import { juryAggregationSchema, juryPanelSchema } from './engine/judgeJury.js';
 // J3 — definição versionada do juiz (`judging.decision.spec`): schema de
 // referência reaproveitado do módulo puro (validação semântica + caminhos).
-import { judgeSpecRefArenaSchema, judgeSpecRefRunSchema } from './engine/judgeSpec/index.js';
+import {
+  judgePolicyRefArenaSchema,
+  judgePolicyRefRunSchema,
+  judgeSpecRefArenaSchema,
+  judgeSpecRefRunSchema,
+} from './engine/judgeSpec/index.js';
 import {
   MAX_SCENARIOS_MAX,
   MAX_SCENARIOS_MIN,
@@ -43,16 +48,29 @@ import {
   stageCountMessage,
   type StageCountIssue,
 } from './engine/stageCount.js';
-import { TRAINING_DEFAULT_STAGES } from './engine/trainingPolicy.js';
+import {
+  CANDIDATES_PER_ITERATION,
+  TRAINING_DEFAULT_STAGES,
+  candidatesPerIterationIssue,
+} from './engine/trainingPolicy.js';
 // E2 — paradas pré-registradas (`sampling.looks`/`spending`): schema e recusa
 // de modo único (compare/vary ainda não têm parada — E6).
 import {
-  SAMPLING_TRAINING_ONLY_CODE,
-  SAMPLING_TRAINING_ONLY_MESSAGE,
   looksSchema,
-  samplingTrainingOnlyIssues,
+  samplingConfigIssue,
   spendingSchema,
 } from './engine/training/sequentialPolicy.js';
+// E4 — repetições por cenário em train/vary (`sampling.repeats`): schema e
+// recusa compare/agente únicos em src/engine/repeats.ts.
+import { samplingRepeatsConfigIssue, samplingRepeatsSchema } from './engine/repeats.js';
+// E1 — perfil de rigor e ganho-alvo (`rigor`, `sampling.targetDeltaPp`): schema
+// único no módulo puro do planejador.
+import { rigorProfileSchema, targetDeltaPpSchema } from './engine/rigor.js';
+// D4 — holdout pinado/por data: validação pura em src/engine/holdoutPlan.ts.
+import { holdoutArenaIssue } from './engine/holdoutPlan.js';
+// E5 — ouro parcial (PPI++): `sampling.estimator` (compare/vary; train recusa)
+// e a isenção da âncora acima de 50 SÓ com `ppi`.
+import { estimatorIssue, filterAnchorIssuesForPpi } from './engine/ppi.js';
 import type { PromptContracts } from './engine/contracts.js';
 import {
   FEATURE_PENDING_CODE,
@@ -100,7 +118,31 @@ export type ArenaAgentConfigFormat = (typeof ARENA_AGENT_CONFIG_FORMATS)[number]
  * training) e a J3, `agent-docs/judge.md` (judging.decision) — e cada uma
  * acrescenta o próprio arquivo aqui (receita de liberação em featureGate.ts).
  */
-export const CONFIG_DOC_ANNEXES: readonly string[] = ['agent-docs/judge.md', 'agent-docs/rigor.md'];
+export const CONFIG_DOC_ANNEXES: readonly string[] = [
+  // P4 — alocação adaptativa de técnicas (`training.candidates.allocation` /
+  // `techniqueStats`): anexo próprio (`rigor.md` está no teto de 20 KiB).
+  'agent-docs/allocation.md',
+  'agent-docs/judge.md',
+  // J8 — sombra do juiz (auditoria contínua): anexo próprio (`judge.md` fica
+  // com espaço para J7; o teto de 20 KiB por agent-doc continua valendo).
+  'agent-docs/judge-audit.md',
+  // J7 — bandas calibradas por modelo/definição (`judging.decision.policy`) e
+  // `judge bench fit`: anexo próprio para manter `judge.md` abaixo de 20 KiB.
+  'agent-docs/judge-policy.md',
+  'agent-docs/rigor.md',
+  // D4 — holdout pinado/livro-razão/split por data (anexo próprio: `rigor.md`
+  // está no teto de 20 KiB com D2/F3/E2/E3).
+  'agent-docs/holdout.md',
+  // E1 — perfis de rigor e planejador (`rigor`, `sampling.targetDeltaPp`):
+  // anexo próprio para não estourar o teto do `rigor.md`.
+  'agent-docs/rigor-profiles.md',
+  // E6 — incerteza e parada em compare/vary (`runs show`/`runs winner`
+  // --require-separation): anexo próprio (não cresce `rigor.md`, no teto).
+  'agent-docs/uncertainty.md',
+  // E5 — ouro parcial (`sampling.estimator: 'ppi'`, PPI++): anexo próprio
+  // (`rigor.md` está no teto de 20 KiB).
+  'agent-docs/ppi.md',
+];
 
 /** `format` é de um arquivo de config de AGENTE (qualquer versão aceita)? */
 export function isArenaAgentConfigFormat(format: unknown): format is ArenaAgentConfigFormat {
@@ -139,6 +181,12 @@ export interface ArenaConfigScenario {
    * `expected` é rótulo curto (≤5 palavras) — sem ele o arquivo é recusado.
    */
   labelSet?: string[];
+  /**
+   * D4 — data ISO-8601 do caso real (espelho do item da biblioteca). O split
+   * por data (`training.holdout.by: 'date'`) usa este campo; cenário sem data
+   * recusa o split por data com os ids.
+   */
+  observedAt?: string;
 }
 
 /**
@@ -209,9 +257,9 @@ export interface ArenaConfigFile {
     datagen?: ReasoningLevel;
   };
   // ── F2: campos RESERVADOS (opcionais; recusados até a task dona liberar) ──
-  /** Perfil de rigor (F2 reservado; E1). */
+  /** Perfil de rigor (E1): `rapido` | `padrao` | `rigoroso` | `exaustivo`. */
   rigor?: RigorProfile;
-  /** Amostragem/paradas (F2 reservado; D2/E1/E2/E4/E5). */
+  /** Amostragem/paradas (D2/E1/E2/E4/E5). */
   sampling?: SamplingConfig;
   variation?: {
     optimize?: boolean; // default true
@@ -242,7 +290,7 @@ export interface ArenaConfigFile {
     duels?: boolean;
     /** Aceito aqui por compat; o lugar canônico é a raiz do arquivo. */
     finalists?: number; // int 0..12
-    /** Candidatos do treino (F2 reservado; E3/P1/P2/P4). */
+    /** Candidatos do treino: `sources` (P1/P2), `perIteration` (E3), `allocation`/`techniqueStats` (P4). */
     candidates?: TrainingCandidatesConfig;
     /** Holdout pinado (F2 reservado; D4). */
     holdout?: HoldoutPlanConfig;
@@ -277,12 +325,12 @@ export interface ArenaConfigFile {
       aggregation?: 'unanimous' | 'majority';
       /** Definição versionada do juiz (J3). */
       spec?: JudgeSpecRef;
-      // ── F2: campos RESERVADOS (opcionais; recusados até a task dona liberar) ──
-      /** Política de bandas calibradas (J7). */
+      // ── J7: política de bandas calibradas (liberada) ──
+      /** Política de bandas: `default` | `calibrated` | `{ path }` | objeto `judge-bench-policy@1` (J7). */
       policy?: JudgePolicyRef;
-      /** Sombra do juiz (J8). */
+      /** Sombra do juiz: `off` (default), `judge-only` ou `pipeline` (J8). */
       shadow?: 'off' | 'judge-only' | 'pipeline';
-      /** Fração de células na sombra, 0..1 (J8). */
+      /** Fração de células na sombra, 0..1 (default 1; J8). */
       shadowRate?: number;
     };
   };
@@ -418,6 +466,8 @@ export interface ArenaAgentConfigFile {
       aggregation?: 'unanimous' | 'majority';
       /** J3: definição versionada do juiz. */
       spec?: JudgeSpecRef;
+      /** J7: política de bandas (`default` | `calibrated` | objeto `judge-bench-policy@1` inline). */
+      policy?: JudgePolicyRef;
     };
   };
   duels?: boolean;
@@ -462,6 +512,8 @@ const scenarioSchema = z.object({
     .min(1, 'labelSet não pode ser vazio')
     .max(200, 'labelSet não pode passar de 200 rótulos')
     .optional(),
+  // D4 — data do caso real (split `training.holdout.by: 'date'`).
+  observedAt: z.string('observedAt deve ser texto').optional(),
 });
 
 // Referencia a biblioteca de cenarios persistente (`scenarios.from: 'library'`).
@@ -502,10 +554,73 @@ const samplingSchema = z.object(
       .min(MAX_SCENARIOS_MIN, `sampling.maxScenarios deve ser ao menos ${MAX_SCENARIOS_MIN}`)
       .max(MAX_SCENARIOS_MAX, `sampling.maxScenarios não pode passar de ${MAX_SCENARIOS_MAX}`)
       .optional(),
+    // E1: ganho-alvo em p.p. (1..50) — vence o alvo do perfil de rigor. O
+    // planejador (`src/engine/rigor.ts`) traduz perfil+alvo em cenários/paradas.
+    targetDeltaPp: targetDeltaPpSchema.optional(),
     looks: looksSchema.optional(),
     spending: spendingSchema.optional(),
+    repeats: samplingRepeatsSchema.optional(),
+    estimator: z
+      .enum(['classic', 'ppi'], "sampling.estimator deve ser 'classic' ou 'ppi'")
+      .optional(),
   },
-  'sampling deve ser um objeto com { maxScenarios?, looks?, spending? }',
+  'sampling deve ser um objeto com { maxScenarios?, targetDeltaPp?, looks?, spending?, repeats?, estimator? }',
+);
+
+// D4 — `training.holdout` (F2 liberado): split pinado/por data e livro-razão.
+const holdoutPlanSchema = z.object(
+  {
+    pinned: z.boolean('pinned deve ser boolean').optional(),
+    by: z.enum(['hash', 'date'], "by deve ser 'hash' ou 'date'").optional(),
+    maxLooks: z
+      .number('maxLooks deve ser número inteiro')
+      .int('maxLooks deve ser número inteiro')
+      .min(1, 'maxLooks deve ser ao menos 1')
+      .max(100, 'maxLooks não pode passar de 100')
+      .optional(),
+    strict: z.boolean('strict deve ser boolean').optional(),
+  },
+  'holdout deve ser um objeto com { pinned?, by?, maxLooks?, strict? }',
+);
+
+// P1/P2 — `training.candidates.sources` (F2 liberado): fontes de candidatos do
+// treino. `techniques` é o default de hoje; `demos` (P1) e `failures` (P2) são
+// opt-in. E3 liberou `perIteration` (1..24; >6 exige a corrida ligada —
+// `sampling.looks` ≠ 'off', regra em `candidatesPerIterationIssue`).
+// P4 liberou `allocation` (`'rotation'` default | `'adaptive'`, Thompson com
+// exploração mínima) e `techniqueStats` (`{ path }`, estado opcional entre
+// sessões por chave modelo+perfil; ver `agent-docs/allocation.md`).
+const trainingCandidatesSchema = z.object(
+  {
+    perIteration: z
+      .number('perIteration deve ser número inteiro')
+      .int('perIteration deve ser número inteiro')
+      .min(CANDIDATES_PER_ITERATION.min, `deve ser ao menos ${CANDIDATES_PER_ITERATION.min}`)
+      .max(CANDIDATES_PER_ITERATION.max, `não pode passar de ${CANDIDATES_PER_ITERATION.max}`)
+      .optional(),
+    sources: z
+      .array(
+        z.enum(
+          ['techniques', 'demos', 'failures'],
+          "cada fonte deve ser 'techniques', 'demos' ou 'failures'",
+        ),
+        'sources deve ser uma lista de fontes de candidatos',
+      )
+      .min(1, 'sources precisa de ao menos 1 fonte')
+      .optional(),
+    allocation: z
+      .enum(['rotation', 'adaptive'], "allocation deve ser 'rotation' ou 'adaptive'")
+      .optional(),
+    techniqueStats: z
+      .object(
+        {
+          path: z.string('techniqueStats.path deve ser texto').min(1, 'techniqueStats.path não pode ser vazio'),
+        },
+        'techniqueStats deve ser { path }',
+      )
+      .optional(),
+  },
+  'candidates deve ser um objeto { perIteration?, sources?, allocation?, techniqueStats? }',
 );
 
 // Fonte única (IMPL-011): neverBreak/placeholders/minLengthRatio + judgeDiff/canaries.
@@ -609,6 +724,11 @@ export const arenaConfigSchema = z
         )
         .optional(),
       models: modelsSchema,
+      // E1: perfil de rigor (`rapido` | `padrao` | `rigoroso` | `exaustivo`).
+      // Ausente = nada muda (comportamento de `main`); com ele o planejador
+      // (`src/engine/rigor.ts`) resolve cenários/paradas/juiz e a chance de o
+      // ganho-alvo sair validado.
+      rigor: rigorProfileSchema.optional(),
       // D2: teto de cenários ancorados (51..5000). O teto sintético segue 50.
       sampling: samplingSchema.optional(),
       effort: z
@@ -684,6 +804,10 @@ export const arenaConfigSchema = z
             // Compat: `duels`/`finalists` valem para todos os modos e moram na
             // raiz; aceitos aqui para não invalidar arquivos antigos.
             duels: z.boolean('deve ser boolean').optional(),
+            // P1/P2 — fontes de candidatos do treino (`techniques` default | `demos` | `failures`).
+            candidates: trainingCandidatesSchema.optional(),
+            // D4 — holdout pinado / por data / livro-razão (F2 liberado).
+            holdout: holdoutPlanSchema.optional(),
       repeats: z.union([z.literal(1), z.literal(2), z.literal(3)], 'deve ser 1, 2 ou 3').optional(),
             finalists: z
               .number('deve ser número inteiro')
@@ -728,6 +852,19 @@ export const arenaConfigSchema = z
                   // J3: definição versionada do juiz — nome embutido, { path }
                   // (lido pelo CLI) ou objeto judge-spec@1 inline.
                   spec: judgeSpecRefArenaSchema.optional(),
+                  // J7: política de bandas — `default` | `calibrated` | { path }
+                  // (lido pelo CLI) | objeto judge-bench-policy@1 inline.
+                  policy: judgePolicyRefArenaSchema.optional(),
+                  // J8: sombra do juiz (off default | judge-only | pipeline) e
+                  // taxa 0..1 (default 1) — auditoria contínua, nunca no placar.
+                  shadow: z
+                    .enum(['off', 'judge-only', 'pipeline'], "deve ser 'off', 'judge-only' ou 'pipeline'")
+                    .optional(),
+                  shadowRate: z
+                    .number('deve ser número')
+                    .min(0, 'mínimo 0')
+                    .max(1, 'máximo 1')
+                    .optional(),
                 },
                 'judging.decision deve ser um objeto',
               )
@@ -936,6 +1073,8 @@ export function parseArenaConfig(
       pending?: PendingFeatureIssue[];
       /** D2 — recusas de teto/âncora de cenários (código estável + ids). */
       stageIssues?: StageCountIssue[];
+      /** D4 — recusa de `training.holdout` com os ids envolvidos (pinar/data). */
+      holdoutIds?: string[];
       /** D2 — sugestão de correção para o envelope do CLI/MCP. */
       hint?: string;
     } {
@@ -968,12 +1107,62 @@ export function parseArenaConfig(
   if (!result.success) return { ok: false, error: descreverIssues(result.error) };
   // E2: `sampling.looks`/`spending` são do gate sequencial do treino; em
   // compare/vary ainda não há parada — recusar é melhor que engolir o campo.
-  if (samplingTrainingOnlyIssues(result.data.mode, result.data.sampling)) {
+  const samplingIssue = samplingConfigIssue(result.data.mode, result.data.sampling);
+  if (samplingIssue) {
     return {
       ok: false,
-      error: SAMPLING_TRAINING_ONLY_MESSAGE,
-      code: SAMPLING_TRAINING_ONLY_CODE,
-      hint: 'Remova `sampling.looks`/`sampling.spending` para compare/vary; no treino eles ligam o gate sequencial.',
+      error: samplingIssue.message,
+      code: samplingIssue.code,
+      ...(samplingIssue.hint ? { hint: samplingIssue.hint } : {}),
+    };
+  }
+  // E5 — `sampling.estimator: 'ppi'` só em compare/vary; no treino o gate usa
+  // só itens com ouro (a clássica). Recusa ANTES do zod-extra para o `code`
+  // estável (`config.estimator_training_only`, exit 3).
+  const estimatorErr = estimatorIssue(result.data.mode, result.data.sampling);
+  if (estimatorErr) {
+    return { ok: false, error: estimatorErr.message, code: estimatorErr.code, hint: estimatorErr.hint };
+  }
+  // E4 — `sampling.repeats`: só em train/vary; no compare é recusado citando
+  // o `repeats` (1..3) que já existe lá. Os dois juntos nunca valem.
+  const repeatsIssue = samplingRepeatsConfigIssue({
+    mode: result.data.mode,
+    repeats: result.data.sampling?.repeats,
+  });
+  if (repeatsIssue) {
+    return {
+      ok: false,
+      error: repeatsIssue.message,
+      code: repeatsIssue.code,
+      hint: repeatsIssue.hint,
+    };
+  }
+  // E3: `training.candidates.perIteration` acima de 6 só com a corrida ligada
+  // (portão de evidência + `sampling.looks` ≠ 'off'); sem `looks`, a corrida
+  // usa `'auto'`. A faixa 1..24 é do zod; a regra semântica é a mesma do
+  // RunConfig cru (`candidatesPerIterationIssue`).
+  const candidatesIssue = candidatesPerIterationIssue(
+    result.data.mode,
+    result.data.training?.candidates,
+    result.data.sampling,
+  );
+  if (candidatesIssue) {
+    return {
+      ok: false,
+      error: candidatesIssue.message,
+      code: candidatesIssue.code,
+      ...(candidatesIssue.hint ? { hint: candidatesIssue.hint } : {}),
+    };
+  }
+  // D4 — `training.holdout`: só no treino; pinned/by:'date' exigem cenários com
+  // id/data (biblioteca adia a checagem para `resolveArenaLibrary`).
+  const holdoutIssue = holdoutArenaIssue(result.data);
+  if (holdoutIssue) {
+    return {
+      ok: false,
+      error: holdoutIssue.message,
+      code: holdoutIssue.code,
+      ...(holdoutIssue.ids.length ? { holdoutIds: holdoutIssue.ids } : {}),
     };
   }
   // LGPD (IMPL-042): dado pessoal de aparência real BLOQUEIA a importação com
@@ -986,10 +1175,16 @@ export function parseArenaConfig(
   // D2 — teto por origem e âncora obrigatória acima de 50, com os ids do
   // arquivo. Vale para lista inline e `scenarios.sample`; a seleção da
   // biblioteca é checada depois de resolvida (`resolveArenaLibrary`).
-  const stageIssues = arenaStageCountIssues(result.data, {
-    defaultStages: 5,
-    trainingDefaultStages: TRAINING_DEFAULT_STAGES,
-  });
+  // E5 — com `sampling.estimator: 'ppi'` a âncora acima de 50 cai (itens sem
+  // ouro são julgados contra gabarito de IA); os tetos continuam.
+  const stageIssues = filterAnchorIssuesForPpi(
+    result.data.mode,
+    result.data.sampling,
+    arenaStageCountIssues(result.data, {
+      defaultStages: 5,
+      trainingDefaultStages: TRAINING_DEFAULT_STAGES,
+    }),
+  );
   if (stageIssues.length > 0) {
     return {
       ok: false,
@@ -1289,6 +1484,18 @@ const arenaAgentConfigSchema = z
                   // J3: definição versionada do juiz (objeto judge-spec@1 ou
                   // nome embutido; `{ path }` é lido pelo CLI, não pelo loader do agente).
                   spec: judgeSpecRefRunSchema.optional(),
+                  // J7: política de bandas — objeto inline (o loader do agente
+                  // não lê arquivo; `{ path }` é resolvido pelo CLI).
+                  policy: judgePolicyRefRunSchema.optional(),
+                  // J8: sombra do juiz (auditoria contínua; mesma forma do arena).
+                  shadow: z
+                    .enum(['off', 'judge-only', 'pipeline'], "deve ser 'off', 'judge-only' ou 'pipeline'")
+                    .optional(),
+                  shadowRate: z
+                    .number('deve ser número')
+                    .min(0, 'mínimo 0')
+                    .max(1, 'máximo 1')
+                    .optional(),
                 },
                 'judging.decision deve ser um objeto',
               )

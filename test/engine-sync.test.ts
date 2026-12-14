@@ -103,14 +103,41 @@ const CLASSIFICACAO: Record<string, 'shim' | 'mirror' | 'web-only'> = {
   // dos membros, perfis de limite de perguntas e `aggregateJury`, fonte única
   // em src/engine/judgeJury.ts.
   judgeJury: 'shim',
+  // J8: sombra do juiz — amostragem por hash, comparação com o rótulo,
+  // Wilson, AC2 de Gwet e agregado da auditoria, fonte única em
+  // src/engine/judgeShadow.ts.
+  judgeShadow: 'shim',
   // F4: costuras do treinador (tipos, registro de fontes/políticas, visão de
   // seleção/gate, fonte `techniques` e política `fixed-n`) — fonte única em
   // src/engine/training/; o web re-exporta o barrel.
   training: 'shim',
+  // E1: perfis de rigor e planejador (`rigor.ts`): tabela, simulação F1 e
+  // P(validar) — fonte única em src/engine/rigor.ts.
+  rigor: 'shim',
   // D3: sidecar de runs grandes (formato `run-responses@1`, strip/reidratação,
   // hashes e validação) — fonte única em src/engine/runSidecar.ts; os seams de
   // armazenamento (arquivo/IndexedDB) ficam nos mirrors de storage.
   runSidecar: 'shim',
+  // D4: plano de holdout (split pinado por data, quase-duplicatas de fronteira,
+  // livro-razão e p exigido do strict) — fonte única em src/engine/holdoutPlan.ts.
+  holdoutPlan: 'shim',
+  // E4: repetições por cenário em train/vary — plano (`sampling.repeats`/
+  // `'auto'` pelo ruído da F3 e custo) e agregação das reps (média por cenário +
+  // `verdictsByRep` na forma do agente), fonte única em src/engine/repeats.ts.
+  repeats: 'shim',
+  // E6: incerteza e parada em compare/vary — IC95 por competidor (cenário como
+  // unidade), líder × rivais com max-T bilateral, tieGroup/separated, P(melhor)
+  // por bootstrap pareado e futilidade no teto, fonte única em
+  // src/engine/uncertainty.ts (CLI, relatório e SPA usam o MESMO texto).
+  uncertainty: 'shim',
+  // E5: estimador com ouro parcial (PPI++): λ, nota corrigida, diferença
+  // pareada e bootstrap pareado por cenário + bloco `ppi` do record — fonte
+  // única em src/engine/ppi.ts.
+  ppi: 'shim',
+  // D6: política de retomada de sessão (`session-resume@1`): estado, recusas
+  // (concluída/legado/contrato do juiz), teto da continuação — fonte única em
+  // src/engine/sessionResume.ts.
+  sessionResume: 'shim',
   // Pares mantidos à mão (seams diferentes). Ao mudar UM lado, mude o outro.
   configFile: 'mirror',
   duels: 'mirror', // a MATEMÁTICA é compartilhada via src/engine/duelCore.ts (src lê dossiê de agente do disco)
@@ -148,8 +175,15 @@ const CANONICO_EM: Record<string, string> = {
   blockPolicy: 'engine/blockPolicy',
   judgeSpec: 'engine/judgeSpec/index',
   judgeJury: 'engine/judgeJury',
+  judgeShadow: 'engine/judgeShadow',
   training: 'engine/training/index',
+  rigor: 'engine/rigor',
   runSidecar: 'engine/runSidecar',
+  holdoutPlan: 'engine/holdoutPlan',
+  repeats: 'engine/repeats',
+  ppi: 'engine/ppi',
+  uncertainty: 'engine/uncertainty',
+  sessionResume: 'engine/sessionResume',
 };
 
 /**

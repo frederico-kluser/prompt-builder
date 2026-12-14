@@ -7,3 +7,5 @@ export * from './build.js';
 export * from './looks.js';
 export * from './estimate.js';
 export * from './run.js';
+export * from './campaign.js';
+export * from './analysis.js';

@@ -13,7 +13,7 @@
 // ⚠️ PURO: sem node:fs, sem fetch. Persistência é problema de quem chama.
 
 import { z } from 'zod';
-import type { StageSpec } from '../types.js';
+import type { LibraryGoldSampling, StageSpec } from '../types.js';
 import { labelSetIssue, type ExpectedSpec } from './groundTruth.js';
 import { contentHash as jcsSha256 } from './hash.js';
 
@@ -200,6 +200,33 @@ export interface LibraryProfile {
   scenarioRules?: ScenarioRules;
   /** Matriz de cobertura alvo (F1.5) — o datagen ganha alvo de preenchimento. */
   coverageTargets?: CoverageTargets;
+  /**
+   * E5 — origem do OURO do perfil (itens com `expected`): `'random'` = sorteio
+   * gravado em `goldSample` (`library gold sample`); `'convenience'` = itens
+   * rotulados à mão. Só `'random'` habilita o estimador PPI++ (o orquestrador
+   * confere que os itens com ouro são exatamente os sorteados na seleção).
+   */
+  goldSampling?: LibraryGoldSampling;
+  /** E5 — sorteio determinístico do ouro (`library gold sample -n N --seed S`). */
+  goldSample?: LibraryGoldSample;
+}
+
+/**
+ * E5 — sorteio do ouro gravado no perfil: quais ids foram sorteados para
+ * rotular (n de N), com que seed e quando. `library gold sample` sempre grava
+ * `sampling: 'random'`; o estimador confere o sorteio contra os itens com
+ * `expected` da seleção.
+ */
+export interface LibraryGoldSample {
+  sampling: 'random';
+  /** Quantos ids foram sorteados (n). */
+  n: number;
+  /** Seed determinística usada no sorteio. */
+  seed: number;
+  /** Ids sorteados, em ordem canônica (lexicográfica). */
+  ids: string[];
+  /** Quando o sorteio foi feito (ISO-8601). */
+  drawnAt: string;
 }
 
 /** Regras de geração de cenários POR PERFIL/PROMPT, com grounding (F1.3). */

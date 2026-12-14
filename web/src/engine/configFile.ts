@@ -25,7 +25,7 @@ import { JUDGE_ENGINES, judgeEngineValueMessage } from '../../../src/engine/judg
 import { juryAggregationSchema, juryPanelSchema } from '../../../src/engine/judgeJury.js';
 // J3 — definição versionada do juiz: schema de referência do módulo puro
 // (aceita nome embutido, `{ path }` e objeto inline; a SPA aplica só o objeto).
-import { judgeSpecRefArenaSchema } from '../../../src/engine/judgeSpec/index.js';
+import { judgePolicyRefArenaSchema, judgeSpecRefArenaSchema } from '../../../src/engine/judgeSpec/index.js';
 // D2/W1 — teto por origem/coerência, amostragem da biblioteca e limite da aba:
 // fonte única em src/engine/stageCount.ts. Acima de `SPA_STAGE_COUNT_MAX` (200,
 // medido na W1) o config continua válido para o CLI; o formulário recomenda o
@@ -42,7 +42,28 @@ import {
   stageCountMessage,
   spaStageLimitMessage,
 } from '../../../src/engine/stageCount.js';
-import { TRAINING_DEFAULT_STAGES } from '../../../src/engine/trainingPolicy.js';
+import {
+  CANDIDATES_PER_ITERATION,
+  TRAINING_DEFAULT_STAGES,
+  candidatesPerIterationIssue,
+} from '../../../src/engine/trainingPolicy.js';
+// E2 — paradas pré-registradas (`sampling.looks`/`spending`): schema e recusa
+// de modo única em src/engine/training/sequentialPolicy.ts (mesma do Node).
+import {
+  looksSchema,
+  samplingConfigIssue,
+  spendingSchema,
+} from '../../../src/engine/training/sequentialPolicy.js';
+// E4 — `sampling.repeats`: schema e recusa compare/agente únicos em
+// src/engine/repeats.ts (mesma do Node).
+import { samplingRepeatsConfigIssue, samplingRepeatsSchema } from '../../../src/engine/repeats.js';
+// E1 — perfil de rigor e ganho-alvo (`rigor`, `sampling.targetDeltaPp`).
+import { rigorProfileSchema, targetDeltaPpSchema } from '../../../src/engine/rigor.js';
+// D4 — holdout pinado/por data: validação pura em src/engine/holdoutPlan.ts.
+import { holdoutArenaIssue } from './holdoutPlan';
+// E5 — ouro parcial (PPI++): `sampling.estimator` (compare/vary; train recusa)
+// e a isenção da âncora acima de 50 SÓ com `ppi` (mesma fonte do Node).
+import { estimatorIssue, filterAnchorIssuesForPpi } from '../../../src/engine/ppi.js';
 import type { PromptContracts } from '../../../src/engine/contracts.js';
 import {
   FEATURE_PENDING_CODE,
@@ -112,7 +133,7 @@ export interface ArenaConfigFile {
    * Aplicado pelo CLI; a SPA avisa no import e gera só pt-BR.
    */
   languages?: string[];
-  /** Nº de cenários (1..5000; a SPA recusa >50 até a W1). */
+  /** Nº de cenários (1..5000; acima de `SPA_STAGE_COUNT_MAX` a SPA recomenda o terminal). */
   stages?: number;
   /** Cenários pinados (viram scenarioSeed) OU referência à biblioteca (F1). */
   scenarios?: ArenaConfigScenario[] | ArenaConfigLibraryRef;
@@ -145,9 +166,9 @@ export interface ArenaConfigFile {
     datagen?: ReasoningLevel;
   };
   // ── F2: campos RESERVADOS (opcionais; recusados até a task dona liberar) ──
-  /** Perfil de rigor (F2 reservado; E1). */
+  /** Perfil de rigor (E1): `rapido` | `padrao` | `rigoroso` | `exaustivo`. */
   rigor?: RigorProfile;
-  /** Amostragem/paradas (F2 reservado; D2/E1/E2/E4/E5). */
+  /** Amostragem/paradas (D2/E1/E2/E4/E5). */
   sampling?: SamplingConfig;
   variation?: {
     optimize?: boolean; // default true
@@ -178,7 +199,7 @@ export interface ArenaConfigFile {
     duels?: boolean;
     /** Aceito aqui por compat; o lugar canônico é a raiz do arquivo. */
     finalists?: number; // int 0..12
-    /** Candidatos do treino (F2 reservado; E3/P1/P2/P4). */
+    /** Candidatos do treino: `sources` (P1/P2), `perIteration` (E3), `allocation`/`techniqueStats` (P4). */
     candidates?: TrainingCandidatesConfig;
     /** Holdout pinado (F2 reservado; D4). */
     holdout?: HoldoutPlanConfig;
@@ -285,6 +306,8 @@ const scenarioSchema = z.object({
     .min(1, 'labelSet não pode ser vazio')
     .max(200, 'labelSet não pode passar de 200 rótulos')
     .optional(),
+  // D4 — data do caso real (split `training.holdout.by: 'date'`).
+  observedAt: z.string('observedAt deve ser texto').optional(),
 });
 
 // Referencia a biblioteca de cenarios persistente (`scenarios.from: 'library'`).
@@ -314,8 +337,9 @@ const libraryRefSchema = z.object(
   'library deve ser { from: "library", profile, ids?, sample? }',
 );
 
-// D2 — `sampling.maxScenarios` (51..5000): teto de cenários ancorados. Os
-// demais campos seguem reservados (recusa antes do zod na F2).
+// D2 — `sampling.maxScenarios` (51..5000): teto de cenários ancorados.
+// E2 — `sampling.looks` (paradas: lista crescente | 'auto' | 'off') e
+// `sampling.spending` ('obf' | 'pocock'); só no modo training.
 const samplingSchema = z.object(
   {
     maxScenarios: z
@@ -324,8 +348,70 @@ const samplingSchema = z.object(
       .min(MAX_SCENARIOS_MIN, `sampling.maxScenarios deve ser ao menos ${MAX_SCENARIOS_MIN}`)
       .max(MAX_SCENARIOS_MAX, `sampling.maxScenarios não pode passar de ${MAX_SCENARIOS_MAX}`)
       .optional(),
+    targetDeltaPp: targetDeltaPpSchema.optional(),
+    looks: looksSchema.optional(),
+    spending: spendingSchema.optional(),
+    repeats: samplingRepeatsSchema.optional(),
+    estimator: z
+      .enum(['classic', 'ppi'], "sampling.estimator deve ser 'classic' ou 'ppi'")
+      .optional(),
   },
-  'sampling deve ser um objeto com { maxScenarios }',
+  'sampling deve ser um objeto com { maxScenarios?, targetDeltaPp?, looks?, spending?, repeats?, estimator? }',
+);
+
+// D4 — `training.holdout` (F2 liberado): split pinado/por data e livro-razão.
+const holdoutPlanSchema = z.object(
+  {
+    pinned: z.boolean('pinned deve ser boolean').optional(),
+    by: z.enum(['hash', 'date'], "by deve ser 'hash' ou 'date'").optional(),
+    maxLooks: z
+      .number('maxLooks deve ser número inteiro')
+      .int('maxLooks deve ser número inteiro')
+      .min(1, 'maxLooks deve ser ao menos 1')
+      .max(100, 'maxLooks não pode passar de 100')
+      .optional(),
+    strict: z.boolean('strict deve ser boolean').optional(),
+  },
+  'holdout deve ser um objeto com { pinned?, by?, maxLooks?, strict? }',
+);
+
+// P1/P2 — `training.candidates.sources` (F2 liberado): fontes de candidatos do
+// treino. `techniques` é o default de hoje; `demos` (P1) e `failures` (P2) são
+// opt-in. E3 liberou `perIteration` (1..24; >6 exige a corrida ligada —
+// `sampling.looks` ≠ 'off', regra em `candidatesPerIterationIssue`).
+// P4 liberou `allocation` ('rotation' default | 'adaptive') e `techniqueStats`
+// ({ path }, estado opcional entre sessões por chave modelo+perfil).
+const trainingCandidatesSchema = z.object(
+  {
+    perIteration: z
+      .number('perIteration deve ser número inteiro')
+      .int('perIteration deve ser número inteiro')
+      .min(CANDIDATES_PER_ITERATION.min, `deve ser ao menos ${CANDIDATES_PER_ITERATION.min}`)
+      .max(CANDIDATES_PER_ITERATION.max, `não pode passar de ${CANDIDATES_PER_ITERATION.max}`)
+      .optional(),
+    sources: z
+      .array(
+        z.enum(
+          ['techniques', 'demos', 'failures'],
+          "cada fonte deve ser 'techniques', 'demos' ou 'failures'",
+        ),
+        'sources deve ser uma lista de fontes de candidatos',
+      )
+      .min(1, 'sources precisa de ao menos 1 fonte')
+      .optional(),
+    allocation: z
+      .enum(['rotation', 'adaptive'], "allocation deve ser 'rotation' ou 'adaptive'")
+      .optional(),
+    techniqueStats: z
+      .object(
+        {
+          path: z.string('techniqueStats.path deve ser texto').min(1, 'techniqueStats.path não pode ser vazio'),
+        },
+        'techniqueStats deve ser { path }',
+      )
+      .optional(),
+  },
+  'candidates deve ser um objeto { perIteration?, sources?, allocation?, techniqueStats? }',
 );
 
 // Fonte única (IMPL-011): neverBreak/placeholders/minLengthRatio + judgeDiff/canaries.
@@ -426,7 +512,10 @@ export const arenaConfigSchema = z
         )
         .optional(),
       models: modelsSchema,
-      // D2: teto de cenários ancorados (51..5000). A SPA avisa/recusa >50 até a W1.
+      // E1: perfil de rigor (`rapido` | `padrao` | `rigoroso` | `exaustivo`).
+      rigor: rigorProfileSchema.optional(),
+      // D2: teto de cenários ancorados (51..5000). Acima do limite da aba a
+      // SPA aceita o arquivo e recomenda o terminal (W1).
       sampling: samplingSchema.optional(),
       effort: z
         .object(
@@ -501,6 +590,10 @@ export const arenaConfigSchema = z
             // Compat: `duels`/`finalists` valem para todos os modos e moram na
             // raiz; aceitos aqui para não invalidar arquivos antigos.
             duels: z.boolean('deve ser boolean').optional(),
+            // P1/P2 — fontes de candidatos do treino (`techniques` default | `demos` | `failures`).
+            candidates: trainingCandidatesSchema.optional(),
+            // D4 — holdout pinado / por data / livro-razão (F2 liberado).
+            holdout: holdoutPlanSchema.optional(),
       repeats: z.union([z.literal(1), z.literal(2), z.literal(3)], 'deve ser 1, 2 ou 3').optional(),
             finalists: z
               .number('deve ser número inteiro')
@@ -544,6 +637,19 @@ export const arenaConfigSchema = z
                   aggregation: juryAggregationSchema.optional(),
                   // J3: nome embutido, `{ path }` (lido pelo CLI) ou objeto judge-spec@1.
                   spec: judgeSpecRefArenaSchema.optional(),
+                  // J7: política de bandas — `default` | `calibrated` | { path }
+                  // (lido pelo CLI) | objeto judge-bench-policy@1 inline.
+                  policy: judgePolicyRefArenaSchema.optional(),
+                  // J8: sombra do juiz (off default | judge-only | pipeline) e
+                  // taxa 0..1 (default 1) — auditoria contínua, nunca no placar.
+                  shadow: z
+                    .enum(['off', 'judge-only', 'pipeline'], "deve ser 'off', 'judge-only' ou 'pipeline'")
+                    .optional(),
+                  shadowRate: z
+                    .number('deve ser número')
+                    .min(0, 'mínimo 0')
+                    .max(1, 'máximo 1')
+                    .optional(),
                 },
                 'judging.decision deve ser um objeto',
               )
@@ -750,7 +856,11 @@ export function parseArenaConfig(
       code?: string;
       /** Recusas de campos reservados (caminho + task dona). */
       pending?: PendingFeatureIssue[];
-      /** `spa.stage_cap` quando o config pede mais de 50 cenários (W1). */
+      /** Recusa D2 de contagem/âncora (`config.synthetic_stage_cap`, `config.scenarios_not_anchored`, `config.scenarios_cap`). */
+      /** D4 — recusa de `training.holdout` com os ids envolvidos (pinar/data). */
+      holdoutIds?: string[];
+      /** E2 — sugestão de correção para o envelope do CLI/MCP. */
+      hint?: string;
     } {
   // O discriminador `format` é checado à mão ANTES do zod, para garantir a
   // mensagem exata quando o arquivo não é uma configuração (ou é de outra versão).
@@ -776,6 +886,63 @@ export function parseArenaConfig(
   }
   const result = arenaConfigSchema.safeParse(json);
   if (!result.success) return { ok: false, error: descreverIssues(result.error) };
+  // E2: `sampling.looks`/`spending` são do gate sequencial do treino; em
+  // compare/vary ainda não há parada — recusar é melhor que engolir o campo.
+  const samplingIssue = samplingConfigIssue(result.data.mode, result.data.sampling);
+  if (samplingIssue) {
+    return {
+      ok: false,
+      error: samplingIssue.message,
+      code: samplingIssue.code,
+      ...(samplingIssue.hint ? { hint: samplingIssue.hint } : {}),
+    };
+  }
+  // E5 — `sampling.estimator: 'ppi'` só em compare/vary (no treino o gate usa
+  // só itens com ouro). Mesmo `code` do CLI (`config.estimator_training_only`).
+  const estimatorErr = estimatorIssue(result.data.mode, result.data.sampling);
+  if (estimatorErr) {
+    return { ok: false, error: estimatorErr.message, code: estimatorErr.code, hint: estimatorErr.hint };
+  }
+  // E4 — `sampling.repeats` em compare é recusado citando o `repeats` do
+  // compare; train/vary aceitam (1..5 | 'auto').
+  const repeatsIssue = samplingRepeatsConfigIssue({
+    mode: result.data.mode,
+    repeats: result.data.sampling?.repeats,
+  });
+  if (repeatsIssue) {
+    return {
+      ok: false,
+      error: repeatsIssue.message,
+      code: repeatsIssue.code,
+      hint: repeatsIssue.hint,
+    };
+  }
+  // E3: `training.candidates.perIteration` acima de 6 só com a corrida ligada
+  // (portão de evidência + `sampling.looks` ≠ 'off'); mesma regra do Node.
+  const candidatesIssue = candidatesPerIterationIssue(
+    result.data.mode,
+    result.data.training?.candidates,
+    result.data.sampling,
+  );
+  if (candidatesIssue) {
+    return {
+      ok: false,
+      error: candidatesIssue.message,
+      code: candidatesIssue.code,
+      ...(candidatesIssue.hint ? { hint: candidatesIssue.hint } : {}),
+    };
+  }
+  // D4 — `training.holdout`: só no treino; pinned/by:'date' exigem cenários com
+  // id/data (biblioteca adia a checagem para o CLI).
+  const holdoutIssue = holdoutArenaIssue(result.data);
+  if (holdoutIssue) {
+    return {
+      ok: false,
+      error: holdoutIssue.message,
+      code: holdoutIssue.code,
+      ...(holdoutIssue.ids.length ? { holdoutIds: holdoutIssue.ids } : {}),
+    };
+  }
   // LGPD (IMPL-042): dado pessoal de aparência real BLOQUEIA a importação com
   // aviso nomeando o campo — nunca corrige em silêncio. `allowPii` = o usuário
   // revisou e confirmou (os identificadores seguem pseudonimizados no envio).
@@ -792,10 +959,16 @@ export function parseArenaConfig(
     defaultStages: 5,
     trainingDefaultStages: TRAINING_DEFAULT_STAGES,
   });
-  const issues = arenaStageCountIssues(result.data, {
-    defaultStages: 5,
-    trainingDefaultStages: TRAINING_DEFAULT_STAGES,
-  });
+  // E5 — com `sampling.estimator: 'ppi'` a âncora acima de 50 cai (os itens
+  // sem ouro são julgados contra gabarito de IA); os tetos continuam.
+  const issues = filterAnchorIssuesForPpi(
+    result.data.mode,
+    result.data.sampling,
+    arenaStageCountIssues(result.data, {
+      defaultStages: 5,
+      trainingDefaultStages: TRAINING_DEFAULT_STAGES,
+    }),
+  );
   if (issues.length > 0) {
     return { ok: false, error: stageCountMessage(issues), code: issues[0]!.code };
   }

@@ -323,7 +323,7 @@ export interface ArenaScenarioPlan {
 
 /**
  * O que a config do arquivo declara em número de cenários — fonte única para o
- * teto/aconselhamento do Node e para a recusa da SPA até a W1.
+ * teto/aconselhamento do Node e para o limite/recomendação da aba (W1).
  */
 export function arenaScenarioPlan(
   file: ArenaStageCountInput | null | undefined,

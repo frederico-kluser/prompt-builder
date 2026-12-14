@@ -1,0 +1,2622 @@
+{
+  "versao": 1,
+  "seed": 20261214,
+  "grade": {
+    "n": [
+      20,
+      50
+    ],
+    "efeitoPp": [
+      0,
+      10,
+      20,
+      30
+    ],
+    "sessoesPorCelula": 30,
+    "sessoesReduzido": 2,
+    "bracosTreino": [
+      "train-sem-rigor",
+      "train-padrao",
+      "train-rigoroso"
+    ],
+    "variantesIngenuo": "casado ao orçamento do braço: N = argmin |chamadas(N) − alvo| / média (≤ 5%)",
+    "tecnicaAlvo": "cot"
+  },
+  "ressalva": "Banco SINTÉTICO (efeito plantado e veredito por ground-truth, sem LLM real): os números medem o laço de decisão e a seleção, não a qualidade de um prompt em produção. O efeito é declarado na marca `cot`; o holdout nunca escolhe nada (a seleção do ingênuo usa a amostra de seleção; o train escolhe na visão de seleção).",
+  "metodo": {
+    "ingenuo": "gera N variantes (reescritor real do gateway falso), mede base + N na MESMA amostra de seleção (35 de 50 em n=50; holdout nunca usado para escolher) e fica com a de maior nota; empate fica com a base",
+    "train": "trainToCompletion real do produto (sem rigor / rigor=padrao / rigor=rigoroso), holdout 0,3 default",
+    "ganhoVerdadeiroPp": "ganho esperado (oráculo) do prompt escolhido sobre a base, em p.p., nas n perguntas",
+    "regressao": "fração de sessões em que o escolhido fica pior que a base numa amostra de avaliação independente (n perguntas × 3 sorteios com semente própria, nunca usada para escolher/treinar)",
+    "semTroca": "fração de sessões em que o prompt escolhido é a própria base (ingênuo manteve; train não promoveu)",
+    "chamadas": "reescritor + competidor da seleção (medição externa não conta no orçamento)"
+  },
+  "orcamento": {
+    "limite": 0.05,
+    "diferencaMaxima": 0.0343,
+    "ok": true,
+    "nota": "por PAR (ingênuo × braço de treino): alvo = média de chamadas do braço; N do ingênuo escolhido para |a−b|/média ≤ 5%; o script recusa a comparação (exit 3) se não houver N que caiba",
+    "pares": [
+      {
+        "par": "n20-e0|train-sem-rigor",
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158.3333,
+        "alvoChamadas": 158.3333,
+        "diferencaRelativa": 0.0343,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e0|train-padrao",
+        "braco": "train-padrao",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158.3333,
+        "alvoChamadas": 158.3333,
+        "diferencaRelativa": 0.0343,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e0|train-rigoroso",
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158.3333,
+        "alvoChamadas": 158.3333,
+        "diferencaRelativa": 0.0343,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e10|train-sem-rigor",
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158,
+        "diferencaRelativa": 0.0322,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e10|train-padrao",
+        "braco": "train-padrao",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158,
+        "diferencaRelativa": 0.0322,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e10|train-rigoroso",
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158,
+        "diferencaRelativa": 0.0322,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e20|train-sem-rigor",
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 14,
+        "chamadasIngenuo": 164,
+        "chamadasTreino": 168.0667,
+        "alvoChamadas": 168.0667,
+        "diferencaRelativa": 0.0245,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e20|train-padrao",
+        "braco": "train-padrao",
+        "variantesIngenuo": 14,
+        "chamadasIngenuo": 164,
+        "chamadasTreino": 168.0667,
+        "alvoChamadas": 168.0667,
+        "diferencaRelativa": 0.0245,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e20|train-rigoroso",
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 14,
+        "chamadasIngenuo": 164,
+        "chamadasTreino": 168.0667,
+        "alvoChamadas": 168.0667,
+        "diferencaRelativa": 0.0245,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e30|train-sem-rigor",
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 16,
+        "chamadasIngenuo": 186,
+        "chamadasTreino": 184.0667,
+        "alvoChamadas": 184.0667,
+        "diferencaRelativa": 0.0104,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e30|train-padrao",
+        "braco": "train-padrao",
+        "variantesIngenuo": 16,
+        "chamadasIngenuo": 186,
+        "chamadasTreino": 184.0667,
+        "alvoChamadas": 184.0667,
+        "diferencaRelativa": 0.0104,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n20-e30|train-rigoroso",
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 16,
+        "chamadasIngenuo": 186,
+        "chamadasTreino": 184.0667,
+        "alvoChamadas": 184.0667,
+        "diferencaRelativa": 0.0104,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e0|train-sem-rigor",
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 11,
+        "chamadasIngenuo": 431,
+        "chamadasTreino": 433,
+        "alvoChamadas": 433,
+        "diferencaRelativa": 0.0046,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e0|train-padrao",
+        "braco": "train-padrao",
+        "variantesIngenuo": 11,
+        "chamadasIngenuo": 431,
+        "chamadasTreino": 433,
+        "alvoChamadas": 433,
+        "diferencaRelativa": 0.0046,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e0|train-rigoroso",
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 11,
+        "chamadasIngenuo": 431,
+        "chamadasTreino": 433,
+        "alvoChamadas": 433,
+        "diferencaRelativa": 0.0046,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e10|train-sem-rigor",
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 12,
+        "chamadasIngenuo": 467,
+        "chamadasTreino": 455.5667,
+        "alvoChamadas": 455.5667,
+        "diferencaRelativa": 0.0248,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e10|train-padrao",
+        "braco": "train-padrao",
+        "variantesIngenuo": 12,
+        "chamadasIngenuo": 467,
+        "chamadasTreino": 461.2,
+        "alvoChamadas": 461.2,
+        "diferencaRelativa": 0.0125,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e10|train-rigoroso",
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 12,
+        "chamadasIngenuo": 467,
+        "chamadasTreino": 461.2,
+        "alvoChamadas": 461.2,
+        "diferencaRelativa": 0.0125,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e20|train-sem-rigor",
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 15,
+        "chamadasIngenuo": 575,
+        "chamadasTreino": 579.1333,
+        "alvoChamadas": 579.1333,
+        "diferencaRelativa": 0.0072,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e20|train-padrao",
+        "braco": "train-padrao",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 503,
+        "chamadasTreino": 497.0667,
+        "alvoChamadas": 497.0667,
+        "diferencaRelativa": 0.0119,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e20|train-rigoroso",
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 503,
+        "chamadasTreino": 497.0667,
+        "alvoChamadas": 497.0667,
+        "diferencaRelativa": 0.0119,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e30|train-sem-rigor",
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 17,
+        "chamadasIngenuo": 647,
+        "chamadasTreino": 659.5667,
+        "alvoChamadas": 659.5667,
+        "diferencaRelativa": 0.0192,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e30|train-padrao",
+        "braco": "train-padrao",
+        "variantesIngenuo": 17,
+        "chamadasIngenuo": 647,
+        "chamadasTreino": 633.1333,
+        "alvoChamadas": 633.1333,
+        "diferencaRelativa": 0.0217,
+        "limite": 0.05,
+        "ok": true
+      },
+      {
+        "par": "n50-e30|train-rigoroso",
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 17,
+        "chamadasIngenuo": 647,
+        "chamadasTreino": 633.1333,
+        "alvoChamadas": 633.1333,
+        "diferencaRelativa": 0.0217,
+        "limite": 0.05,
+        "ok": true
+      }
+    ]
+  },
+  "pares": [
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 0
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158.3333,
+        "alvoChamadas": 158.3333,
+        "diferencaRelativa": 0.0343,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 0.8333,
+        "semTroca": 0.1667,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -3,
+        "regressao": 0.5333,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 158.3333,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150.3333,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 0
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158.3333,
+        "alvoChamadas": 158.3333,
+        "diferencaRelativa": 0.0343,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 0.8333,
+        "semTroca": 0.1667,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -3,
+        "regressao": 0.5333,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 158.3333,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150.3333,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 0
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158.3333,
+        "alvoChamadas": 158.3333,
+        "diferencaRelativa": 0.0343,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 0.8333,
+        "semTroca": 0.1667,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -3,
+        "regressao": 0.5333,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 158.3333,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150.3333,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 10
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158,
+        "diferencaRelativa": 0.0322,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 0.8667,
+        "semTroca": 0.1333,
+        "ganhoVerdadeiroPp": 3,
+        "achouVerdadeiro": 0.3,
+        "ganhoAvaliacaoPp": 3,
+        "regressao": 0.4,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 10
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158,
+        "diferencaRelativa": 0.0322,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 0.8667,
+        "semTroca": 0.1333,
+        "ganhoVerdadeiroPp": 3,
+        "achouVerdadeiro": 0.3,
+        "ganhoAvaliacaoPp": 3,
+        "regressao": 0.4,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 10
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158,
+        "diferencaRelativa": 0.0322,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 0.8667,
+        "semTroca": 0.1333,
+        "ganhoVerdadeiroPp": 3,
+        "achouVerdadeiro": 0.3,
+        "ganhoAvaliacaoPp": 3,
+        "regressao": 0.4,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 20
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 14,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 14,
+        "chamadasIngenuo": 164,
+        "chamadasTreino": 168.0667,
+        "alvoChamadas": 168.0667,
+        "diferencaRelativa": 0.0245,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 164,
+        "chamadasReescritor": 14,
+        "chamadasCompetidor": 150,
+        "troca": 0.9,
+        "semTroca": 0.1,
+        "ganhoVerdadeiroPp": 6,
+        "achouVerdadeiro": 0.3,
+        "ganhoAvaliacaoPp": 5.5,
+        "regressao": 0.3333,
+        "variantes": 14
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 168.0667,
+        "chamadasReescritor": 8.4,
+        "chamadasCompetidor": 159.6667,
+        "troca": 0.1,
+        "semTroca": 0.9,
+        "ganhoVerdadeiroPp": 2,
+        "achouVerdadeiro": 0.1,
+        "ganhoAvaliacaoPp": 1.6667,
+        "regressao": 0,
+        "promocoes": 0.1,
+        "promocaoCerta": 0.1,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 20
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 14,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 14,
+        "chamadasIngenuo": 164,
+        "chamadasTreino": 168.0667,
+        "alvoChamadas": 168.0667,
+        "diferencaRelativa": 0.0245,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 164,
+        "chamadasReescritor": 14,
+        "chamadasCompetidor": 150,
+        "troca": 0.9,
+        "semTroca": 0.1,
+        "ganhoVerdadeiroPp": 6,
+        "achouVerdadeiro": 0.3,
+        "ganhoAvaliacaoPp": 5.5,
+        "regressao": 0.3333,
+        "variantes": 14
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 168.0667,
+        "chamadasReescritor": 8.4,
+        "chamadasCompetidor": 159.6667,
+        "troca": 0.1,
+        "semTroca": 0.9,
+        "ganhoVerdadeiroPp": 2,
+        "achouVerdadeiro": 0.1,
+        "ganhoAvaliacaoPp": 1.6667,
+        "regressao": 0,
+        "promocoes": 0.1,
+        "promocaoCerta": 0.1,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 20
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 14,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 14,
+        "chamadasIngenuo": 164,
+        "chamadasTreino": 168.0667,
+        "alvoChamadas": 168.0667,
+        "diferencaRelativa": 0.0245,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 164,
+        "chamadasReescritor": 14,
+        "chamadasCompetidor": 150,
+        "troca": 0.9,
+        "semTroca": 0.1,
+        "ganhoVerdadeiroPp": 6,
+        "achouVerdadeiro": 0.3,
+        "ganhoAvaliacaoPp": 5.5,
+        "regressao": 0.3333,
+        "variantes": 14
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 168.0667,
+        "chamadasReescritor": 8.4,
+        "chamadasCompetidor": 159.6667,
+        "troca": 0.1,
+        "semTroca": 0.9,
+        "ganhoVerdadeiroPp": 2,
+        "achouVerdadeiro": 0.1,
+        "ganhoAvaliacaoPp": 1.6667,
+        "regressao": 0,
+        "promocoes": 0.1,
+        "promocaoCerta": 0.1,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 30
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 16,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 16,
+        "chamadasIngenuo": 186,
+        "chamadasTreino": 184.0667,
+        "alvoChamadas": 184.0667,
+        "diferencaRelativa": 0.0104,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 186,
+        "chamadasReescritor": 16,
+        "chamadasCompetidor": 170,
+        "troca": 0.9333,
+        "semTroca": 0.0667,
+        "ganhoVerdadeiroPp": 21,
+        "achouVerdadeiro": 0.7,
+        "ganhoAvaliacaoPp": 21.8333,
+        "regressao": 0.0667,
+        "variantes": 16
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 184.0667,
+        "chamadasReescritor": 9.0667,
+        "chamadasCompetidor": 175,
+        "troca": 0.2667,
+        "semTroca": 0.7333,
+        "ganhoVerdadeiroPp": 8,
+        "achouVerdadeiro": 0.2667,
+        "ganhoAvaliacaoPp": 8.7222,
+        "regressao": 0,
+        "promocoes": 0.2667,
+        "promocaoCerta": 0.2667,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.0333
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 30
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 16,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 16,
+        "chamadasIngenuo": 186,
+        "chamadasTreino": 184.0667,
+        "alvoChamadas": 184.0667,
+        "diferencaRelativa": 0.0104,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 186,
+        "chamadasReescritor": 16,
+        "chamadasCompetidor": 170,
+        "troca": 0.9333,
+        "semTroca": 0.0667,
+        "ganhoVerdadeiroPp": 21,
+        "achouVerdadeiro": 0.7,
+        "ganhoAvaliacaoPp": 21.8333,
+        "regressao": 0.0667,
+        "variantes": 16
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 184.0667,
+        "chamadasReescritor": 9.0667,
+        "chamadasCompetidor": 175,
+        "troca": 0.2667,
+        "semTroca": 0.7333,
+        "ganhoVerdadeiroPp": 8,
+        "achouVerdadeiro": 0.2667,
+        "ganhoAvaliacaoPp": 8.7222,
+        "regressao": 0,
+        "promocoes": 0.2667,
+        "promocaoCerta": 0.2667,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.0333
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 30
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 16,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 16,
+        "chamadasIngenuo": 186,
+        "chamadasTreino": 184.0667,
+        "alvoChamadas": 184.0667,
+        "diferencaRelativa": 0.0104,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 186,
+        "chamadasReescritor": 16,
+        "chamadasCompetidor": 170,
+        "troca": 0.9333,
+        "semTroca": 0.0667,
+        "ganhoVerdadeiroPp": 21,
+        "achouVerdadeiro": 0.7,
+        "ganhoAvaliacaoPp": 21.8333,
+        "regressao": 0.0667,
+        "variantes": 16
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 184.0667,
+        "chamadasReescritor": 9.0667,
+        "chamadasCompetidor": 175,
+        "troca": 0.2667,
+        "semTroca": 0.7333,
+        "ganhoVerdadeiroPp": 8,
+        "achouVerdadeiro": 0.2667,
+        "ganhoAvaliacaoPp": 8.7222,
+        "regressao": 0,
+        "promocoes": 0.2667,
+        "promocaoCerta": 0.2667,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.0333
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 0
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 11,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 11,
+        "chamadasIngenuo": 431,
+        "chamadasTreino": 433,
+        "alvoChamadas": 433,
+        "diferencaRelativa": 0.0046,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 431,
+        "chamadasReescritor": 11,
+        "chamadasCompetidor": 420,
+        "troca": 0.9,
+        "semTroca": 0.1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -1.7555,
+        "regressao": 0.5667,
+        "variantes": 11
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 433,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 425,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 0
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 11,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 11,
+        "chamadasIngenuo": 431,
+        "chamadasTreino": 433,
+        "alvoChamadas": 433,
+        "diferencaRelativa": 0.0046,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 431,
+        "chamadasReescritor": 11,
+        "chamadasCompetidor": 420,
+        "troca": 0.9,
+        "semTroca": 0.1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -1.7555,
+        "regressao": 0.5667,
+        "variantes": 11
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 433,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 425,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 0
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 11,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 11,
+        "chamadasIngenuo": 431,
+        "chamadasTreino": 433,
+        "alvoChamadas": 433,
+        "diferencaRelativa": 0.0046,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 431,
+        "chamadasReescritor": 11,
+        "chamadasCompetidor": 420,
+        "troca": 0.9,
+        "semTroca": 0.1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -1.7555,
+        "regressao": 0.5667,
+        "variantes": 11
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 433,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 425,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 10
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 12,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 12,
+        "chamadasIngenuo": 467,
+        "chamadasTreino": 455.5667,
+        "alvoChamadas": 455.5667,
+        "diferencaRelativa": 0.0248,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 467,
+        "chamadasReescritor": 12,
+        "chamadasCompetidor": 455,
+        "troca": 0.9333,
+        "semTroca": 0.0667,
+        "ganhoVerdadeiroPp": 4.3333,
+        "achouVerdadeiro": 0.4333,
+        "ganhoAvaliacaoPp": 4.2,
+        "regressao": 0.2667,
+        "variantes": 12
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 455.5667,
+        "chamadasReescritor": 8.2667,
+        "chamadasCompetidor": 447.3,
+        "troca": 0.0667,
+        "semTroca": 0.9333,
+        "ganhoVerdadeiroPp": 0.3333,
+        "achouVerdadeiro": 0.0333,
+        "ganhoAvaliacaoPp": 0.0889,
+        "regressao": 0.0333,
+        "promocoes": 0.0667,
+        "promocaoCerta": 0.0333,
+        "promocaoNula": 0.0333,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 10
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 12,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 12,
+        "chamadasIngenuo": 467,
+        "chamadasTreino": 461.2,
+        "alvoChamadas": 461.2,
+        "diferencaRelativa": 0.0125,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 467,
+        "chamadasReescritor": 12,
+        "chamadasCompetidor": 455,
+        "troca": 0.9333,
+        "semTroca": 0.0667,
+        "ganhoVerdadeiroPp": 4.3333,
+        "achouVerdadeiro": 0.4333,
+        "ganhoAvaliacaoPp": 4.2,
+        "regressao": 0.2667,
+        "variantes": 12
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 461.2,
+        "chamadasReescritor": 8.4,
+        "chamadasCompetidor": 452.8,
+        "troca": 0.1,
+        "semTroca": 0.9,
+        "ganhoVerdadeiroPp": 0.6667,
+        "achouVerdadeiro": 0.0667,
+        "ganhoAvaliacaoPp": 0.3778,
+        "regressao": 0.0333,
+        "promocoes": 0.1,
+        "promocaoCerta": 0.0667,
+        "promocaoNula": 0.0333,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 10
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 12,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 12,
+        "chamadasIngenuo": 467,
+        "chamadasTreino": 461.2,
+        "alvoChamadas": 461.2,
+        "diferencaRelativa": 0.0125,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 467,
+        "chamadasReescritor": 12,
+        "chamadasCompetidor": 455,
+        "troca": 0.9333,
+        "semTroca": 0.0667,
+        "ganhoVerdadeiroPp": 4.3333,
+        "achouVerdadeiro": 0.4333,
+        "ganhoAvaliacaoPp": 4.2,
+        "regressao": 0.2667,
+        "variantes": 12
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 461.2,
+        "chamadasReescritor": 8.4,
+        "chamadasCompetidor": 452.8,
+        "troca": 0.1,
+        "semTroca": 0.9,
+        "ganhoVerdadeiroPp": 0.6667,
+        "achouVerdadeiro": 0.0667,
+        "ganhoAvaliacaoPp": 0.3778,
+        "regressao": 0.0333,
+        "promocoes": 0.1,
+        "promocaoCerta": 0.0667,
+        "promocaoNula": 0.0333,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 20
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 15,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 15,
+        "chamadasIngenuo": 575,
+        "chamadasTreino": 579.1333,
+        "alvoChamadas": 579.1333,
+        "diferencaRelativa": 0.0072,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 575,
+        "chamadasReescritor": 15,
+        "chamadasCompetidor": 560,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 14,
+        "achouVerdadeiro": 0.7,
+        "ganhoAvaliacaoPp": 15.1111,
+        "regressao": 0.0667,
+        "variantes": 15
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 579.1333,
+        "chamadasReescritor": 10,
+        "chamadasCompetidor": 569.1333,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 9.3333,
+        "achouVerdadeiro": 0.4667,
+        "ganhoAvaliacaoPp": 8.4667,
+        "regressao": 0.0333,
+        "promocoes": 0.5,
+        "promocaoCerta": 0.4667,
+        "promocaoNula": 0.0333,
+        "validadoHoldout": 0.0667
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 20
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 503,
+        "chamadasTreino": 497.0667,
+        "alvoChamadas": 497.0667,
+        "diferencaRelativa": 0.0119,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 503,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 490,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 14,
+        "achouVerdadeiro": 0.7,
+        "ganhoAvaliacaoPp": 15.1111,
+        "regressao": 0.0667,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 497.0667,
+        "chamadasReescritor": 9.0667,
+        "chamadasCompetidor": 488,
+        "troca": 0.2667,
+        "semTroca": 0.7333,
+        "ganhoVerdadeiroPp": 5.3333,
+        "achouVerdadeiro": 0.2667,
+        "ganhoAvaliacaoPp": 4.7556,
+        "regressao": 0,
+        "promocoes": 0.2667,
+        "promocaoCerta": 0.2667,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.0333
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 20
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 503,
+        "chamadasTreino": 497.0667,
+        "alvoChamadas": 497.0667,
+        "diferencaRelativa": 0.0119,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 503,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 490,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 14,
+        "achouVerdadeiro": 0.7,
+        "ganhoAvaliacaoPp": 15.1111,
+        "regressao": 0.0667,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 497.0667,
+        "chamadasReescritor": 9.0667,
+        "chamadasCompetidor": 488,
+        "troca": 0.2667,
+        "semTroca": 0.7333,
+        "ganhoVerdadeiroPp": 5.3333,
+        "achouVerdadeiro": 0.2667,
+        "ganhoAvaliacaoPp": 4.7556,
+        "regressao": 0,
+        "promocoes": 0.2667,
+        "promocaoCerta": 0.2667,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.0333
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 30
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 17,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 17,
+        "chamadasIngenuo": 647,
+        "chamadasTreino": 659.5667,
+        "alvoChamadas": 659.5667,
+        "diferencaRelativa": 0.0192,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 647,
+        "chamadasReescritor": 17,
+        "chamadasCompetidor": 630,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 30,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 31.1556,
+        "regressao": 0,
+        "variantes": 17
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 659.5667,
+        "chamadasReescritor": 11.0667,
+        "chamadasCompetidor": 648.5,
+        "troca": 0.7667,
+        "semTroca": 0.2333,
+        "ganhoVerdadeiroPp": 23,
+        "achouVerdadeiro": 0.7667,
+        "ganhoAvaliacaoPp": 23.7333,
+        "regressao": 0,
+        "promocoes": 0.7667,
+        "promocaoCerta": 0.7667,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.3
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 30
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 17,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 17,
+        "chamadasIngenuo": 647,
+        "chamadasTreino": 633.1333,
+        "alvoChamadas": 633.1333,
+        "diferencaRelativa": 0.0217,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 647,
+        "chamadasReescritor": 17,
+        "chamadasCompetidor": 630,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 30,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 31.1556,
+        "regressao": 0,
+        "variantes": 17
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 633.1333,
+        "chamadasReescritor": 10.9333,
+        "chamadasCompetidor": 622.2,
+        "troca": 0.7333,
+        "semTroca": 0.2667,
+        "ganhoVerdadeiroPp": 22,
+        "achouVerdadeiro": 0.7333,
+        "ganhoAvaliacaoPp": 22.8667,
+        "regressao": 0,
+        "promocoes": 0.7333,
+        "promocaoCerta": 0.7333,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.3
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 30
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 17,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 17,
+        "chamadasIngenuo": 647,
+        "chamadasTreino": 633.1333,
+        "alvoChamadas": 633.1333,
+        "diferencaRelativa": 0.0217,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 647,
+        "chamadasReescritor": 17,
+        "chamadasCompetidor": 630,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 30,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 31.1556,
+        "regressao": 0,
+        "variantes": 17
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 633.1333,
+        "chamadasReescritor": 10.9333,
+        "chamadasCompetidor": 622.2,
+        "troca": 0.7333,
+        "semTroca": 0.2667,
+        "ganhoVerdadeiroPp": 22,
+        "achouVerdadeiro": 0.7333,
+        "ganhoAvaliacaoPp": 22.8667,
+        "regressao": 0,
+        "promocoes": 0.7333,
+        "promocaoCerta": 0.7333,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.3
+      }
+    }
+  ],
+  "reduzido": [
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 0
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158.3333,
+        "diferencaRelativa": 0.0343,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -1.6666,
+        "regressao": 0.5,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 0
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158.3333,
+        "diferencaRelativa": 0.0343,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -1.6666,
+        "regressao": 0.5,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 0
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158.3333,
+        "diferencaRelativa": 0.0343,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -1.6666,
+        "regressao": 0.5,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 10
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158,
+        "diferencaRelativa": 0.0322,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 5,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 4.1667,
+        "regressao": 0.5,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 10
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158,
+        "diferencaRelativa": 0.0322,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 5,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 4.1667,
+        "regressao": 0.5,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 10
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 153,
+        "chamadasTreino": 158,
+        "alvoChamadas": 158,
+        "diferencaRelativa": 0.0322,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 153,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 140,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 5,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 4.1667,
+        "regressao": 0.5,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 20
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 14,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 14,
+        "chamadasIngenuo": 164,
+        "chamadasTreino": 158,
+        "alvoChamadas": 168.0667,
+        "diferencaRelativa": 0.0245,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 164,
+        "chamadasReescritor": 14,
+        "chamadasCompetidor": 150,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 20,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 31.6667,
+        "regressao": 0,
+        "variantes": 14
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 20
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 14,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 14,
+        "chamadasIngenuo": 164,
+        "chamadasTreino": 158,
+        "alvoChamadas": 168.0667,
+        "diferencaRelativa": 0.0245,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 164,
+        "chamadasReescritor": 14,
+        "chamadasCompetidor": 150,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 20,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 31.6667,
+        "regressao": 0,
+        "variantes": 14
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 20
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 14,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 14,
+        "chamadasIngenuo": 164,
+        "chamadasTreino": 158,
+        "alvoChamadas": 168.0667,
+        "diferencaRelativa": 0.0245,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 164,
+        "chamadasReescritor": 14,
+        "chamadasCompetidor": 150,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 20,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 31.6667,
+        "regressao": 0,
+        "variantes": 14
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 158,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 150,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 30
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 16,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 16,
+        "chamadasIngenuo": 186,
+        "chamadasTreino": 205,
+        "alvoChamadas": 184.0667,
+        "diferencaRelativa": 0.0104,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 186,
+        "chamadasReescritor": 16,
+        "chamadasCompetidor": 170,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 30,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 24.1667,
+        "regressao": 0,
+        "variantes": 16
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 205,
+        "chamadasReescritor": 10,
+        "chamadasCompetidor": 195,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 15,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 7.5,
+        "regressao": 0,
+        "promocoes": 0.5,
+        "promocaoCerta": 0.5,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 30
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 16,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 16,
+        "chamadasIngenuo": 186,
+        "chamadasTreino": 205,
+        "alvoChamadas": 184.0667,
+        "diferencaRelativa": 0.0104,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 186,
+        "chamadasReescritor": 16,
+        "chamadasCompetidor": 170,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 30,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 24.1667,
+        "regressao": 0,
+        "variantes": 16
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 205,
+        "chamadasReescritor": 10,
+        "chamadasCompetidor": 195,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 15,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 7.5,
+        "regressao": 0,
+        "promocoes": 0.5,
+        "promocaoCerta": 0.5,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 20,
+        "effectPp": 30
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 16,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 16,
+        "chamadasIngenuo": 186,
+        "chamadasTreino": 205,
+        "alvoChamadas": 184.0667,
+        "diferencaRelativa": 0.0104,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 186,
+        "chamadasReescritor": 16,
+        "chamadasCompetidor": 170,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 30,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 24.1667,
+        "regressao": 0,
+        "variantes": 16
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 205,
+        "chamadasReescritor": 10,
+        "chamadasCompetidor": 195,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 15,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 7.5,
+        "regressao": 0,
+        "promocoes": 0.5,
+        "promocaoCerta": 0.5,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 0
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 11,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 11,
+        "chamadasIngenuo": 431,
+        "chamadasTreino": 433,
+        "alvoChamadas": 433,
+        "diferencaRelativa": 0.0046,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 431,
+        "chamadasReescritor": 11,
+        "chamadasCompetidor": 420,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -1.3333,
+        "regressao": 0.5,
+        "variantes": 11
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 433,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 425,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 0
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 11,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 11,
+        "chamadasIngenuo": 431,
+        "chamadasTreino": 433,
+        "alvoChamadas": 433,
+        "diferencaRelativa": 0.0046,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 431,
+        "chamadasReescritor": 11,
+        "chamadasCompetidor": 420,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -1.3333,
+        "regressao": 0.5,
+        "variantes": 11
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 433,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 425,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 0
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 11,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 11,
+        "chamadasIngenuo": 431,
+        "chamadasTreino": 433,
+        "alvoChamadas": 433,
+        "diferencaRelativa": 0.0046,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 431,
+        "chamadasReescritor": 11,
+        "chamadasCompetidor": 420,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": -1.3333,
+        "regressao": 0.5,
+        "variantes": 11
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 433,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 425,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 10
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 12,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 12,
+        "chamadasIngenuo": 467,
+        "chamadasTreino": 433,
+        "alvoChamadas": 455.5667,
+        "diferencaRelativa": 0.0248,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 467,
+        "chamadasReescritor": 12,
+        "chamadasCompetidor": 455,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 5,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": -0.6666,
+        "regressao": 0.5,
+        "variantes": 12
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 433,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 425,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 10
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 12,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 12,
+        "chamadasIngenuo": 467,
+        "chamadasTreino": 433,
+        "alvoChamadas": 461.2,
+        "diferencaRelativa": 0.0125,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 467,
+        "chamadasReescritor": 12,
+        "chamadasCompetidor": 455,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 5,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": -0.6666,
+        "regressao": 0.5,
+        "variantes": 12
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 433,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 425,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 10
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 12,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 12,
+        "chamadasIngenuo": 467,
+        "chamadasTreino": 433,
+        "alvoChamadas": 461.2,
+        "diferencaRelativa": 0.0125,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 467,
+        "chamadasReescritor": 12,
+        "chamadasCompetidor": 455,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 5,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": -0.6666,
+        "regressao": 0.5,
+        "variantes": 12
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 433,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 425,
+        "troca": 0,
+        "semTroca": 1,
+        "ganhoVerdadeiroPp": 0,
+        "achouVerdadeiro": 0,
+        "ganhoAvaliacaoPp": 0,
+        "regressao": 0,
+        "promocoes": 0,
+        "promocaoCerta": 0,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 20
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 15,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 15,
+        "chamadasIngenuo": 575,
+        "chamadasTreino": 594.5,
+        "alvoChamadas": 579.1333,
+        "diferencaRelativa": 0.0072,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 575,
+        "chamadasReescritor": 15,
+        "chamadasCompetidor": 560,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 20,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 21.3334,
+        "regressao": 0,
+        "variantes": 15
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 594.5,
+        "chamadasReescritor": 10,
+        "chamadasCompetidor": 584.5,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 10,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 5.3334,
+        "regressao": 0,
+        "promocoes": 0.5,
+        "promocaoCerta": 0.5,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 20
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 503,
+        "chamadasTreino": 594.5,
+        "alvoChamadas": 497.0667,
+        "diferencaRelativa": 0.0119,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 503,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 490,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 20,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 21.3334,
+        "regressao": 0,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 594.5,
+        "chamadasReescritor": 10,
+        "chamadasCompetidor": 584.5,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 10,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 5.3334,
+        "regressao": 0,
+        "promocoes": 0.5,
+        "promocaoCerta": 0.5,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 20
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 13,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 13,
+        "chamadasIngenuo": 503,
+        "chamadasTreino": 594.5,
+        "alvoChamadas": 497.0667,
+        "diferencaRelativa": 0.0119,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 503,
+        "chamadasReescritor": 13,
+        "chamadasCompetidor": 490,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 20,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 21.3334,
+        "regressao": 0,
+        "variantes": 13
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 594.5,
+        "chamadasReescritor": 10,
+        "chamadasCompetidor": 584.5,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 10,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 5.3334,
+        "regressao": 0,
+        "promocoes": 0.5,
+        "promocaoCerta": 0.5,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 30
+      },
+      "arm": "train-sem-rigor",
+      "variantesIngenuo": 17,
+      "orcamento": {
+        "braco": "train-sem-rigor",
+        "variantesIngenuo": 17,
+        "chamadasIngenuo": 647,
+        "chamadasTreino": 594.5,
+        "alvoChamadas": 659.5667,
+        "diferencaRelativa": 0.0192,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 647,
+        "chamadasReescritor": 17,
+        "chamadasCompetidor": 630,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 30,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 27.6667,
+        "regressao": 0,
+        "variantes": 17
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 594.5,
+        "chamadasReescritor": 10,
+        "chamadasCompetidor": 584.5,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 15,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 12,
+        "regressao": 0,
+        "promocoes": 0.5,
+        "promocaoCerta": 0.5,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.5
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 30
+      },
+      "arm": "train-padrao",
+      "variantesIngenuo": 17,
+      "orcamento": {
+        "braco": "train-padrao",
+        "variantesIngenuo": 17,
+        "chamadasIngenuo": 647,
+        "chamadasTreino": 557,
+        "alvoChamadas": 633.1333,
+        "diferencaRelativa": 0.0217,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 647,
+        "chamadasReescritor": 17,
+        "chamadasCompetidor": 630,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 30,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 27.6667,
+        "regressao": 0,
+        "variantes": 17
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 557,
+        "chamadasReescritor": 10,
+        "chamadasCompetidor": 547,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 15,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 12,
+        "regressao": 0,
+        "promocoes": 0.5,
+        "promocaoCerta": 0.5,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.5
+      }
+    },
+    {
+      "cell": {
+        "n": 50,
+        "effectPp": 30
+      },
+      "arm": "train-rigoroso",
+      "variantesIngenuo": 17,
+      "orcamento": {
+        "braco": "train-rigoroso",
+        "variantesIngenuo": 17,
+        "chamadasIngenuo": 647,
+        "chamadasTreino": 557,
+        "alvoChamadas": 633.1333,
+        "diferencaRelativa": 0.0217,
+        "limite": 0.05,
+        "ok": true
+      },
+      "ingenuo": {
+        "sessions": 2,
+        "chamadas": 647,
+        "chamadasReescritor": 17,
+        "chamadasCompetidor": 630,
+        "troca": 1,
+        "semTroca": 0,
+        "ganhoVerdadeiroPp": 30,
+        "achouVerdadeiro": 1,
+        "ganhoAvaliacaoPp": 27.6667,
+        "regressao": 0,
+        "variantes": 17
+      },
+      "train": {
+        "sessions": 2,
+        "chamadas": 557,
+        "chamadasReescritor": 10,
+        "chamadasCompetidor": 547,
+        "troca": 0.5,
+        "semTroca": 0.5,
+        "ganhoVerdadeiroPp": 15,
+        "achouVerdadeiro": 0.5,
+        "ganhoAvaliacaoPp": 12,
+        "regressao": 0,
+        "promocoes": 0.5,
+        "promocaoCerta": 0.5,
+        "promocaoNula": 0,
+        "validadoHoldout": 0.5
+      }
+    }
+  ],
+  "cenarios": {
+    "cenario1": {
+      "descricao": "Cenário 1 — efeito 0, 6 variantes, n = 50 (só o ingênuo)",
+      "n": 50,
+      "effectPp": 0,
+      "variantes": 6,
+      "sessions": 30,
+      "chamadas": 251,
+      "troca": 0.6667,
+      "semTroca": 0.3333,
+      "ganhoVerdadeiroPp": 0,
+      "achouVerdadeiro": 0,
+      "regressao": 0.4333,
+      "ganhoAvaliacaoPp": -1.1556,
+      "ok": true,
+      "leitura": "efeito 0, 6 variantes, n=50: ingênuo troca 66.7% (maioria=true); ganho verdadeiro 0.0 p.p. (máx |ganho| 0.0 p.p.); regressão na avaliação 43.3%"
+    },
+    "cenario2": {
+      "descricao": "Cenário 2 — +20 p.p. em 1 de 6 variantes, n = 50 (ingênuo × train sem rigor)",
+      "n": 50,
+      "effectPp": 20,
+      "variantes": 6,
+      "sessions": 30,
+      "ingenuo": {
+        "sessions": 30,
+        "chamadas": 251,
+        "chamadasReescritor": 6,
+        "chamadasCompetidor": 245,
+        "troca": 0.9667,
+        "semTroca": 0.0333,
+        "ganhoVerdadeiroPp": 17.3333,
+        "achouVerdadeiro": 0.8667,
+        "ganhoAvaliacaoPp": 16.4,
+        "regressao": 0.0667,
+        "variantes": 6
+      },
+      "train": {
+        "sessions": 30,
+        "chamadas": 726.2333,
+        "chamadasReescritor": 14,
+        "chamadasCompetidor": 712.2333,
+        "troca": 0.3333,
+        "semTroca": 0.6667,
+        "ganhoVerdadeiroPp": 6.6667,
+        "achouVerdadeiro": 0.3333,
+        "ganhoAvaliacaoPp": 6.5111,
+        "regressao": 0,
+        "promocoes": 0.3333,
+        "promocaoCerta": 0.3333,
+        "promocaoNula": 0,
+        "validadoHoldout": 0
+      },
+      "ok": true,
+      "leitura": "+20 p.p. em 1 de 6 variantes (n=50): ingênuo acha 86.7% (regressão 6.7%); train sem rigor acha 33.3% (promoção certa 33.3%, nula 0.0%, regressão 0.0%) — train não regride: true"
+    }
+  }
+}

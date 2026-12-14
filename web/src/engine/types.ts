@@ -14,10 +14,22 @@ import type {
   FinishSignalCounts,
   HoldoutPlanConfig,
   JudgeCutKind,
+  LibraryGoldConfig,
+  PpiBlock,
+  RepeatsPlan,
+  RigorPlan,
   RigorProfile,
   SamplingConfig,
+  SessionOutcome,
+  SessionResumeHoldoutState,
+  SessionResumeInfo,
+  SessionResumeIterationState,
+  SessionResumePoolMember,
+  SessionResumeReevalState,
+  SessionResumeState,
   ScenarioSampleConfig,
   TrainingCandidatesConfig,
+  TechniqueAllocationRecord,
   PricingTier,
   RunPhase,
   StageIncompleteReason,
@@ -27,6 +39,8 @@ import type {
 } from '../../../src/types.js';
 import type { ModelLifecycleSnapshot } from '../../../src/engine/modelLifecycle.js';
 import type { JudgeSpecIdentity } from '../../../src/engine/judgeSpec/index.js';
+import type { JudgePolicyDiagnostics } from '../../../src/types.js';
+export type { RepeatsPlan, RigorPlan } from '../../../src/types.js';
 
 // Ciclo de vida de modelos (IMPL-019): fonte única em src/engine/modelLifecycle.ts.
 export type {
@@ -122,12 +136,24 @@ export type {
 // src/types.ts, como acima.
 export type {
   JudgeEngine,
+  JudgeShadowMode,
+  JudgeShadowAuditMode,
+  ShadowBand,
   DecisionJudgeBand,
   DecisionJudgeCell,
   DecisionJudgeConfig,
   DecisionJudgeFallback,
   DecisionJudgeMember,
   DecisionJudgeMemberFailure,
+  JudgeAuditMember,
+  JudgeAuditCell,
+  JudgeAuditStage,
+  JudgeAuditAggregate,
+  JudgeAuditWilson,
+  JudgeAuditBandPrecision,
+  JudgeAuditMemberSummary,
+  JudgeAuditModeSummary,
+  JudgePolicyDiagnostics,
 } from '../../../src/types.js';
 // F2 — contrato de configuração v2: campos reservados (opcionais; recusados
 // antes do zod até a task dona liberar — src/engine/featureGate.ts).
@@ -137,8 +163,27 @@ export type {
   ScenarioSampleConfig,
   TrainingCandidatesConfig,
   HoldoutPlanConfig,
+  TechniqueAllocationRecord,
+  SessionResumeHoldoutState,
+  SessionResumeInfo,
+  SessionResumeIterationState,
+  SessionResumePoolMember,
+  SessionResumeReevalState,
+  SessionResumeState,
   JudgeSpecRef,
   JudgePolicyRef,
+} from '../../../src/types.js';
+// E5 — ouro parcial (PPI++): bloco `ppi` e proveniência do ouro (fonte única em
+// src/types.ts).
+export type {
+  LibraryGoldConfig,
+  LibraryGoldSampling,
+  PpiBlock,
+  PpiContestantEstimate,
+  PpiEstimateInterval,
+  PpiEstimatePoint,
+  PpiPairwiseEstimate,
+  PpiStatus,
 } from '../../../src/types.js';
 // J3 — definição versionada do juiz (`judge-spec@1`): fonte única em
 // src/engine/judgeSpec/ (shim `web/src/engine/judgeSpec.ts`).
@@ -164,6 +209,8 @@ import type {
   DecisionJudgeCell,
   DecisionJudgeConfig,
   DecisionJudgeFallback,
+  JudgeAuditAggregate,
+  JudgeAuditStage,
   JudgeCallFinish,
   JudgeConfidence,
   JudgeContractComponents,
@@ -468,6 +515,13 @@ export interface RunConfigBase {
   candidates?: TrainingCandidatesConfig;
   /** Holdout pinado — espelho de `training.holdout` (F2 reservado; D4). */
   holdout?: HoldoutPlanConfig;
+  /**
+   * D4 — perfil da biblioteca de origem (`scenarios.from: 'library'`), gravado
+   * por `resolveArenaLibrary` (espelho de src/types.ts).
+   */
+  libraryProfile?: string;
+  /** E5 — origem do ouro da biblioteca (`sampling.estimator: 'ppi'`). */
+  libraryGold?: LibraryGoldConfig;
 }
 
 /** Campos comuns aos modos de 1 LLM (variation/training). */
@@ -579,6 +633,8 @@ export type RunConfig = CompareConfig | VariationConfig | TrainingConfig;
 // ----------------------------------------------------------------------------
 
 export interface StageSpec {
+  /** Id estável do cenário (D4; espelho de src/types.ts). */
+  id?: string;
   question: string;
   productContext: string;
   maxTokens: number;
@@ -679,6 +735,8 @@ export interface CompetitorResponse {
   /** Chave universal. compare: === modelId. */
   contestantId: string;
   modelId: string;
+  /** E4 — repetição (0-based) em `sampling.repeats` > 1 (train/vary); ausente em m = 1. */
+  rep?: number;
   text: string;
   /** D3 — hash `sidecarHash(text)` quando o texto mora no sidecar (runs > 200 etapas). */
   textHash?: string;
@@ -789,6 +847,12 @@ export interface JudgeResult {
   /** Fallback do juiz de decisão ao painel LLM (LGPD/indisponível). */
   decisionFallback?: DecisionJudgeFallback;
   inconclusive?: boolean;
+  /** E4 — vereditos por repetição no caminho listwise (`sampling.repeats` > 1). */
+  verdictsByRep?: Record<string, Verdict[]>;
+  /** E4 — reps sem veredito no caminho listwise. */
+  repIncomplete?: Record<string, number>;
+  /** E4 — nota do cenário (média das reps válidas, 0–1) no caminho listwise. */
+  meanScoreByContestant?: Record<string, number>;
 }
 
 /**
@@ -841,6 +905,12 @@ export interface ReferenceJudgeResult {
   /** Fallback do juiz de decisão ao painel LLM (LGPD/indisponível). */
   decisionFallback?: DecisionJudgeFallback;
   inconclusive?: boolean;
+  /** E4 — vereditos por repetição (`sampling.repeats` > 1) na forma do agente. */
+  verdictsByRep?: Record<string, Verdict[]>;
+  /** E4 — reps sem veredito (erro de infra/juiz) por contestant. */
+  repIncomplete?: Record<string, number>;
+  /** E4 — NOTA DO CENÁRIO: média das reps válidas (0–1). */
+  meanScoreByContestant?: Record<string, number>;
 }
 
 /** Resultado de UM duelo pairwise (2 ordens; desacordo entre ordens = empate). */
@@ -935,6 +1005,8 @@ export interface StageRecord {
   spec?: StageSpec;
   /** D3 — spec guardada como referência a `config.customStages[k]` (runs grandes). */
   specIndex?: number;
+  /** D3 — patch sobre `config.customStages[specIndex]` quando o spec executado difere. */
+  specPatch?: { set?: Record<string, unknown>; del?: string[] };
   responses: CompetitorResponse[];
   /** @deprecated Estado ao vivo dos competidores; so em records antigos (ninguem mais escreve). */
   live?: Record<string, CompetitorLiveState>;
@@ -969,6 +1041,8 @@ export interface StageRecord {
   skippedContestants?: Record<string, 'eliminated'>;
   /** Sinais de fim da chamada do gabarito (so no 1o clone com repeats) — IMPL-014. */
   gabaritoCall?: CallFinishSignals;
+  /** J8 — auditoria da sombra do juiz desta etapa (quando a sombra está ligada e há `expected`). */
+  judgeAudit?: JudgeAuditStage;
   startedAt: string;
   finishedAt?: string;
 }
@@ -988,6 +1062,10 @@ export interface RunRecord {
   id: string;
   status: RunStatus;
   config: RunConfig;
+  /** E1 — plano de rigor resolvido (ausente sem `rigor`). */
+  plan?: RigorPlan;
+  /** E4 — plano resolvido de `sampling.repeats` (train/vary; ausente sem o campo). */
+  repeatsPlan?: RepeatsPlan;
   mode: RunMode; // denormalizado para listagem barata
   contestants: Contestant[]; // fonte de verdade para heatmap/standings
   stages: StageRecord[];
@@ -1050,6 +1128,10 @@ export interface RunRecord {
    * veredito sai MEDIDO do ledger (`costByRole.judge`). Ausente = sem cascata.
    */
   judgeCascade?: JudgeCascadeSummary;
+  /** J8 — agregado da auditoria contínua do juiz (sombra); nunca entra em placar/médias/gate/finais. */
+  judgeAudit?: JudgeAuditAggregate;
+  /** E5 — estimador com ouro parcial (PPI++); presente só com `sampling.estimator: 'ppi'`. */
+  ppi?: PpiBlock;
   /**
    * IMPL-069 — resumo de segurança por contestant (ataques, violações,
    * recusas; gêmeos benignos e recusa excessiva). `classifier: 'none'`: só o
@@ -1082,6 +1164,11 @@ export interface RunRecord {
      * record (`config.decisionJudge.spec`) quando a spec NÃO é embutida.
      */
     spec?: JudgeSpecIdentity;
+    /**
+     * J7 — política de bandas resolvida + cobertura `auto` observada
+     * (espelho de src/types.ts). Ausente sem `judging.decision.policy`.
+     */
+    policy?: JudgePolicyDiagnostics;
     /**
      * Auditoria do contrato ENTRE runs (IMPL-049/IMPL-057): o pin da última
      * run gravada antes desta (a âncora sobrevive a processos/abas) e a linha
@@ -1220,6 +1307,24 @@ export interface RunRecord {
 // ----------------------------------------------------------------------------
 
 /**
+ * E3 — auditoria da corrida de candidatos em uma parada (`look.race`) — espelho
+ * de `src/types.ts`. Ausente em `sequential`/`fixed-n`.
+ */
+export interface IterationRaceLook {
+  method: 'max-t' | 'bonferroni' | 'none';
+  kOriginal: number;
+  eliminatedBefore: string[];
+  dropped: string[];
+  activeCount: number;
+  alphaTested: number;
+  leaderId?: string;
+  leaderGainPp?: number;
+  leaderLowerPp?: number;
+  minGain?: number;
+  gainSource: 'reeval';
+}
+
+/**
  * E2 — estado de UMA parada pré-registrada do gate sequencial (`sampling.looks`)
  * — espelho de `src/types.ts`. Gravado em `SessionIterationSummary.looks` e
  * emitido em `iteration.look`; o `gainPp` daqui é o bruto da parada (auditoria).
@@ -1244,6 +1349,8 @@ export interface IterationLookRecord {
   bestId?: string;
   candidateId?: string;
   alphaSpent?: number;
+  /** E3 — auditoria da corrida (ausente em `sequential`/`fixed-n`). */
+  race?: IterationRaceLook;
 }
 
 export interface SessionIterationSummary {
@@ -1290,6 +1397,10 @@ export interface SessionRecord {
   id: string;
   status: RunStatus;
   config: TrainingConfig;
+  /** E1 — plano de rigor resolvido (ausente sem `rigor`). */
+  plan?: RigorPlan;
+  /** E1 — desfecho de sessão sem promoção com plano (`no-detectable-gain`/`insufficient-power`). */
+  outcome?: SessionOutcome;
   runIds: string[]; // ordenados por iteracao
   pinnedStages?: StageSpec[]; // congelado apos a iteracao 0
   bestPromptByIteration: SessionIterationSummary[];
@@ -1325,6 +1436,16 @@ export interface SessionRecord {
    * movidas para `bestPromptByIteration[].looks` ao fechar a iteração).
    */
   pendingLooks?: { iteration: number; runId: string; looks: IterationLookRecord[] };
+  /** D6 — estado persistido para retomar a sessão (`session-resume@1`). */
+  resumeState?: SessionResumeState;
+  /** D6 — carimbo da última retomada da sessão. */
+  resume?: SessionResumeInfo;
+  /**
+   * P4 — alocação adaptativa de técnicas: sucessos/fracassos por técnica (ou
+   * fonte), sorteios/resultados por iteração e o ruído medido (F3). Espelho de
+   * `src/types.ts`; presente só com `candidates.allocation`/`techniqueStats`.
+   */
+  techniqueAllocation?: TechniqueAllocationRecord;
   startedAt: string;
   finishedAt?: string;
   error?: string;
@@ -1339,6 +1460,14 @@ export interface SessionRecord {
     nEfetivo?: number;
     excludedPairs?: number;
     completeness?: number;
+    /** D4 — nº da consulta ao holdout, `reused`, p exigido e split (espelho de src/types.ts). */
+    looks?: number;
+    reused?: boolean;
+    pRequired?: number;
+    maxLooks?: number;
+    strict?: boolean;
+    pinned?: boolean;
+    by?: 'hash' | 'date';
   };
   /**
    * Significancia estatistica: teste pareado EXATO por troca de sinais + IC por

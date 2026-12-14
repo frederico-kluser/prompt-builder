@@ -444,6 +444,50 @@ describe('P1 — reservatório (≤10%, mínimo 5), estratificação e 3 estrat�
     expect(carry.candidateSource).toBeUndefined();
     expect(carry.candidateMeta).toBeUndefined();
   });
+
+  it('campeão que já trazia demos: candidatos trocam o bloco, a régua mantém, e os retirados incluem os antigos', async () => {
+    const config = demoConfig(scenarios, { candidates: { sources: ['demos'] } });
+    const reservoirIds = planDemosSource(makeInput(scenarios, { config, slots: 2, iteration: 0, seed: 8 })).reservoirIds;
+    const oldIds = reservoirIds.slice(0, 3);
+    const oldDemos = selectFewShotDemos(
+      scenariosFromIds(scenarios, oldIds).map((s) => ({
+        question: s.question,
+        response: s.reference,
+        label: String(s.expected),
+      })),
+    );
+    const championPrompt = applyFewShotDemos(CHAMPION_PROMPT, oldDemos);
+    expect(demosOfPrompt(championPrompt).length).toBe(3);
+
+    const input = makeInput(scenarios, {
+      config,
+      slots: 2,
+      iteration: 1,
+      seed: 8,
+      champion: { contestantId: 'v0', systemPrompt: championPrompt, label: 'Campeão' },
+      previousRun: previousRunFor(scenarios, new Set([7, 68]), { championPrompt }),
+    });
+    const plan = planDemosSource(input);
+    const drafts = await demosSource.propose(input);
+    // A régua (`carry`) mantém o prompt do campeão, com os exemplos antigos.
+    const carry = drafts.find((d) => d.id === 'carry')!;
+    expect(carry.systemPrompt).toBe(championPrompt);
+    expect(carry.source).toBe('');
+    // Os candidatos TROCAM o bloco (applyFewShotDemos remove o antigo e anexa o novo).
+    const demos = drafts.filter((d) => d.source === DEMOS_SOURCE_ID);
+    expect(demos).toHaveLength(2);
+    for (const d of demos) {
+      const meta = d.meta as { exampleIds: string[]; requestedExampleIds: string[] };
+      expect(d.systemPrompt).toBe(expectedPromptFromIds(CHAMPION_PROMPT, scenarios, meta.requestedExampleIds));
+      expect(fewShotDemosOf(d.systemPrompt).length).toBe(meta.exampleIds.length);
+      // Um único bloco `<exemplos_reais>` (o antigo foi removido, não duplicado).
+      expect(d.systemPrompt.match(/<exemplos_reais>/g)).toHaveLength(1);
+    }
+    // O plano conta os exemplos ANTIGOS do campeão (a régua os leva para a run)
+    // e os novos — todos do mesmo reservatório.
+    expect(plan.removedFromSelection).toBeGreaterThanOrEqual(oldIds.length);
+    expect(plan.removedFromSelection).toBeLessThanOrEqual(plan.reservoirSize);
+  });
 });
 
 // ===========================================================================
@@ -861,6 +905,36 @@ describe('P1 — sessão real: fonte `demos` + `techniques` sem conflito de rég
     expect(tecnicas.every((c) => c.candidateSource === undefined)).toBe(true);
     expect(llm.rewriterCalls()).toBeGreaterThan(0);
   });
+
+  it('o motor web (shim do registro) usa a MESMA fonte `demos`', async () => {
+    const n = 35;
+    const config: TrainingConfig = {
+      ...goldenTrainingConfig(),
+      stages: n,
+      customStages: plantedDemoScenarios(n),
+      iterations: 2,
+      holdoutRatio: 0.3,
+      duels: false,
+      candidates: { sources: ['demos'] },
+      techniqueIds: ['cot'],
+    } as TrainingConfig;
+    const llm = createPlantedLlm({ techniques: plantedTechniqueMap(0), seed: 'p1-web' });
+    const { record, runs } = await runGoldenRaw('web', {
+      config,
+      llm,
+      fixedSessionId: '66666666-7777-4888-8999-aaaaaaaaaaaa',
+    });
+    expect(record.status, record.error).toBe('finished');
+    const demos = runs.flatMap((r) => r.contestants).filter((c) => c.candidateSource === DEMOS_SOURCE_ID);
+    expect(demos.length).toBeGreaterThan(0);
+    expect(
+      demos.every(
+        (c) =>
+          Array.isArray((c.candidateMeta as { exampleIds?: unknown }).exampleIds) &&
+          ((c.candidateMeta as { exampleIds: string[] }).exampleIds.length ?? 0) >= FEWSHOT_MIN_DEMOS,
+      ),
+    ).toBe(true);
+  });
 });
 
 // ===========================================================================
@@ -900,7 +974,7 @@ describe('P1 — banco V1 estendido (efeito de exemplos, n=50, +20 pp) e linha d
     });
   }, 180_000);
 
-  it('linha de base registra a grade de exemplos (100/célula + prefixo de 4) e a leitura', () => {
+  it('linha de base registra a grade de exemplos (200/célula + prefixo de 4) e a leitura', () => {
     expect(baseline.versao).toBe(1);
     expect(baseline.marcaExemplo).toBe(GOLDEN_DEMO_MARK);
     expect(baseline.grade).toEqual({

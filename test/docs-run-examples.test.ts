@@ -54,6 +54,52 @@ interface Example {
   args: string[];
 }
 
+/** Perfis confirmatórios: exigem cenários ANCORADOS (o `config example` é sintético). */
+const CONFIRMATORY_RIGOR = new Set(['padrao', 'rigoroso', 'exaustivo']);
+
+/** O exemplo pede um perfil de rigor confirmatório (`--rigor padrao|rigoroso|exaustivo`)? */
+function confirmatoryRigorOf(args: string[]): boolean {
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]!;
+    if (a === '--rigor') return CONFIRMATORY_RIGOR.has(args[i + 1] ?? '');
+    if (a.startsWith('--rigor=')) return CONFIRMATORY_RIGOR.has(a.slice('--rigor='.length));
+  }
+  return false;
+}
+
+/**
+ * Config de treino com 200 cenários ANCORADOS (`expected` + `labelSet`) e
+ * `sampling.maxScenarios: 200` — é o que os perfis confirmatórios pedem; o
+ * `config example` sintético recusaria com `config.synthetic_stage_cap`.
+ */
+function anchoredArenaConfig(): Record<string, unknown> {
+  const labels = ['baixa', 'media', 'alta'];
+  const scenarios = Array.from({ length: 200 }, (_, i) => ({
+    id: `s${String(i + 1).padStart(3, '0')}`,
+    question: `Urgência de: caso ${i + 1}. Responda só o rótulo.`,
+    productContext: 'Classifique o chamado em baixa, media ou alta.',
+    expected: labels[i % labels.length],
+    labelSet: labels,
+  }));
+  return {
+    format: 'arena-config@1',
+    mode: 'training',
+    theme: 'Triagem de urgência (exemplo ancorado da doc)',
+    stages: scenarios.length,
+    sampling: { maxScenarios: scenarios.length },
+    prompt: { text: 'Classifique a urgência do chamado.' },
+    models: {
+      datagen: 'xiaomi/mimo-v2.6-pro',
+      judges: ['google/gemini-3.8-flash', 'meta/muse-spark-1.3'],
+      reference: 'z-ai/glm-5.3-flash',
+      contestant: 'xiaomi/mimo-v2.6-pro',
+    },
+    variation: { optimize: true, techniques: ['persona', 'constraints', 'format'] },
+    training: { iterations: 3, holdoutRatio: 0.3 },
+    scenarios,
+  };
+}
+
 function sources(): DocSource[] {
   const out = readDocSources(ROOT);
   for (const f of EXTRA_DOCS) out.push({ file: f, markdown: readFileSync(path.join(ROOT, f), 'utf-8') });
@@ -113,6 +159,12 @@ describe('exemplos de run documentados passam no pré-voo (--dry-run, sem key, c
     expect(new Set(EXAMPLES.map((e) => e.verb))).toEqual(new Set(['compare', 'vary', 'train']));
   });
 
+  it('há exemplo de `train --rigor` confirmatório (padrao/rigoroso/exaustivo) na doc', () => {
+    // Cenário 1 da V4: o exemplo de `train --rigor padrao` passa no pré-voo com
+    // cenários ancorados e o `--budget` escrito.
+    expect(EXAMPLES.some((e) => e.verb === 'train' && confirmatoryRigorOf(e.args))).toBe(true);
+  });
+
   it.each(EXAMPLES.map((e) => [e.where, e] as const))('%s', (_where, ex) => {
     const cwd = mkdtempSync(path.join(work, 'ex-'));
     writeFileSync(path.join(cwd, 'prompt.md'), 'Você é um assistente de suporte. Responda de forma curta e correta.\n');
@@ -128,8 +180,14 @@ describe('exemplos de run documentados passam no pré-voo (--dry-run, sem key, c
     }
     const ci = args.indexOf('--config');
     if (ci >= 0) {
-      const gen = cli(['config', 'example', '--mode', ex.verb, '-o', args[ci + 1]], cwd);
-      expect(gen.status, `config example --mode ${ex.verb}: ${gen.stderr}`).toBe(0);
+      if (confirmatoryRigorOf(args)) {
+        // Perfil confirmatório exige ancorado: o teste entrega o config que a
+        // própria doc descreve (lista com `expected` + `sampling.maxScenarios`).
+        writeFileSync(path.join(cwd, args[ci + 1]!), `${JSON.stringify(anchoredArenaConfig(), null, 2)}\n`);
+      } else {
+        const gen = cli(['config', 'example', '--mode', ex.verb, '-o', args[ci + 1]], cwd);
+        expect(gen.status, `config example --mode ${ex.verb}: ${gen.stderr}`).toBe(0);
+      }
     }
     const r = cli([ex.verb, ...args, '--dry-run', '--json'], cwd);
     let out: { ok?: boolean; error?: { code?: string; message?: string; details?: { estimate?: { low?: number; high?: number } } } } = {};

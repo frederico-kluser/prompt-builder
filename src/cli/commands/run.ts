@@ -9,12 +9,12 @@ import { trainToCompletion } from '../../trainer.js';
 import { prepareOptsFor } from '../../prepareRun.js';
 import { subscribe, subscribeSession } from '../../events.js';
 import { loadRun, loadSession, resolveNoiseCalibration } from '../../storage.js';
-import { makeCallEstimator } from '../../estimate.js';
+import { attachRigorCost, formatShadowSummary, makeCallEstimator } from '../../estimate.js';
 import { agentExecFields, agentExecRefusalMessage, parseRunConfig } from '../../runConfigSchema.js';
 import { parseArenaConfig, type ArenaConfigFile } from '../../configFile.js';
 import { checkRunPii, describeRunPii } from '../../engine/pii.js';
 import { arenaConfigToRunConfig, libraryRefFrom } from '../../arenaConfig.js';
-import { listItems } from '../../library.js';
+import { getProfile, listItems, readHoldoutSplit } from '../../library.js';
 import {
   curatedKofN,
   curationStatus,
@@ -25,7 +25,11 @@ import {
   toStageSpec,
   type LibraryItem,
 } from '../../engine/libraryCore.js';
-import { HOLDOUT_RATIO_DEFAULT, splitHoldout } from '../../holdout.js';
+import {
+  isHoldoutPlanError,
+  resolveHoldoutPlan,
+  type ResolvedHoldoutPlan,
+} from '../../engine/holdoutPlan.js';
 import {
   formatGateSummary,
   formatPowerPlan,
@@ -34,10 +38,24 @@ import {
   type PowerPlan,
 } from '../../stats.js';
 import { holdoutSkipReasonText } from '../../holdout.js';
-import { holdoutSkipReasonOf } from '../../engine/sessionDecision.js';
+import { holdoutSkipReasonOf, sessionOutcomeText } from '../../engine/sessionDecision.js';
 import { TRAINING_DEFAULT_STAGES } from '../../engine/trainingPolicy.js';
 import { JEV_ENGINE_REMOVED_MESSAGE } from '../../engine/judgeEngine.js';
+// E1 — planejador de rigor: perfil/alvo → cenários, paradas, variantes, P(validar).
+import {
+  applyRigorPlan,
+  formatRigorPlan,
+  isRigorProfile,
+  resolveRigor,
+  rigorActive,
+  type RigorPlan,
+} from '../../engine/rigor.js';
+// E2 — `--looks`/`--spending`: validação de uso (exit 2) e o mesmo contrato do arquivo.
+import { isSpendingScheme, looksListIssue } from '../../engine/training/sequentialPolicy.js';
+// E4 — `--repeats` (train/vary): 1..5 ou `auto`; plano/recusas em engine/repeats.
+import { formatRepeatsPlanLines, planRepeats, type RepeatsPlan } from '../../engine/repeats.js';
 import { resolveJudgeSpecFlag, resolveJudgeSpecRefsInConfig } from '../judgeSpecIo.js';
+import { resolveJudgePolicyFlag, resolveJudgePolicyRefsInConfig } from '../judgePolicyIo.js';
 import {
   MAX_SCENARIOS_MAX,
   MAX_SCENARIOS_MIN,
@@ -48,6 +66,14 @@ import {
   stageCountMessage,
 } from '../../engine/stageCount.js';
 import { sampleScenarioItems } from '../../engine/scenarioSample.js';
+// E5 — ouro parcial (PPI++): isenção da âncora só com `ppi` e o bloco do
+// record/`--json`.
+import {
+  checkGoldSampling,
+  filterAnchorIssuesForPpi,
+  ppiRequested,
+  type PpiGoldStageLike,
+} from '../../engine/ppi.js';
 import {
   FEATURE_PENDING_CODE,
   FEATURE_PENDING_HINT,
@@ -115,11 +141,13 @@ import { retentionSweep } from '../records.js';
 import { recordRunCompletedTelemetry } from './telemetry.js';
 import type {
   CostRole,
+  PpiBlock,
   RunConfig,
   RunMode,
   RunRecord,
   SessionRecord,
   ReasoningLevel,
+  RigorProfile,
   TrainingConfig,
 } from '../../types.js';
 
@@ -155,6 +183,9 @@ const OPTIONS = {
   // alias `~`; o primeiro é o principal) e agregação (`unanimous` | `majority`).
   'judge-panel': { type: 'string' },
   'judge-aggregation': { type: 'string' },
+  // J7: política de bandas — `default` | `calibrated` | arquivo
+  // `judge-bench-policy@1` (gerado por `judge bench fit`).
+  'judge-policy': { type: 'string' },
   // REMOVIDA (o JEV saiu do produto): só existe para falhar com a solução
   // (`--judge-decision-model`) em vez do genérico "flag desconhecida".
   'jev-judge-model': { type: 'string' },
@@ -172,6 +203,12 @@ const OPTIONS = {
   'timeout-ms': { type: 'string' },
   'min-gain': { type: 'string' },
   'holdout-ratio': { type: 'string' },
+  // E4 — repetições por cenário em train/vary: `1..5` ou `auto` (só chat; o
+  // compare usa `repeats` no config, 1..3 — a flag é recusada lá).
+  repeats: { type: 'string' },
+  // D4 — holdout pinado/por data: `--holdout-by hash|date` (liberada; ver
+  // `training.holdout` em agent-docs/rigor.md).
+  'holdout-by': { type: 'string' },
   // Reflexao GEPA: deterministic (default) | llm (meta-modelo) | off (F2 §7.5).
   reflection: { type: 'string' },
   budget: { type: 'string' },
@@ -206,7 +243,8 @@ const OPTIONS = {
   'max-scenarios': { type: 'string' },
   'target-delta': { type: 'string' },
   looks: { type: 'string' },
-  'holdout-by': { type: 'string' },
+  spending: { type: 'string' },
+  candidates: { type: 'string' },
   'technique-stats': { type: 'string' },
 } as const;
 /** Spec das flags de compare/vary/train — o docs-lint roda os exemplos da doc nela (IMPL-119). */
@@ -305,6 +343,168 @@ function list(v: unknown): string[] | undefined {
 }
 
 /**
+ * E2 — `--looks`: `'auto'`, `'off'` ou lista crescente de cenários de seleção
+ * (`--looks 50,100,200`). Uso inválido (ex.: `--looks 50,40`) = exit 2, nada
+ * gasto — a mesma regra do arquivo (`looksListIssue`).
+ */
+export function looksFlag(v: unknown): number[] | 'auto' | 'off' | undefined {
+  if (v === undefined) return undefined;
+  // Testes/chamadores diretos podem passar o valor já tipado (array/auto/off).
+  if (Array.isArray(v)) {
+    const issue = looksListIssue(v);
+    if (issue) {
+      throw new CliError(`--looks inválido: ${issue}.`, EXIT.USAGE, { flag: '--looks', value: v }, {
+        code: 'usage.invalid_flag_value',
+        hint: "Use uma lista estritamente crescente de cenários (ex.: --looks 50,100,200) ou 'auto'/'off'.",
+      });
+    }
+    return [...v];
+  }
+  if (v === 'auto' || v === 'off') return v;
+  const bruto = typeof v === 'string' ? v.trim() : '';
+  if (bruto === 'auto' || bruto === 'off') return bruto;
+  const partes = bruto.split(',').map((s) => s.trim()).filter(Boolean);
+  const nums = partes.map(Number);
+  if (partes.length === 0 || nums.some((x) => !Number.isFinite(x) || !Number.isInteger(x))) {
+    throw new CliError(
+      `--looks deve ser 'auto', 'off' ou uma lista crescente de cenários (inteiros >= 1).`,
+      EXIT.USAGE,
+      { flag: '--looks', value: v },
+      {
+        code: 'usage.invalid_flag_value',
+        hint: "Ex.: --looks auto, --looks off ou --looks 50,100,200 (cenários de SELEÇÃO acumulados).",
+      },
+    );
+  }
+  const issue = looksListIssue(nums);
+  if (issue) {
+    throw new CliError(`--looks inválido: ${issue}.`, EXIT.USAGE, { flag: '--looks', value: v }, {
+      code: 'usage.invalid_flag_value',
+      hint: "Use uma lista estritamente crescente de cenários (ex.: --looks 50,100,200) ou 'auto'/'off'.",
+    });
+  }
+  return nums;
+}
+
+/** E2 — `--spending`: `'obf'` (default) ou `'pocock'`; outro valor = exit 2. */
+export function spendingFlag(v: unknown): 'obf' | 'pocock' | undefined {
+  if (v === undefined) return undefined;
+  if (isSpendingScheme(v)) return v;
+  throw new CliError(`--spending deve ser 'obf' ou 'pocock'.`, EXIT.USAGE, { flag: '--spending', value: v }, {
+    code: 'usage.invalid_flag_value',
+    hint: "Use --spending obf (default, conservadora no começo) ou --spending pocock (α_k igual em cada parada).",
+  });
+}
+
+/**
+ * E4 — `--repeats <1..5|auto>`: repetições por cenário em `train` e `vary`.
+ * Uso inválido (não inteiro 1..5, nem `auto`) = exit 2, nada gasto. No compare
+ * a flag é recusada com dica para o `repeats` (1..3) do config.
+ */
+export function repeatsFlag(v: unknown): number | 'auto' | undefined {
+  if (v === undefined) return undefined;
+  if (v === 'auto') return 'auto';
+  const bruto = typeof v === 'string' ? v.trim() : '';
+  const x = bruto === '' ? Number.NaN : Number(bruto);
+  if (!Number.isFinite(x) || !Number.isInteger(x) || x < 1 || x > 5) {
+    throw new CliError('--repeats deve ser um inteiro entre 1 e 5 ou "auto".', EXIT.USAGE, {
+      flag: '--repeats',
+      value: v,
+    }, {
+      code: 'usage.invalid_flag_value',
+      hint: 'Ex.: --repeats 3 (cada cenário responde 3×; a nota do cenário é a média) ou --repeats auto.',
+    });
+  }
+  return x;
+}
+
+/**
+ * E1 — `--rigor <perfil>`: `rapido` | `padrao` | `rigoroso` | `exaustivo`;
+ * outro valor = exit 2, nada gasto.
+ */
+export function rigorFlag(v: unknown): RigorProfile | undefined {
+  if (v === undefined) return undefined;
+  if (isRigorProfile(v)) return v;
+  throw new CliError(
+    "--rigor deve ser 'rapido', 'padrao', 'rigoroso' ou 'exaustivo'.",
+    EXIT.USAGE,
+    { flag: '--rigor', value: v },
+    {
+      code: 'usage.invalid_flag_value',
+      hint: "Ex.: --rigor rigoroso (10 pp/400 cenários) ou --rigor padrao (15 pp/200); veja `prompt-builder estimate -c <arq>`.",
+    },
+  );
+}
+
+/**
+ * E1 — `--target-delta <p.p.>`: ganho-alvo (1..50 p.p.) que vence o alvo do
+ * perfil; valor inválido = exit 2, nada gasto.
+ */
+export function targetDeltaFlag(v: unknown): number | undefined {
+  if (v === undefined) return undefined;
+  const bruto = typeof v === 'string' ? v.trim() : '';
+  const x = bruto === '' ? Number.NaN : Number(bruto);
+  if (!Number.isFinite(x) || x < 1 || x > 50) {
+    throw new CliError('--target-delta deve ser um número de 1 a 50 (p.p.).', EXIT.USAGE, { flag: '--target-delta', value: v }, {
+      code: 'usage.invalid_flag_value',
+      hint: 'Ex.: --target-delta 10 (menor ganho que você quer certificar, em pontos percentuais).',
+    });
+  }
+  return x;
+}
+
+/**
+ * P4 — `--technique-stats <arquivo>`: caminho do state `technique-stats@1`
+ * (opcional entre sessões, por chave modelo+perfil); vazio/ausente = sem
+ * arquivo. Valor vazio = exit 2, nada gasto.
+ */
+export function techniqueStatsFlag(v: unknown): string | undefined {
+  if (v === undefined) return undefined;
+  const caminho = typeof v === 'string' ? v.trim() : '';
+  if (!caminho) {
+    throw new CliError('--technique-stats precisa de um caminho de arquivo.', EXIT.USAGE, {
+      flag: '--technique-stats',
+      value: v,
+    }, {
+      code: 'usage.invalid_flag_value',
+      hint: 'Ex.: --technique-stats ./tecnicas-stats.json (arquivo technique-stats@1 por modelo+perfil).',
+    });
+  }
+  return caminho;
+}
+
+/**
+ * E3 — `--candidates <N>`: variantes por iteração (inteiro 1..24). Acima de 6
+ * liga a corrida de candidatos (exige `sampling.looks` ≠ 'off'); uso inválido
+ * (não inteiro, fora da faixa) = exit 2, nada gasto.
+ */
+export function candidatesFlag(v: unknown): number | undefined {
+  if (v === undefined) return undefined;
+  const bruto = typeof v === 'string' ? v.trim() : '';
+  const x = bruto === '' ? Number.NaN : Number(bruto);
+  if (!Number.isFinite(x) || !Number.isInteger(x) || x < 1 || x > 24) {
+    throw new CliError('--candidates deve ser um inteiro entre 1 e 24.', EXIT.USAGE, { flag: '--candidates', value: v }, {
+      code: 'usage.invalid_flag_value',
+      hint: 'Ex.: --candidates 12 (acima de 6 liga a corrida de candidatos; exige sampling.looks ≠ off).',
+    });
+  }
+  return x;
+}
+
+/**
+ * `--holdout-by hash|date` (D4): validação de uso (exit 2, nada gasto). A
+ * flag é visível no `--help` (liberada pela receita do §6, regra 22).
+ */
+export function holdoutByFlag(v: unknown): 'hash' | 'date' | undefined {
+  if (v === undefined) return undefined;
+  if (v === 'hash' || v === 'date') return v;
+  throw new CliError("--holdout-by deve ser 'hash' ou 'date'.", EXIT.USAGE, { flag: '--holdout-by', value: v }, {
+    code: 'usage.invalid_flag_value',
+    hint: "Use --holdout-by hash (default: split intercalado por posição) ou --holdout-by date (holdout = itens com observedAt mais recente).",
+  });
+}
+
+/**
  * F2 — flags do roadmap → campos equivalentes no RunConfig. As flags ainda
  * RESERVADAS caem na recusa do gate (`pendingFeatureIssues`, antes do zod);
  * as já liberadas (`--max-scenarios` D2, `--judge-panel`/`--judge-aggregation`
@@ -312,26 +512,20 @@ function list(v: unknown): string[] | undefined {
  */
 export function pendingFlagFields(values: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
-  if (values.rigor !== undefined) out.rigor = values.rigor;
+  const rigor = rigorFlag(values.rigor);
+  if (rigor !== undefined) out.rigor = rigor;
 
   const sampling: Record<string, unknown> = {};
   if (values['max-scenarios'] !== undefined) {
     const x = Number(values['max-scenarios']);
     sampling.maxScenarios = Number.isFinite(x) ? x : values['max-scenarios'];
   }
-  if (values['target-delta'] !== undefined) {
-    const x = Number(values['target-delta']);
-    sampling.targetDeltaPp = Number.isFinite(x) ? x : values['target-delta'];
-  }
-  if (values.looks !== undefined) {
-    const bruto = typeof values.looks === 'string' ? values.looks.trim() : '';
-    if (bruto === 'auto' || bruto === 'off') {
-      sampling.looks = bruto;
-    } else {
-      const nums = bruto.split(',').map((x) => x.trim()).filter(Boolean).map(Number);
-      sampling.looks = nums.length > 0 && nums.every((x) => Number.isFinite(x)) ? nums : values.looks;
-    }
-  }
+  const targetDelta = targetDeltaFlag(values['target-delta']);
+  if (targetDelta !== undefined) sampling.targetDeltaPp = targetDelta;
+  if (values.looks !== undefined) sampling.looks = looksFlag(values.looks);
+  if (values.spending !== undefined) sampling.spending = spendingFlag(values.spending);
+  const repeats = repeatsFlag(values.repeats);
+  if (repeats !== undefined) sampling.repeats = repeats;
   if (Object.keys(sampling).length > 0) out.sampling = sampling;
 
   const decisionJudge: Record<string, unknown> = {};
@@ -343,8 +537,18 @@ export function pendingFlagFields(values: Record<string, unknown>): Record<strin
   if (Object.keys(decisionJudge).length > 0) out.decisionJudge = decisionJudge;
 
   if (values['holdout-by'] !== undefined) out.holdout = { by: values['holdout-by'] };
+  if (values.candidates !== undefined) {
+    out.candidates = {
+      ...((out.candidates as Record<string, unknown> | undefined) ?? {}),
+      perIteration: candidatesFlag(values.candidates),
+    };
+  }
   if (values['technique-stats'] !== undefined) {
-    out.candidates = { techniqueStats: { path: values['technique-stats'] } };
+    const caminho = techniqueStatsFlag(values['technique-stats']);
+    out.candidates = {
+      ...((out.candidates as Record<string, unknown> | undefined) ?? {}),
+      ...(caminho !== undefined ? { techniqueStats: { path: caminho } } : {}),
+    };
   }
   return out;
 }
@@ -447,18 +651,14 @@ export interface ResolveLibraryOptions {
  */
 function holdoutCurationIssue(
   selecionados: LibraryItem[],
-  config: RunConfig,
+  plan: ResolvedHoldoutPlan<LibraryItem>,
 ): { issue: string; holdoutIds: string[]; enforced: boolean } | null {
-  if (config.mode !== 'training') return null;
-  const ratio = (config as TrainingConfig).holdoutRatio;
-  if (ratio === 0) return null;
-  const split = splitHoldout(selecionados, ratio ?? HOLDOUT_RATIO_DEFAULT);
-  if (split.strength !== 'holdout') return null;
-  const issue = requireApprovedIssue(split.holdout);
+  if (plan.strength !== 'holdout') return null;
+  const issue = requireApprovedIssue(plan.holdout);
   if (!issue) return null;
   return {
     issue,
-    holdoutIds: split.holdout.map((i) => i.id),
+    holdoutIds: plan.holdout.map((i) => i.id),
     enforced: selecionados.some((i) => typeof i.state === 'string'),
   };
 }
@@ -483,6 +683,12 @@ export async function resolveArenaLibrary(
       );
     }
     const maxScenarios = configuredMaxScenarios(config.sampling);
+    // E5 — ouro parcial (PPI++): só compare/vary (parsers já recusam no treino).
+    // Com `ppi` as DUAS regras que barram entrada sem ouro caem: itens sem
+    // `reference`/`expected` são aceitos (julgados contra gabarito de IA) e a
+    // âncora obrigatória acima de 50 cai. O resto (teto, curadoria, holdout,
+    // labelSet) continua.
+    const ppi = ppiRequested(config.mode, config.sampling);
     // D2 — `scenarios.sample`: amostragem determinística/estratificada ANTES
     // das checagens de âncora/curadoria — só o que vai RODAR precisa estar
     // ancorado. Sem `sample`, a seleção inteira segue como hoje.
@@ -521,8 +727,20 @@ export async function resolveArenaLibrary(
     } else {
       selecionados = disponiveis;
     }
+    // E1 — perfil confirmatório + `sampling.maxScenarios`: o teto explícito
+    // vence o perfil e a seleção é cortada ao teto (o planejador avisa o
+    // shortfall e o que deixou de ser certificável). Sem rigor, D2 recusa como
+    // antes (`librarySelectionIssues`).
+    const perfilRigor = config.rigor;
+    if (
+      maxScenarios !== undefined &&
+      selecionados.length > maxScenarios &&
+      (perfilRigor === 'padrao' || perfilRigor === 'rigoroso' || perfilRigor === 'exaustivo')
+    ) {
+      selecionados = selecionados.slice(0, maxScenarios);
+    }
     const semGabarito = selecionados.filter((i) => !hasGabarito(i));
-    if (semGabarito.length) {
+    if (!ppi && semGabarito.length) {
       const ids = semGabarito.map((i) => i.id);
       throw new CliError(
         `Evolve recusa itens SEM gabarito (reference ou expected) — paridade com o 409 do prompt-arena: ${ids.join(', ')}. ` +
@@ -552,15 +770,52 @@ export async function resolveArenaLibrary(
     // D2 — teto por origem: biblioteca sem `sampling.maxScenarios` segue a
     // seleção inteira (até o teto absoluto de 5000); com o campo, a seleção
     // não pode excedê-lo (use `scenarios.sample` para reduzir).
-    const capIssues = librarySelectionIssues({
-      selected: selecionados,
-      ...(maxScenarios !== undefined ? { maxScenarios } : {}),
-    });
+    const capIssues = filterAnchorIssuesForPpi(
+      config.mode,
+      config.sampling,
+      librarySelectionIssues({
+        selected: selecionados,
+        ...(maxScenarios !== undefined ? { maxScenarios } : {}),
+      }),
+    );
     if (capIssues.length > 0) {
       throw new CliError(stageCountMessage(capIssues), EXIT.CONFIG, { issues: capIssues }, {
         code: capIssues[0]!.code,
         ...(capIssues[0]!.hint ? { hint: capIssues[0]!.hint } : {}),
       });
+    }
+    // D4 — split de holdout pelo MESMO resolvedor dos outros três lugares
+    // (`resolveHoldoutPlan`): lê o papel dos itens no split pinado do perfil
+    // (se houver), valida pinned/data (recusa exit 3 com os ids) e devolve os
+    // avisos de quase-duplicata para a narração da run.
+    config.libraryProfile = lib.profile;
+    let holdoutPlan: ResolvedHoldoutPlan<LibraryItem> | undefined;
+    if (config.mode === 'training') {
+      try {
+        const splitExistente =
+          config.holdout?.pinned === true ? await readHoldoutSplit(lib.profile) : undefined;
+        if (splitExistente?.error) {
+          throw new CliError(
+            `${splitExistente.error} (perfil "${lib.profile}").`,
+            EXIT.CONFIG,
+            { profile: lib.profile },
+            {
+              code: 'library.holdout_split_invalid',
+              hint:
+                `Corrija/remova library/${lib.profile}/holdout-split.json ou rode ` +
+                `\`prompt-builder library holdout rotate --profile ${lib.profile}\`.`,
+            },
+          );
+        }
+        holdoutPlan = resolveHoldoutPlan(selecionados, config, splitExistente?.split?.roles);
+      } catch (err) {
+        if (isHoldoutPlanError(err)) {
+          throw new CliError(err.message, EXIT.CONFIG, { ids: err.ids, profile: lib.profile }, {
+            code: err.code,
+          });
+        }
+        throw err;
+      }
     }
     // IMPL-090: curadoria (k de n) + recusas opt-in/holdout ANTES de gastar.
     const status = curationStatus(selecionados);
@@ -572,6 +827,8 @@ export async function resolveArenaLibrary(
       unapproved: status.unapproved,
       warnings: curationWarnings(selecionados),
     };
+    // D4 — avisos do plano de holdout (quase-duplicatas de fronteira, etc.).
+    for (const w of holdoutPlan?.warnings ?? []) curation.warnings.push(w);
     if (opts.requireApproved) {
       const issue = requireApprovedIssue(selecionados);
       if (issue) {
@@ -583,7 +840,7 @@ export async function resolveArenaLibrary(
         });
       }
     }
-    const holdout = holdoutCurationIssue(selecionados, config);
+    const holdout = holdoutPlan ? holdoutCurationIssue(selecionados, holdoutPlan) : null;
     if (holdout?.enforced) {
       throw new CliError(`Holdout com item não aprovado — a confirmação final exige 100% aprovados: ${holdout.issue}.`, EXIT.CONFIG, {
         curation,
@@ -603,6 +860,50 @@ export async function resolveArenaLibrary(
     opts.onCuration?.(curation);
     config.customStages = selecionados.map((i) => toStageSpec(i));
     config.stages = selecionados.length;
+    if (ppi) {
+      // E5 — ouro parcial:
+      //   • o veredito do juiz nos itens COM ouro (`expected`) vem da sombra
+      //     `pipeline` (J8) taxa 1 — o MESMO procedimento (gabarito de IA +
+      //     juiz) aplicado aos itens sem ouro;
+      //   • itens sem ouro são julgados contra gabarito de IA como um cenário
+      //     gerado → liga `referenceJudging` se o modo não o trazia;
+      //   • grava a proveniência do ouro do perfil em `libraryGold` (o
+      //     orquestrador confere se os `expected` são exatamente os sorteados).
+      // A sombra só é LIGADA quando o ouro é uma amostra aleatória válida
+      // (`gold sample` + todos os sorteados na seleção rotulados): com ouro
+      // convenience o estimador está desligado e não há por que pagar sombra.
+      const perfil = await getProfile(lib.profile);
+      const goldSelecionado = selecionados.some((i) => i.expected !== undefined);
+      // Perfil com ouro e sem `goldSampling` declarado = ouro escolhido à mão
+      // (`convenience`): o estimador fica DESLIGADO com aviso explícito.
+      const samplingDeclarada =
+        perfil?.goldSampling ?? (goldSelecionado ? ('convenience' as const) : undefined);
+      const goldCheck = checkGoldSampling(
+        selecionados.map((i) => ({
+          ...(i.id ? { id: i.id } : {}),
+          ...(i.expected !== undefined ? { expected: i.expected } : {}),
+        })),
+        perfil
+          ? {
+              ...(samplingDeclarada !== undefined ? { sampling: samplingDeclarada } : {}),
+              ...(perfil.goldSample?.ids ? { sampledIds: [...perfil.goldSample.ids] } : {}),
+            }
+          : undefined,
+      );
+      if (goldCheck.ok) {
+        config.decisionJudge = {
+          ...(config.decisionJudge ?? {}),
+          shadow: 'pipeline',
+          shadowRate: 1,
+        };
+      }
+      if (semGabarito.length > 0) config.referenceJudging = true;
+      config.libraryGold = {
+        profile: lib.profile,
+        ...(samplingDeclarada !== undefined ? { sampling: samplingDeclarada } : {}),
+        ...(perfil?.goldSample?.ids ? { sampledIds: [...perfil.goldSample.ids] } : {}),
+      };
+    }
     // D2 — reimportação: acima de 50 a biblioteca rodou a seleção inteira SEM
     // `sampling.maxScenarios`; o record grava o teto efetivo (= seleção) para
     // `runs export`/`reproduce` devolverem um config que reimporta.
@@ -646,6 +947,25 @@ export interface ConfigFromJsonOptions {
    * lista inline de 200 sem o campo no arquivo não passaria).
    */
   maxScenarios?: number;
+  /** E2 — `--looks`/`--spending` com `--config`: sobrescrevem `sampling.*` no JSON cru antes do parse. */
+  looks?: number[] | 'auto' | 'off';
+  spending?: 'obf' | 'pocock';
+  /** E4 — `--repeats` com `--config`: sobrescreve `sampling.repeats` antes do parse. */
+  repeats?: number | 'auto';
+  /** E3 — `--candidates <N>` com `--config`: sobrescreve `candidates.perIteration` no JSON cru antes do parse. */
+  candidatesPerIteration?: number;
+  /** D4 — `--holdout-by` com `--config`: sobrescreve `training.holdout.by` antes do parse. */
+  holdoutBy?: 'hash' | 'date';
+  /** E1 — `--rigor <perfil>` com `--config`: sobrescreve `rigor` antes do parse. */
+  rigor?: RigorProfile;
+  /** E1 — `--target-delta <p.p.>` com `--config`: sobrescreve `sampling.targetDeltaPp`. */
+  targetDeltaPp?: number;
+  /**
+   * P4 — `--technique-stats <arquivo>` com `--config`: sobrescreve
+   * `training.candidates.techniqueStats.path` (arena) ou
+   * `candidates.techniqueStats.path` (RunConfig cru) antes do parse.
+   */
+  techniqueStatsPath?: string;
 }
 
 /**
@@ -665,9 +985,49 @@ export async function configFromJson(
   // olha o JSON cru ANTES do parse (a mensagem não depende de a config agente
   // ser válida — arena-agent-config@1 também cai aqui) e o resultado depois.
   if (!opts.inspectOnly) refuseAgentExec(input);
-  const config = await configFromJsonUnchecked(input, pii, opts.library, opts.baseDir, opts.maxScenarios);
+  const config = await configFromJsonUnchecked(input, pii, opts.library, opts.baseDir, {
+    ...(opts.maxScenarios !== undefined ? { maxScenarios: opts.maxScenarios } : {}),
+    ...(opts.targetDeltaPp !== undefined ? { targetDeltaPp: opts.targetDeltaPp } : {}),
+    ...(opts.looks !== undefined ? { looks: opts.looks } : {}),
+    ...(opts.spending !== undefined ? { spending: opts.spending } : {}),
+    ...(opts.repeats !== undefined ? { repeats: opts.repeats } : {}),
+  }, opts.holdoutBy, opts.candidatesPerIteration, opts.rigor, opts.techniqueStatsPath);
   if (!opts.inspectOnly) refuseAgentExec(config);
   return config;
+}
+
+/**
+ * E1 — `rigor` confirmatório + `sampling.maxScenarios`: o teto explícito vence
+ * o perfil, mas a lista pinada acima do teto ainda faria o schema/D2 recusar
+ * antes de o planejador cortar. Aqui a lista (inline) é cortada ANTES do parse
+ * e `stages` acompanha; a biblioteca é cortada em `resolveArenaLibrary`. Sem
+ * `rigor`, o comportamento (e as recusas) da D2 ficam idênticos.
+ */
+function preTrimScenariosForRigor(json: unknown, rigorOverride?: RigorProfile): unknown {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) return json;
+  const cru = json as Record<string, unknown>;
+  const rigor = (rigorOverride ?? cru.rigor) as RigorProfile | undefined;
+  const confirmatorio = rigor === 'padrao' || rigor === 'rigoroso' || rigor === 'exaustivo';
+  if (!confirmatorio) return json;
+  const max = configuredMaxScenarios(cru.sampling);
+  if (max === undefined) return json;
+  const isArena = typeof cru.format === 'string';
+  const listKey = isArena ? 'scenarios' : 'customStages';
+  const lista = cru[listKey];
+  if (Array.isArray(lista) && lista.length > max) {
+    const next: Record<string, unknown> = { ...cru, [listKey]: lista.slice(0, max) };
+    const rawStages = typeof next.stages === 'number' && Number.isFinite(next.stages) ? next.stages : undefined;
+    if (rawStages !== undefined && rawStages > max) next.stages = max;
+    return next;
+  }
+  if (!isArena) {
+    const seed = cru.scenarioSeed;
+    const rawStages = typeof cru.stages === 'number' && Number.isFinite(cru.stages) ? cru.stages : undefined;
+    if (Array.isArray(seed) && rawStages !== undefined && seed.length >= rawStages && seed.length > max) {
+      return { ...cru, scenarioSeed: seed.slice(0, max), stages: Math.min(rawStages, max) };
+    }
+  }
+  return json;
 }
 
 function refuseAgentExec(config: unknown): void {
@@ -679,12 +1039,60 @@ function refuseAgentExec(config: unknown): void {
   });
 }
 
+/**
+ * P4 — resolve o caminho de `training.candidates.techniqueStats` (arena) ou
+ * `candidates.techniqueStats` (RunConfig cru) relativo ao ARQUIVO de config.
+ * Caminho absoluto fica intocado; sem `baseDir` (MCP/API) o trainer resolve
+ * contra o cwd. O arquivo é opcional: não se valida existência aqui (ausente =
+ * primeira sessão; inválido/outro modelo = ignorado com aviso no treino).
+ */
+function resolveTechniqueStatsPathInConfig(json: unknown, baseDir?: string): unknown {
+  if (!baseDir || !json || typeof json !== 'object' || Array.isArray(json)) return json;
+  const cru = json as Record<string, unknown>;
+  const objeto = (v: unknown): Record<string, unknown> | undefined =>
+    v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  const aplicar = (
+    candidates: Record<string, unknown> | undefined,
+  ): { candidates?: Record<string, unknown>; changed: boolean } => {
+    const stats = objeto(candidates?.techniqueStats);
+    const p = stats?.path;
+    if (typeof p !== 'string' || !p.trim() || path.isAbsolute(p)) return { candidates, changed: false };
+    return {
+      candidates: {
+        ...(candidates ?? {}),
+        techniqueStats: { ...(stats ?? {}), path: path.resolve(baseDir, p.trim()) },
+      },
+      changed: true,
+    };
+  };
+  if (typeof cru.format === 'string') {
+    const training = objeto(cru.training);
+    if (!training) return json;
+    const r = aplicar(objeto(training.candidates));
+    if (!r.changed) return json;
+    return { ...cru, training: { ...training, candidates: r.candidates } };
+  }
+  const r = aplicar(objeto(cru.candidates));
+  if (!r.changed) return json;
+  return { ...cru, candidates: r.candidates };
+}
+
 async function configFromJsonUnchecked(
   input: unknown,
   pii: { allowPii?: boolean; piiMode?: 'redact' | 'synthetic' },
   library: ResolveLibraryOptions = {},
   baseDir?: string,
-  maxScenariosOverride?: number,
+  samplingPatch: {
+    maxScenarios?: number;
+    targetDeltaPp?: number;
+    looks?: number[] | 'auto' | 'off';
+    spending?: 'obf' | 'pocock';
+    repeats?: number | 'auto';
+  } = {},
+  holdoutBy?: 'hash' | 'date',
+  candidatesPerIteration?: number,
+  rigorOverride?: RigorProfile,
+  techniqueStatsPath?: string,
 ): Promise<RunConfig> {
   let json = input;
 
@@ -694,21 +1102,99 @@ async function configFromJsonUnchecked(
   if (pii.piiMode && json && typeof json === 'object') {
     json = { ...(json as Record<string, unknown>), piiMode: pii.piiMode };
   }
-  // D2 — `--max-scenarios` sobre o arquivo: injeta o teto no JSON cru (antes
-  // do parse) para valer igual ao `sampling.maxScenarios` escrito no arquivo.
-  if (maxScenariosOverride !== undefined && json && typeof json === 'object' && !Array.isArray(json)) {
+  // E1 — rigor confirmatório + maxScenarios: corta a lista pinada acima do teto
+  // ANTES do parse (o planejador registra o corte/shortfall; o teto explícito
+  // vence o perfil). Sem rigor, nada muda.
+  json = preTrimScenariosForRigor(json, rigorOverride);
+  // D2/E2 — `--max-scenarios`/`--looks`/`--spending` sobre o arquivo: injetam
+  // o campo no JSON cru (antes do parse) para valerem igual ao escrito no arquivo.
+  if (
+    Object.keys(samplingPatch).length > 0 &&
+    json &&
+    typeof json === 'object' &&
+    !Array.isArray(json)
+  ) {
     const cru = json as Record<string, unknown>;
     const sampling = cru.sampling;
     if (sampling === undefined || (sampling && typeof sampling === 'object' && !Array.isArray(sampling))) {
       json = {
         ...cru,
-        sampling: { ...((sampling as Record<string, unknown> | undefined) ?? {}), maxScenarios: maxScenariosOverride },
+        sampling: { ...((sampling as Record<string, unknown> | undefined) ?? {}), ...samplingPatch },
       };
     }
   }
+  // E1 — `--rigor` sobre o arquivo: o campo vive na raiz nos dois dialetos.
+  if (rigorOverride !== undefined && json && typeof json === 'object' && !Array.isArray(json)) {
+    json = { ...(json as Record<string, unknown>), rigor: rigorOverride };
+  }
+  // D4 — `--holdout-by` sobre o arquivo: injeta `training.holdout.by` (arena) ou
+  // `holdout.by` (RunConfig cru) ANTES do parse, como as flags de amostragem.
+  if (holdoutBy && json && typeof json === 'object' && !Array.isArray(json)) {
+    const cru = json as Record<string, unknown>;
+    const objeto = (v: unknown): Record<string, unknown> =>
+      v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Record<string, unknown>) } : {};
+    if (typeof cru.format === 'string') {
+      const training = objeto(cru.training);
+      json = { ...cru, training: { ...training, holdout: { ...objeto(training.holdout), by: holdoutBy } } };
+    } else {
+      json = { ...cru, holdout: { ...objeto(cru.holdout), by: holdoutBy } };
+    }
+  }
+  // E3 — `--candidates <N>` sobre o arquivo: injeta `training.candidates.perIteration`
+  // (arena) ou `candidates.perIteration` (RunConfig cru) ANTES do parse.
+  if (candidatesPerIteration !== undefined && json && typeof json === 'object' && !Array.isArray(json)) {
+    const cru = json as Record<string, unknown>;
+    const objeto = (v: unknown): Record<string, unknown> =>
+      v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Record<string, unknown>) } : {};
+    if (typeof cru.format === 'string') {
+      const training = objeto(cru.training);
+      json = {
+        ...cru,
+        training: {
+          ...training,
+          candidates: { ...objeto(training.candidates), perIteration: candidatesPerIteration },
+        },
+      };
+    } else {
+      json = { ...cru, candidates: { ...objeto(cru.candidates), perIteration: candidatesPerIteration } };
+    }
+  }
+  // P4 — `--technique-stats <arquivo>` sobre o arquivo: injeta
+  // `training.candidates.techniqueStats` (arena) ou `candidates.techniqueStats`
+  // (RunConfig cru) ANTES do parse, como `--candidates`. O caminho da FLAG é
+  // relativo ao cwd (resolvido aqui); o caminho do ARQUIVO é relativo ao
+  // próprio arquivo de config (resolvido logo abaixo, como o `{ path }` do juiz).
+  if (techniqueStatsPath !== undefined && json && typeof json === 'object' && !Array.isArray(json)) {
+    const cru = json as Record<string, unknown>;
+    const objeto = (v: unknown): Record<string, unknown> =>
+      v && typeof v === 'object' && !Array.isArray(v) ? { ...(v as Record<string, unknown>) } : {};
+    const caminhoAbs = path.resolve(techniqueStatsPath);
+    if (typeof cru.format === 'string') {
+      const training = objeto(cru.training);
+      const candidates = objeto(training.candidates);
+      json = {
+        ...cru,
+        training: {
+          ...training,
+          candidates: { ...candidates, techniqueStats: { ...objeto(candidates.techniqueStats), path: caminhoAbs } },
+        },
+      };
+    } else {
+      const candidates = objeto(cru.candidates);
+      json = {
+        ...cru,
+        candidates: { ...candidates, techniqueStats: { ...objeto(candidates.techniqueStats), path: caminhoAbs } },
+      };
+    }
+  }
+  // P4 — `{ path }` de `training.candidates.techniqueStats` relativo ao arquivo
+  // de config (o caminho da flag já chegou absoluto e fica intocado).
+  json = resolveTechniqueStatsPathInConfig(json, baseDir);
   // J3: `{ path }` da definição versionada do juiz → objeto judge-spec@1 lido
   // e validado AQUI (o motor é puro; a SPA/API recebem o objeto inline).
   json = await resolveJudgeSpecRefsInConfig(json, baseDir ? { baseDir } : {});
+  // J7: `{ path }` da política de bandas → objeto judge-bench-policy@1.
+  json = await resolveJudgePolicyRefsInConfig(json, baseDir ? { baseDir } : {});
   const formato = (json as Record<string, unknown>)?.format;
   if (typeof formato === 'string') {
     const parsed = parseArenaConfig(json, { allowPii: pii.allowPii });
@@ -717,15 +1203,35 @@ async function configFromJsonUnchecked(
       if (parsed.code === FEATURE_PENDING_CODE) {
         throw featurePendingCliError(parsed.pending ?? [], parsed.error);
       }
-      throw new CliError(parsed.error, EXIT.CONFIG, parsed.stageIssues ? { issues: parsed.stageIssues } : undefined, {
+      throw new CliError(
+        parsed.error,
+        EXIT.CONFIG,
+        parsed.stageIssues
+          ? { issues: parsed.stageIssues }
+          : parsed.holdoutIds
+            ? { ids: parsed.holdoutIds }
+            : undefined,
+        {
         ...(parsed.code ? { code: parsed.code } : {}),
         ...(parsed.hint ? { hint: parsed.hint } : {}),
-      });
+        },
+      );
     }
     // IMPL-093: chave que o parser descartaria em silêncio é ERRO (fail-closed).
     assertNoUnknownConfigKeys(json, parsed.config);
     // Chave descontinuada (ex.: training.halving, IMPL-012): narração no stderr.
     for (const w of parsed.warnings ?? []) process.stderr.write(`! ${w}\n`);
+    // E2: `sampling.looks`/`spending` num arquivo compare/variation é ignorado
+    // (campos de escopo de modo, como os do bloco `training`): avisa em vez de
+    // deixar o usuário achar que as paradas valeram ali.
+    if (
+      parsed.config.mode !== 'training' &&
+      (parsed.config.sampling?.looks !== undefined || parsed.config.sampling?.spending !== undefined)
+    ) {
+      process.stderr.write(
+        `! sampling.looks/sampling.spending não se aplicam ao modo ${parsed.config.mode} — ignorado (paradas pré-registradas são do treino)\n`,
+      );
+    }
     const conv = arenaConfigToRunConfig(parsed.config);
     if (!conv.ok) {
       if (conv.code === FEATURE_PENDING_CODE) throw featurePendingCliError(conv.pending ?? [], conv.error);
@@ -734,7 +1240,7 @@ async function configFromJsonUnchecked(
         ...(conv.hint ? { hint: conv.hint } : {}),
       });
     }
-    return resolveArenaLibrary(parsed.config, conv.config, library);
+  return resolveArenaLibrary(parsed.config, conv.config, library);
   }
   // RunConfig cru também é importação: o schema recusa dado pessoal de
   // aparência real nomeando o campo, até a revisão explícita (`--allow-pii`).
@@ -742,7 +1248,7 @@ async function configFromJsonUnchecked(
   const parsed = parseRunConfig(cru);
   if (!parsed.ok) {
     if (parsed.code === FEATURE_PENDING_CODE) throw featurePendingCliError(parsed.pending ?? [], parsed.error);
-    throw new CliError(parsed.error, EXIT.CONFIG, parsed.stageIssues ? { ...(parsed.details ?? {}), issues: parsed.stageIssues } : parsed.details, {
+    throw new CliError(parsed.error, EXIT.CONFIG, parsed.stageIssues ? { ...(parsed.details ?? {}), issues: parsed.stageIssues } : parsed.holdoutIds ? { ...(parsed.details ?? {}), ids: parsed.holdoutIds } : parsed.details, {
       ...(parsed.code ? { code: parsed.code } : {}),
       ...(parsed.hint ? { hint: parsed.hint } : {}),
     });
@@ -795,6 +1301,8 @@ export async function buildFromFlags(
 
   // F2: flags ocultas → campos reservados (o gate recusa antes do zod).
   const reserved = pendingFlagFields(values);
+  // D4 — `--holdout-by` validado (uso errado = exit 2, nada gasto).
+  holdoutByFlag(values['holdout-by']);
   // D2: `--max-scenarios` liberada — mesma validação numérica das outras flags
   // (valor fora da faixa 51..5000 cai no schema, exit 3 com o campo citado).
   const maxScenariosFlag = n(values['max-scenarios'], '--max-scenarios');
@@ -807,11 +1315,15 @@ export async function buildFromFlags(
   // (`minha.json`, relativo ao cwd), lido e validado aqui (o motor é puro).
   const specFlagRaw = typeof values['judge-spec'] === 'string' ? values['judge-spec'] : undefined;
   const specFlag = specFlagRaw !== undefined ? await resolveJudgeSpecFlag(specFlagRaw) : undefined;
+  // J7: `--judge-policy` aceita `default`, `calibrated` ou ARQUIVO de política.
+  const policyFlagRaw = typeof values['judge-policy'] === 'string' ? values['judge-policy'] : undefined;
+  const policyFlag = policyFlagRaw !== undefined ? await resolveJudgePolicyFlag(policyFlagRaw) : undefined;
   const reservedJudge = (reserved.decisionJudge ?? {}) as Record<string, unknown>;
   const decisionJudge: Record<string, unknown> = {
     ...(decisionModel ? { decisionModelId: decisionModel } : {}),
     ...reservedJudge,
     ...(specFlag !== undefined ? { spec: specFlag } : {}),
+    ...(policyFlag !== undefined ? { policy: policyFlag } : {}),
   };
 
   const common: Record<string, unknown> = {
@@ -913,7 +1425,7 @@ export async function buildFromFlags(
     if (parsed.code === FEATURE_PENDING_CODE) throw featurePendingCliError(parsed.pending ?? [], parsed.error);
     // cli#20: a config veio das FLAGS — a dica padrão ("valide o arquivo")
     // mandava validar um arquivo que não existe.
-    throw new CliError(parsed.error, EXIT.CONFIG, parsed.stageIssues ? { ...(parsed.details ?? {}), issues: parsed.stageIssues } : parsed.details, {
+    throw new CliError(parsed.error, EXIT.CONFIG, parsed.stageIssues ? { ...(parsed.details ?? {}), issues: parsed.stageIssues } : parsed.holdoutIds ? { ...(parsed.details ?? {}), ids: parsed.holdoutIds } : parsed.details, {
       ...(parsed.code ? { code: parsed.code } : {}),
       hint:
         parsed.hint ??
@@ -935,17 +1447,117 @@ function preflightDeps(ctx: CliContext): PreflightDeps {
 }
 
 
+// ---------------------------------------------------------------------------
+// E5 — ouro parcial (PPI++): checagem do ouro no config e narração do bloco
+// ---------------------------------------------------------------------------
+
+/** Confere a origem do ouro no config JÁ resolvido (biblioteca) — `libraryGold`. */
+function ppiGoldCheck(config: RunConfig) {
+  const stages: PpiGoldStageLike[] = (config.customStages ?? []).map((s) => ({
+    ...(s.id !== undefined ? { id: s.id } : {}),
+    ...(s.expected !== undefined ? { expected: s.expected } : {}),
+  }));
+  return checkGoldSampling(stages, config.libraryGold ? { ...config.libraryGold } : undefined);
+}
+
+/**
+ * Aviso explícito quando o PPI++ foi pedido mas o ouro NÃO é uma amostra
+ * aleatória (convenience, fora do sorteio, sorteio incompleto) — o estimador é
+ * desligado e a run segue com a clássica; o motivo também vai em `record.ppi`.
+ */
+function warnPpiConfig(config: RunConfig, out: Output): void {
+  if (!ppiRequested(config.mode, config.sampling)) return;
+  const check = ppiGoldCheck(config);
+  if (!check.ok && check.reason) out.warn(`ouro parcial (PPI++): ${check.reason}`);
+}
+
+/** Linhas de texto do bloco `ppi` (o `--json` leva o objeto inteiro). */
+function formatPpiBlock(ppi: PpiBlock): string[] {
+  const linhas: string[] = [];
+  const cabecalho =
+    ppi.status === 'ok'
+      ? 'PPI++ (ouro parcial)'
+      : ppi.status === 'classic_only'
+        ? 'PPI++ DESLIGADO — só a clássica'
+        : 'PPI++ DESLIGADO';
+  linhas.push(
+    `${cabecalho} · ouro ${ppi.goldSampling} · n=${ppi.n}/${ppi.N} · acerto do juiz ${
+      ppi.judgeAccuracy === null ? 'n/a' : `${(ppi.judgeAccuracy * 100).toFixed(1)}%`
+    } (mín. ${(ppi.minJudgeAccuracy * 100).toFixed(0)}% · n mín. ${ppi.minLabeled})`,
+  );
+  if (ppi.reason) linhas.push(`  motivo: ${ppi.reason}`);
+  for (const c of ppi.contestants) {
+    const rotulo = c.id.padEnd(24);
+    if (typeof c.corrected === 'number' && c.correctedInterval) {
+      linhas.push(
+        `  ${rotulo} clássica ${c.classic.toFixed(1)} [${c.classicInterval.low.toFixed(1)}–${c.classicInterval.high.toFixed(1)}]` +
+          ` · corrigida ${c.corrected.toFixed(1)} [${c.correctedInterval.low.toFixed(1)}–${c.correctedInterval.high.toFixed(1)}]` +
+          ` · λ ${(c.lambda ?? 0).toFixed(3)} · n=${c.n}/${c.N} · ganho de amostra ${((c.sampleGain ?? 0) * 100).toFixed(1)}%`,
+      );
+    } else {
+      linhas.push(
+        `  ${rotulo} clássica ${c.classic.toFixed(1)} [${c.classicInterval.low.toFixed(1)}–${c.classicInterval.high.toFixed(1)}]` +
+          ` · n=${c.n}/${c.N}`,
+      );
+    }
+  }
+  for (const p of ppi.pairs ?? []) {
+    if (typeof p.corrected === 'number' && p.correctedInterval) {
+      linhas.push(
+        `  Δ (${p.a} − ${p.b}): clássica ${p.classic.toFixed(1)} pp · corrigida ${p.corrected.toFixed(1)} pp` +
+          ` [${p.correctedInterval.low.toFixed(1)}–${p.correctedInterval.high.toFixed(1)}] · λ ${(p.lambda ?? 0).toFixed(3)}`,
+      );
+    }
+  }
+  return linhas;
+}
+
 /** Narracao do dry-run em texto (payload no stdout, como antes). */
-function renderDryRun(out: Output, config: RunConfig, rep: PreflightReport, power?: PowerPlan): void {
+function renderDryRun(
+  out: Output,
+  config: RunConfig,
+  rep: PreflightReport,
+  power?: PowerPlan,
+  rigor?: RigorPlan,
+): void {
   if (!out.isText) return;
   out.line(JSON.stringify(config, null, 2));
   out.line();
   out.line(`Custo estimado: ${fmtUsd(rep.estimate.low)} – ${fmtUsd(rep.estimate.high)}`);
+  // J8 — sombra do juiz em LINHA PRÓPRIA (chamadas + custo). Só aparece quando
+  // `judging.decision.shadow` está ligado; sem sombra o dry-run é o de main.
+  if (rep.estimate.shadow) {
+    out.line(`Sombra:         ${formatShadowSummary(rep.estimate.shadow, fmtUsd)}`);
+  }
+  // E5 — ouro parcial em LINHA PRÓPRIA (só quando `sampling.estimator: 'ppi'`);
+  // sem ppi o dry-run é o de main. O n/N efetivo sai no record; aqui é o plano.
+  if (ppiRequested(config.mode, config.sampling)) {
+    const check = ppiGoldCheck(config);
+    out.line(
+      `Ouro parcial:   PPI++ ${check.ok ? 'habilitado' : 'DESLIGADO'} · ouro ${check.sampling} · n=${check.goldIds.length}` +
+        (check.reason ? ` — ${check.reason}` : ''),
+    );
+  }
   if (power) {
     // F3: só entra no dry-run quando há σd medido/histórico — sem perfil e sem
     // histórico a saída segue a de main, byte a byte.
     out.line('Poder:');
     for (const l of formatPowerPlan(power)) out.line(`  ${l}`);
+  }
+  if (rigor) {
+    // E1: o plano em TEXTO (o mesmo objeto vai no payload JSON em `rigor`).
+    out.line('Rigor (perfil e plano):');
+    for (const l of formatRigorPlan(rigor)) out.line(`  ${l}`);
+  }
+  {
+    // E4 — `sampling.repeats` em train/vary: a CONTA do plano (m escolhido,
+    // ruído dentro × entre cenários, redução prevista e custo/teto). Ausente
+    // sem o campo (dry-run idêntico ao de main).
+    const planRepeats = rep.estimate.assumptions.repeatsPlan;
+    if (planRepeats) {
+      out.line('Repetições por cenário:');
+      for (const l of formatRepeatsPlanLines(planRepeats)) out.line(`  ${l}`);
+    }
   }
   // extra#2: timeout EFETIVO por papel (juiz/gabarito/datagen/reescritor têm piso).
   const t = effectiveRoleTimeouts(config);
@@ -1083,6 +1695,12 @@ export function relatorioFinal(out: Output, record: RunRecord): void {
       out.line(`  ${label.padEnd(24)} ${score.toFixed(1)}`);
     }
   }
+  // E5 — ouro parcial (PPI++): bloco à parte (não entra no ranking/placar).
+  if (record.ppi) {
+    out.line();
+    out.line('Ouro parcial (PPI++):');
+    for (const l of formatPpiBlock(record.ppi)) out.line(`  ${l}`);
+  }
 }
 
 /** Nome do comando digitado (rotulo do envelope) por modo de run. */
@@ -1102,7 +1720,7 @@ interface IdempotencyInfo {
 }
 
 /** Campos extras do resultado vindos das camadas anti-gasto-N×. */
-interface OutcomeExtras {
+export interface OutcomeExtras {
   idempotency?: IdempotencyInfo;
   /** A run parou (ou foi barrada) pelo teto DIARIO da maquina, nao pelo `--budget`. */
   dailyCapReached?: boolean;
@@ -1193,6 +1811,8 @@ export function runOutcome(out: Output, record: RunRecord, x: OutcomeExtras): nu
     stoppedAtPhase: record.stoppedAtPhase,
     standings: record.standings,
     judgeScoreByContestant: record.judgeScoreByContestant,
+    // E5 — bloco do estimador com ouro parcial (só com `sampling.estimator: 'ppi'`).
+    ...(record.ppi ? { ppi: record.ppi } : {}),
     // IMPL-010: blocked (defesa do gateway) / refused (modelo) / error (infra).
     competitorOutcomeCounts: record.competitorOutcomeCounts,
     // IMPL-014: truncationRate (+ truncationAlert acima de 2%) — mesmo formato do NDJSON.
@@ -1202,6 +1822,8 @@ export function runOutcome(out: Output, record: RunRecord, x: OutcomeExtras): nu
     inconclusiveReasons: record.verdictIntegrity?.reasons,
     // IMPL-081: run RETOMADA — replays do journal (US$ 0) e o gasto anterior.
     ...(record.resume ? { resume: record.resume } : {}),
+    // E1: plano de rigor resolvido (ausente sem `rigor`; record de `main`).
+    ...(record.plan ? { rigor: record.plan } : {}),
     ...extrasData(x),
   };
   const exit = exitFor(record.stoppedReason, record.budgetExhausted, record.status);
@@ -1223,11 +1845,19 @@ export function runOutcome(out: Output, record: RunRecord, x: OutcomeExtras): nu
 }
 
 /** Desfecho de uma sessao de treino (recem-rodada ou reaproveitada). */
-function sessionOutcome(out: Output, record: SessionRecord, sessionId: string, x: OutcomeExtras): number {
+export function sessionOutcome(out: Output, record: SessionRecord, sessionId: string, x: OutcomeExtras): number {
   const campeao = record.bestPromptByIteration.at(-1);
 
   if (out.isText) {
     out.line();
+    // D6 — sessão retomada: tentativa, gasto anterior e teto da continuação.
+    if (record.resume) {
+      const r = record.resume;
+      out.line(
+        `Retomada   tentativa ${r.attempt} · gasto das tentativas anteriores ${fmtUsd(r.priorSpentUsd)}` +
+          (r.budgetUsd !== undefined ? ` · teto da continuação ${fmtUsd(r.budgetUsd)}` : ' · sem teto novo'),
+      );
+    }
     for (const l of renderSpend(record.costByRole, record.totalCostUsd, record.budgetUsd, record.costAccuracy, record.costLedger)) {
       out.line(l);
     }
@@ -1246,6 +1876,11 @@ function sessionOutcome(out: Output, record: SessionRecord, sessionId: string, x
       // IMPL-001: relatório mostra o p BILATERAL (o unilateral é o do gate).
       out.line(`Significância  ${formatSignificance(record.significance)}`);
     }
+    // E1: sessão sem promoção com plano → "sem ganho detectável acima de X pp"
+    // (P≥80%) ou "sem poder para concluir" (com o n que faltaria). A frase sai
+    // do MESMO helper de `sessions show`/UI (`sessionOutcomeText`).
+    const textoResultado = sessionOutcomeText(record);
+    if (textoResultado) out.line(`Resultado  ${textoResultado}`);
     if (record.holdoutSkipped) {
       out.line();
       // Sem o holdout o campeao esta NAO validado contra sobreajuste — omitir
@@ -1307,6 +1942,12 @@ function sessionOutcome(out: Output, record: SessionRecord, sessionId: string, x
     championDeclaration: record.championDeclaration ?? null,
     holdout: record.holdout,
     significance: record.significance,
+    // E1: plano de rigor + desfecho (ausentes em sessões sem `rigor`).
+    ...(record.plan ? { rigor: record.plan } : {}),
+    ...(record.outcome ? { outcome: record.outcome } : {}),
+    ...(sessionOutcomeText(record) ? { outcomeText: sessionOutcomeText(record) } : {}),
+    // D6 — carimbo da retomada (tentativa, gasto anterior, teto da continuação).
+    ...(record.resume ? { resume: record.resume } : {}),
     ...extrasData(x),
   });
   return exitFor(record.stoppedReason, record.budgetExhausted);
@@ -1478,11 +2119,71 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   // com `--config`, sobrescreve `sampling.maxScenarios` no arquivo (ver
   // `readConfigFile`); sem `--config`, `buildFromFlags` a consome.
   const maxScenariosFlag = n(values['max-scenarios'], '--max-scenarios');
+  // E2 — `--looks`/`--spending` liberadas: validação de uso (exit 2) e, com
+  // `--config`, sobrescrevem `sampling.looks`/`spending` no arquivo.
+  const looksOverride = looksFlag(values.looks);
+  const spendingOverride = spendingFlag(values.spending);
+  // E3 — `--candidates <N>` liberada: validação de uso e, com `--config`,
+  // sobrescreve `candidates.perIteration` no arquivo antes do parse.
+  const candidatesOverride = candidatesFlag(values.candidates);
+  // D4 — `--holdout-by` liberada: validação de uso e, com `--config`, injeta
+  // `training.holdout.by` no arquivo antes do parse.
+  const holdoutByOverride = holdoutByFlag(values['holdout-by']);
+  // E1 — `--rigor`/`--target-delta` liberadas: validação de uso (exit 2) e, com
+  // `--config`, sobrescrevem `rigor`/`sampling.targetDeltaPp` no arquivo.
+  const rigorOverride = rigorFlag(values.rigor);
+  const targetDeltaOverride = targetDeltaFlag(values['target-delta']);
+  // E4 — `--repeats <1..5|auto>` (train/vary): validação de uso (exit 2) e,
+  // com `--config`, sobrescreve `sampling.repeats` no arquivo antes do parse.
+  const repeatsOverride = repeatsFlag(values.repeats);
+  // P4 — `--technique-stats <arquivo>`: validação de uso e, com `--config`,
+  // sobrescreve `training.candidates.techniqueStats.path` antes do parse.
+  const techniqueStatsOverride = techniqueStatsFlag(values['technique-stats']);
+  // `--looks`/`--spending`/`--candidates`/`--technique-stats` são do treino; sem
+  // `--config` o modo é o do comando.
+  if (
+    mode !== 'training' &&
+    typeof values.config !== 'string' &&
+    (looksOverride !== undefined ||
+      spendingOverride !== undefined ||
+      candidatesOverride !== undefined ||
+      techniqueStatsOverride !== undefined)
+  ) {
+    throw new CliError(
+      `--looks/--spending/--candidates/--technique-stats só valem no treino: compare e vary não têm paradas, corrida de candidatos nem alocação de técnicas.`,
+      EXIT.USAGE,
+      {
+        flags: [
+          looksOverride !== undefined ? '--looks' : '',
+          spendingOverride !== undefined ? '--spending' : '',
+          candidatesOverride !== undefined ? '--candidates' : '',
+          techniqueStatsOverride !== undefined ? '--technique-stats' : '',
+        ].filter(Boolean),
+      },
+      {
+        code: 'usage.flag_not_applicable',
+        hint: 'Use --looks/--spending/--candidates/--technique-stats em `train`, ou remova as flags.',
+      },
+    );
+  }
   // O JEV saiu do produto: o valor `--judge-engine jev` e a flag
   // `--jev-judge-model` falham ANTES de ler config ou gastar — com ou sem
   // `--config` (nunca são aceitos nem ignorados em silêncio).
   judgeEngineFlag(values['judge-engine']);
   judgeDecisionModelFlag(values);
+  // E4 — `--repeats` no compare é recusada ANTES de ler config (o compare usa
+  // `repeats` 1..3 no arquivo; a flag é de train/vary).
+  if (mode === 'compare' && typeof values.config !== 'string' && repeatsOverride !== undefined) {
+    throw new CliError(
+      '--repeats é de train/vary: no compare use "repeats": 1..3 no config (sem flag).',
+      EXIT.USAGE,
+      { flags: ['--repeats'], mode },
+      {
+        code: 'usage.flag_not_applicable',
+        hint: 'No compare escreva "repeats": 2|3 no arena-config/RunConfig; em train/vary use --repeats 1..5|auto.',
+      },
+    );
+  }
   // `command` = o VERBO digitado: so rotula os envelopes de antes da run
   // (pre-voo, 2º Ctrl-C). O que roda — e o `result` — segue o mode do ARQUIVO.
   const command = COMMAND_BY_MODE[mode];
@@ -1494,7 +2195,7 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   // `--require-approved` recusa antes de qualquer gasto (dry-run idem).
   let curation: LibraryCuration | undefined;
   const requireApproved = values['require-approved'] === true;
-  const config =
+  let config =
     typeof values.config === 'string'
       ? await readConfigFile(
           values.config,
@@ -1505,20 +2206,124 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
           {
             library: { requireApproved, onCuration: (c) => (curation = c) },
             ...(maxScenariosFlag !== undefined ? { maxScenarios: maxScenariosFlag } : {}),
+            ...(looksOverride !== undefined ? { looks: looksOverride } : {}),
+            ...(spendingOverride !== undefined ? { spending: spendingOverride } : {}),
+            ...(candidatesOverride !== undefined ? { candidatesPerIteration: candidatesOverride } : {}),
+            ...(holdoutByOverride !== undefined ? { holdoutBy: holdoutByOverride } : {}),
+            ...(rigorOverride !== undefined ? { rigor: rigorOverride } : {}),
+            ...(targetDeltaOverride !== undefined ? { targetDeltaPp: targetDeltaOverride } : {}),
+            ...(repeatsOverride !== undefined ? { repeats: repeatsOverride } : {}),
+            ...(techniqueStatsOverride !== undefined ? { techniqueStatsPath: techniqueStatsOverride } : {}),
           },
         )
       : await buildFromFlags(mode, values);
+  // E2 — `--looks`/`--spending` com `--config`: o modo EFETIVO é o do arquivo.
+  // Arquivo compare/variation com as flags (as paradas são do treino) = exit 2.
+  if (config.mode !== 'training' && (looksOverride !== undefined || spendingOverride !== undefined)) {
+    throw new CliError(
+      `--looks/--spending só valem no treino: a config é de ${config.mode}, que ainda não tem paradas pré-registradas.`,
+      EXIT.USAGE,
+      {
+        flags: [
+          looksOverride !== undefined ? '--looks' : '',
+          spendingOverride !== undefined ? '--spending' : '',
+        ].filter(Boolean),
+        mode: config.mode,
+      },
+      {
+        code: 'usage.flag_not_applicable',
+        hint: 'Use as flags no `train`, ou remova-as; no arquivo de treino elas vão em `sampling`.',
+      },
+    );
+  }
+  if (config.mode !== 'training' && candidatesOverride !== undefined) {
+    throw new CliError(
+      `--candidates só vale no treino: a config é de ${config.mode}, que não tem corrida de candidatos.`,
+      EXIT.USAGE,
+      { flags: ['--candidates'], mode: config.mode },
+      {
+        code: 'usage.flag_not_applicable',
+        hint: 'Use --candidates no `train`, ou remova a flag; no arquivo de treino ela vai em `training.candidates.perIteration`.',
+      },
+    );
+  }
+  // E4 — `--repeats` com `--config`: o modo EFETIVO é o do arquivo. Compare
+  // recusa a flag citando o `repeats` do compare; train/vary aceitam.
+  if (config.mode === 'compare' && repeatsOverride !== undefined) {
+    throw new CliError(
+      `--repeats é de train/vary: a config é de compare, que usa o campo "repeats" (1..3) no arquivo.`,
+      EXIT.USAGE,
+      { flags: ['--repeats'], mode: config.mode },
+      {
+        code: 'usage.flag_not_applicable',
+        hint: 'No compare use "repeats": 2|3 no arquivo; em train/vary use --repeats 1..5|auto ou sampling.repeats.',
+      },
+    );
+  }
+  if (config.mode !== 'training' && techniqueStatsOverride !== undefined) {
+    throw new CliError(
+      `--technique-stats só vale no treino: a config é de ${config.mode}, que não tem alocação de técnicas.`,
+      EXIT.USAGE,
+      { flags: ['--technique-stats'], mode: config.mode },
+      {
+        code: 'usage.flag_not_applicable',
+        hint: 'Use --technique-stats no `train`, ou remova a flag; no arquivo de treino ela vai em `training.candidates.techniqueStats`.',
+      },
+    );
+  }
   if (requireApproved && !curation) {
     throw new CliError('--require-approved: esta config não usa a biblioteca — não há curadoria para exigir.', EXIT.USAGE, undefined, {
       code: 'usage.require_approved_without_library',
       hint: 'Use `scenarios: { from: "library", profile: "<id>" }` no arena-config@1, ou tire a flag.',
     });
   }
+  // E1 — PERFIL DE RIGOR: resolve o plano ANTES do orçamento/pré-voo. O patch
+  // resolvido (cenários, paradas, variantes, holdout pinado, alvo) vira a config
+  // EFETIVA: o pré-voo, o record e o `runs reproduce` veem o mesmo plano. Sem
+  // `rigor`/`sampling.targetDeltaPp`, nada muda (config e saída de `main`).
+  let rigorPlan: RigorPlan | undefined;
+  let noiseResPre: Awaited<ReturnType<typeof resolveNoiseCalibration>> | undefined;
+  if (rigorActive(config)) {
+    noiseResPre = await resolveNoiseCalibration(config);
+    for (const w of noiseResPre.warnings) out.warn(w);
+    if (noiseResPre.error) {
+      throw new CliError(noiseResPre.error.message, EXIT.CONFIG, noiseResPre.error.details, {
+        code: 'estimate.pilot_unusable',
+        hint: noiseResPre.error.hint,
+      });
+    }
+    const calRigor = noiseResPre.calibration;
+    const rigorNoise = calRigor
+      ? {
+          sigmaD: calRigor.sigmaD,
+          source: calRigor.source,
+          ...(calRigor.date ? { date: calRigor.date } : {}),
+          ...(calRigor.n !== undefined ? { pairs: calRigor.n } : {}),
+          ...(calRigor.key ? { key: calRigor.key } : {}),
+        }
+      : undefined;
+    rigorPlan = resolveRigor(config, rigorNoise);
+    if (rigorPlan.issues.length > 0) {
+      const issue = rigorPlan.issues[0]!;
+      throw new CliError(stageCountMessage(rigorPlan.issues), EXIT.CONFIG, {
+        issues: rigorPlan.issues,
+        rigor: { profile: rigorPlan.profile, requestedScenarios: rigorPlan.scenarios.requested },
+      }, {
+        code: issue.code,
+        ...(issue.hint ? { hint: issue.hint } : {}),
+      });
+    }
+    config = applyRigorPlan(config, rigorPlan);
+  }
   if (curation) {
     // Aviso AGREGADO (um só): stderr + uma linha `run.warning` no NDJSON.
     for (const w of curation.warnings) out.warn(w);
     emitCurationWarning(out, curation);
   }
+
+  // E5 — ouro parcial (PPI++): ouro convenience/sem sorteio desliga o estimador
+  // com aviso EXPLÍCITO (o motivo também vai em `record.ppi.reason`).
+  warnPpiConfig(config, out);
 
   // LGPD (IMPL-042): o que sai pseudonimizado no envio é dito, nunca silencioso
   // (stderr: narração; o record guarda o mesmo relatório em `piiReport`).
@@ -1536,9 +2341,46 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   const efetivo: RunMode = config.mode;
   const commandEfetivo = COMMAND_BY_MODE[efetivo];
 
+  // E4 — `sampling.repeats` em train/vary: o planejador `'auto'` usa o ruído
+  // da F3 (perfil medido/histórico) e o custo/teto do pré-voo. Numeric ainda
+  // ganha a conta do plano com o mesmo ruído; `'auto'` é resolvido para o m
+  // efetivo depois do pré-voo e vai NÚMERO para o record/execução.
+  let repeatsNoise:
+    | {
+        sigmaD: number;
+        source: 'measured' | 'history' | 'pilot' | 'fallback' | 'default';
+        date?: string;
+        n?: number;
+        key?: string;
+      }
+    | undefined;
+  if (config.mode !== 'compare' && config.sampling?.repeats !== undefined) {
+    if (!noiseResPre) {
+      noiseResPre = await resolveNoiseCalibration(config);
+      if (!rigorActive(config)) for (const w of noiseResPre.warnings) out.warn(w);
+    }
+    if (noiseResPre.error) {
+      if (config.sampling.repeats === 'auto') {
+        throw new CliError(noiseResPre.error.message, EXIT.CONFIG, noiseResPre.error.details, {
+          code: 'estimate.pilot_unusable',
+          hint: noiseResPre.error.hint,
+        });
+      }
+    } else if (noiseResPre.calibration) {
+      const cal = noiseResPre.calibration;
+      repeatsNoise = {
+        sigmaD: cal.sigmaD,
+        source: cal.source,
+        ...(cal.date ? { date: cal.date } : {}),
+        ...(cal.n !== undefined ? { n: cal.n } : {}),
+        ...(cal.key ? { key: cal.key } : {}),
+      };
+    }
+  }
+
   const budget = resolveBudget(values, (m) => out.warn(m));
   const budgetUsd = budgetUsdOf(budget);
-  const configComOrcamento: RunConfig = {
+  let configComOrcamento: RunConfig = {
     ...config,
     ...(budgetUsd !== undefined ? { budgetUsd } : {}),
     // IMPL-075: `--auditable` liga o modo (nunca desliga o do arquivo).
@@ -1557,11 +2399,16 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
       if (dryRun) {
         const id = existente.runId ?? existente.sessionId;
         out.line(`A execução real REUSARIA ${existente.sessionId ? 'a sessão' : 'a run'} ${id ?? '(iniciando)'} — nada seria gasto.`);
+        if (rigorPlan && out.isText) {
+          out.line('Rigor (perfil e plano):');
+          for (const l of formatRigorPlan(rigorPlan)) out.line(`  ${l}`);
+        }
         out.result(true, `${mode}.dry-run`, {
           config: configComOrcamento,
           dryRun: true,
           wouldRefuse: [],
           requires: [],
+          ...(rigorPlan ? { rigor: rigorPlan } : {}),
           idempotency: {
             key: idemKey,
             wouldReuse: true,
@@ -1591,6 +2438,7 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   const apiKey = await tryResolveKey(values);
   const input = {
     config: configComOrcamento,
+    ...(repeatsNoise !== undefined ? { repeatsNoise } : {}),
     budget,
     apiKey,
     // Filho do `--detach` (IMPL-030): o pai já fez o pré-voo e, num TTY, o
@@ -1609,11 +2457,20 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   // falta em `requires`.
   if (dryRun) {
     const rep = await runPreflight(input, deps, 'dry-run');
+    // E4 — `sampling.repeats: 'auto'`: o pré-voo resolveu m pelo ruído da F3 e
+    // pelo custo/teto; o config EFETIVO (dry-run e execução) leva o número.
+    if (configComOrcamento.mode !== 'compare' && configComOrcamento.sampling?.repeats === 'auto') {
+      const m = Math.max(1, Math.floor(rep.estimate.assumptions.repeats || 1));
+      configComOrcamento = {
+        ...configComOrcamento,
+        sampling: { ...(configComOrcamento.sampling ?? {}), repeats: m },
+      };
+    }
     // F3: perfil `noise` (measured) → histórico (history) → tabela. Sem perfil
     // e sem histórico, `power` fica com σd da tabela e NÃO entra na saída (a
     // saída é a de hoje); com σd medido/histórico, entra com origem e data.
-    const noise = await resolveNoiseCalibration(configComOrcamento);
-    for (const w of noise.warnings) out.warn(w);
+    const noise = noiseResPre ?? (await resolveNoiseCalibration(configComOrcamento));
+    if (!noiseResPre) for (const w of noise.warnings) out.warn(w);
     if (noise.error) {
       throw new CliError(noise.error.message, EXIT.CONFIG, noise.error.details, {
         code: 'estimate.pilot_unusable',
@@ -1631,10 +2488,18 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
         : {}),
     });
     const calibrated = power.sigmaSource === 'measured' || power.sigmaSource === 'history';
-    renderDryRun(out, configComOrcamento, rep, calibrated ? power : undefined);
+    // E1 — custo MÍNIMO (para na 1ª parada) × MÁXIMO (teto do perfil) + aviso
+    // do teto diário da máquina (subir é `limits set --daily`, decisão humana).
+    const planoComCusto = rigorPlan
+      ? attachRigorCost(rigorPlan, configComOrcamento, rep.catalog?.models ?? [], { dailyCapUsd: cap.capUsd })
+      : undefined;
+    renderDryRun(out, configComOrcamento, rep, calibrated ? power : undefined, planoComCusto);
     const resumo = {
       dryRun: true,
       estimate: rep.estimate,
+      ...(planoComCusto ? { rigor: planoComCusto } : {}),
+      // J8: a linha da sombra também no payload (chamadas + custo em recorte próprio).
+      ...(rep.estimate.shadow ? { shadow: rep.estimate.shadow } : {}),
       ...(calibrated ? { power } : {}),
       // extra#2: timeouts efetivos por papel (ms) — o piso do papel sobre `timeoutMs`.
       roleTimeoutsMs: effectiveRoleTimeouts(configComOrcamento),
@@ -1665,6 +2530,16 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
 
   // Execucao real: a mesma sequencia; a primeira recusa e lancada.
   const rep = await runPreflight(input, deps, 'real');
+  // E4 — `'auto'` vira número no config EFETIVO (o record guarda `m`); a conta
+  // do plano vai para a narração (stderr), nunca para o stdout do NDJSON.
+  if (configComOrcamento.mode !== 'compare' && configComOrcamento.sampling?.repeats === 'auto') {
+    const m = Math.max(1, Math.floor(rep.estimate.assumptions.repeats || 1));
+    configComOrcamento = {
+      ...configComOrcamento,
+      sampling: { ...(configComOrcamento.sampling ?? {}), repeats: m },
+    };
+    for (const l of formatRepeatsPlanLines(rep.estimate.assumptions.repeatsPlan)) out.info(l);
+  }
 
   // IMPL-030: `--detach` — pré-voo feito (mesmos códigos do foreground, nada
   // gasto); o FILHO destacado registra a key, toma o lock e roda a run.
@@ -1771,9 +2646,14 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   const guards: SpendGuards = { root, machine, lock, claim, dataDir };
 
   try {
+    // E1 — o plano resolvido vai para o record (custo anexado com o catálogo do
+    // pré-voo); sem rigor, `planFinal` é undefined e o record é o de `main`.
+    const planFinal = rigorPlan
+      ? attachRigorCost(rigorPlan, configComOrcamento, rep.catalog?.models ?? [], { dailyCapUsd: cap.capUsd })
+      : undefined;
     // `runId` nulo <=> mode efetivo 'training' (sessao: o id nasce no onSession).
-    if (runId === null) return await runTraining(ctx, configComOrcamento, ac.signal, guards, curation, detached);
-    return await runSingle(ctx, configComOrcamento, ac.signal, runId, guards, curation, detached);
+    if (runId === null) return await runTraining(ctx, configComOrcamento, ac.signal, guards, curation, detached, planFinal);
+    return await runSingle(ctx, configComOrcamento, ac.signal, runId, guards, curation, detached, planFinal);
   } finally {
     process.off('SIGINT', onSigint);
     stopGraceful();
@@ -1791,6 +2671,7 @@ async function runSingle(
   guards: SpendGuards,
   curation: LibraryCuration | undefined,
   detached?: DetachedBodyHooks,
+  rigor?: RigorPlan,
 ): Promise<number> {
   const { out } = ctx;
   // Id proprio + assinatura ANTES de comecar: sem isso ha corrida com o
@@ -1809,6 +2690,7 @@ async function runSingle(
     record = await runToCompletion(config, ctx.apiKey, {
       ...prepareOptsFor(config, ctx.apiKey, { runId, ctx: { signal } }),
       parentLedger: guards.root,
+      ...(rigor ? { plan: rigor } : {}),
     });
   } finally {
     unsub();
@@ -1830,6 +2712,7 @@ async function runTraining(
   guards: SpendGuards,
   curation: LibraryCuration | undefined,
   detached?: DetachedBodyHooks,
+  rigor?: RigorPlan,
 ): Promise<number> {
   const { out } = ctx;
   const cfg = config as TrainingConfig;
@@ -1840,6 +2723,7 @@ async function runTraining(
   const record: SessionRecord = await trainToCompletion(cfg, ctx.apiKey, {
     signal,
     parentLedger: guards.root,
+    ...(rigor ? { rigorPlan: rigor } : {}),
     onSession: (id) => {
       sessionId = id;
       detached?.onSessionId(id);

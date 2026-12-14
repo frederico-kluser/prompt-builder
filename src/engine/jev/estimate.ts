@@ -15,6 +15,7 @@ import type { JevContestant, JevSpec, ResolvedJevConfig } from './types.js';
 import { projectState, wireQuestionsOf } from './wire.js';
 import { estimateVisualTokens, splitMedia } from './media.js';
 import { renderLlmDecisionMessages } from './llmRender.js';
+import { JEV_TRAIN_OPERATORS_PROPOSER } from './config.js';
 
 /** Fallback SÓ da estimativa quando o catálogo de decisões não pôde ser lido (liquid/d1.3-ultra). */
 export const JEV_FALLBACK_PROMPT_PRICE = 0.042e-6;
@@ -176,7 +177,13 @@ export function estimateJevTrain(
   const holdout = estimateJev({ ...r, repeats: t.repeats }, { ...opts, caseFilter: (s) => s === 'holdout' });
   const avaliacoes = 1 + t.iterations * (1 + t.variantsPerIteration);
   const propostas = t.iterations * t.variantsPerIteration;
-  const rewriter = t.operators.some((o) => o !== 'add_examples') ? propostas * (opts.rewriterPricePerCallUsd ?? 0.01) : 0;
+  // J10: só operadores com PROPONENTE (e com `rewriterModelId`) chamam o
+  // reescritor — os determinísticos novos (`project_state`, `untrusted_guard`,
+  // `option_order`) são grátis e não podem aparecer como custo de rewriter.
+  const rewriter =
+    t.rewriterModelId && t.operators.some((o) => JEV_TRAIN_OPERATORS_PROPOSER.includes(o))
+      ? propostas * (opts.rewriterPricePerCallUsd ?? 0.01)
+      : 0;
   const decision = umaAvaliacao.usd * avaliacoes + holdout.usd * 2;
   const notes = [...umaAvaliacao.notes];
   if (rewriter > 0 && opts.rewriterPricePerCallUsd === undefined) {

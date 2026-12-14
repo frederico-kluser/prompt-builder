@@ -22,8 +22,18 @@ import { sha256Hex } from '../../engine/hash.js';
 import {
   EMBEDDED_JUDGE_SPEC_IDS,
   embeddedJudgeSpec,
+  fitThresholdsGuaranteed,
+  FIT_DELTA_DEFAULT,
+  FIT_TARGET_DEFAULT,
   hashJudgeSpec,
+  JUDGE_POLICY_FORMAT,
+  JUDGE_POLICY_AGGREGATIONS,
+  JUDGE_POLICY_DEFAULT_HITL,
+  validateJudgePolicy,
   validateJudgeSpec,
+  type FitThresholdPoint,
+  type JudgePolicy,
+  type JudgePolicyAggregation,
   type JudgeSpec,
 } from '../../engine/judgeSpec/index.js';
 import {
@@ -42,6 +52,8 @@ import {
   JUDGE_BENCH_LAYERS,
   JUDGE_BENCH_RUN_FORMAT,
   JUDGE_BENCH_SPLITS,
+  JUDGE_CAMPAIGN_REPORT_FORMAT,
+  JUDGE_CAMPAIGN_THRESHOLDS_FORMAT,
   VERDICT_ORDER,
   benchWarnings,
   buildJudgeBench,
@@ -67,6 +79,7 @@ import {
   type JudgeBenchRunSource,
   type JudgeBenchRunSpec,
   type JudgeBenchSplit,
+  type ThresholdRow,
 } from '../../engine/judgeBench/index.js';
 import { enforceRunCompliance, isLgpdPolicyError, isPiiPolicyError, type PiiRunReport, type SensitiveRouting } from '../../lgpd.js';
 import { listRuns, loadRun } from '../../storage.js';
@@ -87,7 +100,7 @@ import { forceExitNow, installGracefulStop } from '../runControl.js';
 import type { OpenRouterModel } from '../../types.js';
 
 export const JUDGE_SUBCOMMANDS = ['bench', 'spec'] as const;
-export const JUDGE_BENCH_SUBCOMMANDS = ['build', 'run', 'show'] as const;
+export const JUDGE_BENCH_SUBCOMMANDS = ['build', 'run', 'show', 'fit'] as const;
 export const JUDGE_SPEC_SUBCOMMANDS = ['show', 'validate', 'export', 'derive'] as const;
 
 /** Definição embutida default de `judge spec show/export/derive --id/--from`. */
@@ -1054,6 +1067,630 @@ async function cmdBenchRun(argv: string[]): Promise<number> {
 }
 
 // ---------------------------------------------------------------------------
+// J7 — `judge bench fit`: ajuste GARANTIDO das bandas (Clopper-Pearson)
+// ---------------------------------------------------------------------------
+//
+// Entrada: pontos do split `calib` já medidos —
+//   - `thresholds.json` / `report.json` da campanha J5 (em `--bench`, ou
+//     `--report <arq>`): `rows[i].points = [{caseId, signal, correct}]`;
+//   - ou as saídas de `judge bench run --split calib --out <arq>` (relatórios
+//     `judge-bench-run@1` no diretório do banco ou em `<bench>/runs/`): pontos
+//     extraídos de `cases[]` por `confidence` e `declared === gold`.
+//
+// Saída: `judge-bench-policy@1` (por modelo × spec × agregação) com `auto`,
+// `hitl`, alvo, delta, n, cobertura/precisão/limite e proveniência. NÃO usa o
+// split `holdout`, NÃO chama a rede e NÃO inventa linha: sem pontos do par
+// pedido, recusa dizendo o que rodar. `-o policy.json` grava o arquivo para
+// `judging.decision.policy: { "path": "policy.json" }`.
+
+const FIT_OPTIONS = {
+  bench: { type: 'string' },
+  model: { type: 'string' },
+  spec: { type: 'string' },
+  target: { type: 'string' },
+  delta: { type: 'string' },
+  aggregation: { type: 'string' },
+  'min-main-confidence': { type: 'string' },
+  report: { type: 'string' },
+  out: { type: 'string', short: 'o' },
+} as const;
+
+interface FitSpecResolved {
+  spec: JudgeSpec;
+  specRef: JudgeSpec | string;
+  id: string;
+  hash: string;
+  embedded: boolean;
+  file?: string;
+}
+
+/** `--spec <id|arquivo>`: embutida (`builtin@1`) ou arquivo `judge-spec@1`. */
+async function resolveFitSpec(raw: string): Promise<FitSpecResolved> {
+  const v = raw.trim() || DEFAULT_JUDGE_SPEC_ID;
+  const emb = embeddedJudgeSpec(v);
+  if (emb) return { spec: emb, specRef: v, id: emb.id, hash: hashJudgeSpec(emb), embedded: true };
+  const abs = path.resolve(v);
+  const r = await loadJudgeSpecFile(abs);
+  if (r.ok) return { spec: r.spec, specRef: r.spec, id: r.spec.id, hash: r.hash, embedded: false, file: r.file };
+  if (r.kind === 'unreadable') {
+    const pareceId = v.includes('@') && !v.includes('/') && !v.includes('\\');
+    throw new CliError(
+      pareceId
+        ? `Definição embutida "${v}" desconhecida (--spec).`
+        : `Não consegui ler a definição do juiz em "${v}" (--spec, arquivo ${abs}): ${r.error}`,
+      EXIT.USAGE,
+      { flag: '--spec', value: v, embedded: [...EMBEDDED_JUDGE_SPEC_IDS], file: abs },
+      {
+        code: 'usage.unknown_judge_spec',
+        hint:
+          `Definições embutidas: ${EMBEDDED_JUDGE_SPEC_IDS.join(', ')}. ` +
+          'Para uma definição própria, passe o ARQUIVO em --spec <spec.json> (o id não identifica o conteúdo).',
+      },
+    );
+  }
+  if (r.kind === 'invalid_json') {
+    throw new CliError(`JSON inválido na definição do juiz em "${v}" (--spec): ${r.error}`, EXIT.CONFIG, {
+      flag: '--spec',
+      value: v,
+      file: abs,
+    }, { code: 'judge_spec.invalid_json', hint: JUDGE_SPEC_INVALID_HINT });
+  }
+  throw judgeSpecCliError({ fieldPath: '--spec', file: abs, issues: r.issues ?? [], hint: JUDGE_SPEC_INVALID_HINT });
+}
+
+/** Lê um JSON para o ajuste (`--report` ou arquivo do banco). */
+async function readFitJson(file: string, label: string): Promise<unknown> {
+  let text: string;
+  try {
+    text = await fs.readFile(file, 'utf-8');
+  } catch (err) {
+    throw new CliError(`Não consegui ler ${label} em "${file}": ${(err as Error).message}`, EXIT.USAGE, { file }, {
+      code: 'usage.file_unreadable',
+      hint: 'Confira o caminho do arquivo de thresholds/report/bench-run e as permissões; nada foi executado.',
+    });
+  }
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new CliError(`JSON inválido em ${label} "${file}": ${(err as Error).message}`, EXIT.CONFIG, { file }, {
+      code: 'judge_policy.invalid_json',
+      hint: 'O arquivo deve ser o JSON gerado pela campanha (`thresholds.json`/`report.json`) ou por `judge bench run --out`.',
+    });
+  }
+}
+
+interface FitThresholdSource {
+  file: string;
+  kind: 'thresholds' | 'campaign-report';
+  rows: ThresholdRow[];
+  datasetHash: string | null;
+}
+
+/** Extrai `rows`/`datasetHash` de `thresholds.json` ou `report.json` (campanha). */
+function thresholdSourceOf(payload: unknown, file: string): FitThresholdSource | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const p = payload as Record<string, unknown>;
+  if (p.format === JUDGE_CAMPAIGN_THRESHOLDS_FORMAT && Array.isArray(p.rows)) {
+    return {
+      file,
+      kind: 'thresholds',
+      rows: p.rows as ThresholdRow[],
+      datasetHash: typeof p.datasetHash === 'string' && p.datasetHash.trim() ? p.datasetHash.trim() : null,
+    };
+  }
+  if (p.format === JUDGE_CAMPAIGN_REPORT_FORMAT && p.thresholds && typeof p.thresholds === 'object') {
+    const t = p.thresholds as Record<string, unknown>;
+    if (!Array.isArray(t.rows)) return null;
+    const bench = (p.bench ?? {}) as Record<string, unknown>;
+    return {
+      file,
+      kind: 'campaign-report',
+      rows: t.rows as ThresholdRow[],
+      datasetHash:
+        typeof bench.datasetHash === 'string' && bench.datasetHash.trim() ? bench.datasetHash.trim() : null,
+    };
+  }
+  return null;
+}
+
+interface FitRunReport {
+  file: string;
+  model: string;
+  specId: string;
+  judgeSpecHash: string | null;
+  specIdentityHash: string | null;
+  finishedAt: string;
+  points: FitThresholdPoint[];
+  skipped: number;
+}
+
+/** Extrai pontos do split `calib` de um `judge-bench-run@1`. Outro split = null. */
+function runReportPointsOf(payload: unknown, file: string): FitRunReport | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const p = payload as Record<string, unknown>;
+  if (p.format !== JUDGE_BENCH_RUN_FORMAT || p.split !== 'calib') return null;
+  const spec = (p.spec ?? {}) as Record<string, unknown>;
+  const model =
+    (typeof p.model === 'string' && p.model.trim()) ||
+    (typeof spec.decisionModelId === 'string' ? spec.decisionModelId.trim() : '');
+  const specId =
+    (typeof spec.judgeSpecId === 'string' && spec.judgeSpecId.trim()) ||
+    (typeof spec.specId === 'string' && spec.specId.trim()) ||
+    DEFAULT_JUDGE_SPEC_ID;
+  const judgeSpecHash =
+    typeof spec.judgeSpecHash === 'string' && spec.judgeSpecHash.trim() ? spec.judgeSpecHash.trim() : null;
+  const specIdentityHash =
+    typeof spec.specHash === 'string' && spec.specHash.trim() ? spec.specHash.trim() : null;
+  const cases = Array.isArray(p.cases) ? (p.cases as Record<string, unknown>[]) : [];
+  const points: FitThresholdPoint[] = [];
+  let skipped = 0;
+  for (const c of cases) {
+    if (!c || typeof c !== 'object') {
+      skipped += 1;
+      continue;
+    }
+    const declared = c.declared;
+    const gold = c.gold;
+    const conf = c.confidence;
+    if (typeof declared !== 'string' || typeof gold !== 'string' || typeof conf !== 'number' || !Number.isFinite(conf)) {
+      skipped += 1;
+      continue;
+    }
+    points.push({ signal: conf, correct: declared === gold });
+  }
+  const finishedAt = typeof p.finishedAt === 'string' ? p.finishedAt : '';
+  return { file, model, specId, judgeSpecHash, specIdentityHash, finishedAt, points, skipped };
+}
+
+/** Nomes de arquivos do banco que podem conter relatórios de `judge bench run`. */
+async function benchRunReportFiles(benchDir: string): Promise<string[]> {
+  const out: string[] = [];
+  const dirs = [benchDir, path.join(benchDir, 'runs')];
+  for (const dir of dirs) {
+    let entries: string[];
+    try {
+      entries = await fs.readdir(dir);
+    } catch {
+      continue;
+    }
+    for (const name of entries.sort()) {
+      if (!name.toLowerCase().endsWith('.json')) continue;
+      if (dir === benchDir && ['thresholds.json', 'report.json', 'manifest.json', 'plan.json', 'verdict.config.json'].includes(name)) {
+        continue;
+      }
+      out.push(path.join(dir, name));
+    }
+  }
+  return out;
+}
+
+async function manifestDatasetHashOf(benchDir: string): Promise<string | null> {
+  try {
+    const text = await fs.readFile(path.join(benchDir, 'manifest.json'), 'utf-8');
+    const m = JSON.parse(text) as { hashes?: { datasetHash?: unknown } };
+    const h = m?.hashes?.datasetHash;
+    return typeof h === 'string' && h.trim() ? h.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+const fmtFitPct = (v: number | null | undefined): string =>
+  v === null || v === undefined ? '—' : `${(v * 100).toFixed(1)}%`;
+
+async function cmdBenchFit(argv: string[]): Promise<number> {
+  const parsed = parse(argv, FIT_OPTIONS);
+  const ctx = buildContext(parsed);
+  const { out, values } = ctx;
+  if (parsed.positionals.length > 0) {
+    throw new CliError(
+      'Uso: prompt-builder judge bench fit --bench <dir> --model <id> --spec <id> --target 0.95 --delta 0.1 -o policy.json',
+      EXIT.USAGE,
+      { positionals: parsed.positionals },
+      {
+        code: 'usage.unexpected_argument',
+        hint: 'Passe tudo por flag (`--bench`, `--model`, `--spec`, `--target`, `--delta`, `-o`); sem argumentos posicionais.',
+      },
+    );
+  }
+
+  const model =
+    (typeof values.model === 'string' && values.model.trim()) || DECISION_JUDGE_MODEL_DEFAULT;
+  const specRaw = typeof values.spec === 'string' ? values.spec : '';
+  const spec = await resolveFitSpec(specRaw);
+  const target = numberFlag(values, 'target', 0, 1) ?? FIT_TARGET_DEFAULT;
+  if (!(target > 0 && target <= 1)) {
+    throw new CliError('--target deve estar em (0, 1] (ex.: 0.95).', EXIT.USAGE, { flag: '--target', value: values.target }, {
+      code: 'usage.invalid_flag_value',
+      hint: 'Use --target 0.95 para exigir precisão de 95% na banda auto.',
+    });
+  }
+  const delta = numberFlag(values, 'delta', 0, 1) ?? FIT_DELTA_DEFAULT;
+  if (!(delta > 0 && delta < 1)) {
+    throw new CliError('--delta deve estar em (0, 1) (ex.: 0.1).', EXIT.USAGE, { flag: '--delta', value: values.delta }, {
+      code: 'usage.invalid_flag_value',
+      hint: 'Use --delta 0.1: o limite de Clopper-Pearson é calculado com confiança 1−delta (90%).',
+    });
+  }
+  const aggRaw = (typeof values.aggregation === 'string' ? values.aggregation.trim() : '') || 'single';
+  if (!(JUDGE_POLICY_AGGREGATIONS as readonly string[]).includes(aggRaw)) {
+    throw new CliError(`--aggregation deve ser ${JUDGE_POLICY_AGGREGATIONS.join('|')} (recebi "${aggRaw}").`, EXIT.USAGE, {
+      flag: '--aggregation',
+      value: aggRaw,
+      accepted: [...JUDGE_POLICY_AGGREGATIONS],
+    }, {
+      code: 'usage.invalid_flag_value',
+      hint: "Use --aggregation single (juiz único), unanimous (júri unânime) ou majority (maioria estrita).",
+    });
+  }
+  const aggregation = aggRaw as JudgePolicyAggregation;
+  const minMainConfidence = numberFlag(values, 'min-main-confidence', 0, 1);
+  if (minMainConfidence !== undefined && aggregation === 'single') {
+    throw new CliError(
+      '--min-main-confidence só vale com júri (--aggregation unanimous|majority): sem júri não há membro principal.',
+      EXIT.USAGE,
+      { flag: '--min-main-confidence', aggregation },
+      {
+        code: 'usage.invalid_flag_value',
+        hint: 'Informe a agregação do júri (--aggregation unanimous|majority) junto de --min-main-confidence.',
+      },
+    );
+  }
+
+  const rawBench =
+    (typeof values.bench === 'string' && values.bench.trim()) || defaultBenchDir(ctx.dataDir);
+  const benchDir = path.resolve(rawBench);
+  const benchStat = await fs.stat(benchDir).catch(() => null);
+  const explicitReportRaw = typeof values.report === 'string' ? values.report.trim() : '';
+  const explicitReport = explicitReportRaw ? path.resolve(explicitReportRaw) : null;
+  if (!benchStat && !explicitReport) {
+    throw new CliError(`Não encontrei o banco do juiz em "${benchDir}" (e nenhum --report foi informado).`, EXIT.USAGE, {
+      benchDir,
+    }, {
+      code: 'usage.bench_not_found',
+      hint: 'Aponte --bench <dir> (com thresholds.json/report.json da campanha ou relatórios de judge bench run) ou --report <arquivo>.',
+    });
+  }
+  const benchIsDir = benchStat?.isDirectory() === true;
+  const effectiveBench = benchIsDir ? benchDir : path.dirname(benchDir);
+
+  const warnings: string[] = [];
+  const datasheets: FitThresholdSource[] = [];
+  const runReports: FitRunReport[] = [];
+  const filesLidos: string[] = [];
+
+  // 1) `--report <arquivo>` explícito (thresholds/report da campanha ou bench-run).
+  if (explicitReport) {
+    const payload = await readFitJson(explicitReport, '--report');
+    filesLidos.push(explicitReport);
+    const src = thresholdSourceOf(payload, explicitReport);
+    if (src) datasheets.push(src);
+    else {
+      const rr = runReportPointsOf(payload, explicitReport);
+      if (rr) runReports.push(rr);
+      else {
+        throw new CliError(
+          `--report "${explicitReport}" não é thresholds/report da campanha nem um relatório judge-bench-run@1 do split calib.`,
+          EXIT.CONFIG,
+          { file: explicitReport },
+          {
+            code: 'judge_policy.invalid_report',
+            hint:
+              'Use o `thresholds.json`/`report.json` da campanha (`scripts/judge-campaign.ts`) ou o `--out` de ' +
+              '`judge bench run --split calib`. O split holdout NUNCA entra no ajuste.',
+          },
+        );
+      }
+    }
+  }
+
+  // 2) Descoberta no banco: thresholds.json, report.json e relatórios de bench run.
+  // Com `--report` explícito ele é a ÚNICA fonte de pontos (o banco só serve de
+  // fallback para o hash no manifest.json); não mistura fontes em silêncio.
+  if (!explicitReport) {
+    if (benchStat?.isFile()) {
+      // `--bench` apontando para um arquivo JSON: mesmo tratamento do --report.
+      const payload = await readFitJson(benchDir, '--bench');
+      filesLidos.push(benchDir);
+      const src = thresholdSourceOf(payload, benchDir);
+      if (src) datasheets.push(src);
+      else {
+        const rr = runReportPointsOf(payload, benchDir);
+        if (rr) runReports.push(rr);
+      }
+    } else if (benchIsDir) {
+      for (const name of ['thresholds.json', 'report.json']) {
+        const file = path.join(benchDir, name);
+        try {
+          await fs.access(file);
+        } catch {
+          continue;
+        }
+        const payload = await readFitJson(file, name);
+        filesLidos.push(file);
+        const src = thresholdSourceOf(payload, file);
+        if (src) datasheets.push(src);
+      }
+      for (const file of await benchRunReportFiles(benchDir)) {
+        if (filesLidos.includes(file)) continue;
+        let payload: unknown;
+        try {
+          payload = await readFitJson(file, 'relatório do banco');
+        } catch {
+          continue;
+        }
+        const rr = runReportPointsOf(payload, file);
+        if (rr) {
+          runReports.push(rr);
+          filesLidos.push(file);
+        }
+      }
+    }
+  }
+
+  // Identidade de referência: hash do CONTRATO (identidade do banco J5) e hash
+  // da DEFINIÇÃO (chave da política). A política é chaveada pela definição;
+  // o hash de identidade só valida que a linha veio do mesmo par/spec.
+  const identity = judgeSpecIdentity({ decisionModelId: model, spec: spec.specRef, cascade: false, judgeModelIds: [] });
+
+  // 3) Linha da campanha (preferida: `points` do split calib já agregados).
+  let points: FitThresholdPoint[] | null = null;
+  let chosen: { kind: 'thresholds' | 'campaign-report' | 'bench-run'; file: string; note: string } | null = null;
+  let rowDatasetHash: string | null = null;
+  let benchSpecHash: string | null = null;
+  let rowExcluded: string[] = [];
+  for (const ds of datasheets) {
+    for (const r of ds.rows) {
+      if (!r || typeof r !== 'object') continue;
+      if (r.model !== model || r.specId !== spec.id) {
+        rowExcluded.push(`${r.model} × ${r.specId}`);
+        continue;
+      }
+      // O `specHash` da linha J5 é o hash de identidade do banco (bandas
+      // default no ajuste da campanha). Se não bate, a linha veio de outra
+      // definição (mesmo id, conteúdo diferente) ou de bandas diferentes.
+      if (typeof r.specHash === 'string' && r.specHash.trim() && r.specHash.trim() !== identity.specHash) {
+        throw new CliError(
+          `A linha de thresholds para modelo "${model}" e spec "${spec.id}" tem hash de identidade ${r.specHash}, ` +
+            `mas a definição resolvida por --spec tem ${identity.specHash} — a linha veio de outra definição (ou de bandas diferentes).`,
+          EXIT.CONFIG,
+          {
+            model,
+            specId: spec.id,
+            rowSpecHash: r.specHash,
+            expectedSpecHash: identity.specHash,
+            file: ds.file,
+          },
+          {
+            code: 'judge_policy.spec_mismatch',
+            hint:
+              'Passe o arquivo exato da definição em --spec <spec.json> (para a embutida, --spec builtin@1) e refaça a ' +
+              'medição se a definição mudou; o ajuste nunca mistura definições.',
+          },
+        );
+      }
+      benchSpecHash = typeof r.specHash === 'string' && r.specHash.trim() ? r.specHash.trim() : identity.specHash;
+      rowDatasetHash = ds.datasetHash;
+      const rawPoints = Array.isArray(r.points)
+        ? (r.points as { signal?: unknown; correct?: unknown }[])
+            .filter(
+              (p) =>
+                p &&
+                typeof p === 'object' &&
+                typeof p.signal === 'number' &&
+                Number.isFinite(p.signal) &&
+                typeof p.correct === 'boolean',
+            )
+            .map((p) => ({ signal: p.signal as number, correct: p.correct as boolean }))
+        : [];
+      if (rawPoints.length > 0) {
+        points = rawPoints;
+        chosen = {
+          kind: ds.kind,
+          file: ds.file,
+          note: `linha ${r.status ?? 'measured'} (n=${r.n ?? rawPoints.length})`,
+        };
+        break;
+      }
+      // Linha antiga sem `points`: cai para relatórios de bench run, se houver.
+      warnings.push(
+        `linha de thresholds em "${ds.file}" não traz os pontos crus (points) — procurando relatório de judge bench run no split calib.`,
+      );
+    }
+    if (points) break;
+  }
+
+  // 4) Fallback: relatórios de `judge bench run --split calib` do mesmo par.
+  if (!points) {
+    const matching = runReports
+      .filter((r) => {
+        if (r.model !== model) return false;
+        if (spec.embedded) {
+          return r.specId === spec.id && r.judgeSpecHash === null;
+        }
+        return r.specId === spec.id && r.judgeSpecHash === spec.hash;
+      })
+      .sort((a, b) => (b.finishedAt || '').localeCompare(a.finishedAt || '') || a.file.localeCompare(b.file));
+    if (matching.length > 1) {
+      warnings.push(
+        `${matching.length} relatório(s) de judge bench run no split calib para ${model} × ${spec.id}: usando o mais recente (${matching[0]!.file}).`,
+      );
+    }
+    const best = matching[0];
+    if (best) {
+      points = best.points;
+      chosen = {
+        kind: 'bench-run',
+        file: best.file,
+        note: `relatório de bench run (split calib; ${best.points.length} ponto(s) com confidence, ${best.skipped} sem confidence/veredito)`,
+      };
+      benchSpecHash = best.specIdentityHash ?? identity.specHash;
+      rowDatasetHash = null;
+      if (best.skipped > 0) {
+        warnings.push(
+          `${best.skipped} caso(s) do relatório de bench run ficaram fora do ajuste (sem confidence ou veredito declarado).`,
+        );
+      }
+    }
+  }
+
+  if (!points || points.length === 0) {
+    const pares = [...new Set(rowExcluded)];
+    throw new CliError(
+      `Não há pontos do split calib para modelo "${model}", spec "${spec.id}" (${spec.hash}), agregação "${aggregation}" ` +
+        `em ${benchDir}. Nada foi executado.` +
+        (pares.length > 0 ? ` Pares presentes no thresholds: ${pares.slice(0, 8).join(', ')}${pares.length > 8 ? '…' : ''}.` : ''),
+      EXIT.CONFIG,
+      {
+        model,
+        specId: spec.id,
+        specHash: spec.hash,
+        aggregation,
+        benchDir,
+        filesRead: filesLidos,
+        availablePairs: pares,
+      },
+      {
+        code: 'judge_policy.no_data',
+        hint:
+          'Meça o split calib primeiro com `prompt-builder judge bench run --bench <dir> --split calib --model ' +
+          `${model} --out <dir>/calib.json` + (spec.embedded ? '' : ` --spec (arquivo de ${spec.id})`) + ' — ou rode a campanha ' +
+          '`scripts/judge-campaign.ts` e aponte --bench para o diretório com thresholds.json. O split holdout nunca entra.',
+      },
+    );
+  }
+
+  // 5) Ajuste garantido.
+  const fit = fitThresholdsGuaranteed(points, target, delta, { defaultHitl: JUDGE_POLICY_DEFAULT_HITL });
+  if (!fit.ok) {
+    throw new CliError(`Ajuste recusado: ${fit.message}`, EXIT.CONFIG, {
+      model,
+      specId: spec.id,
+      specHash: spec.hash,
+      aggregation,
+      n: fit.n,
+      minPoints: fit.minPoints,
+      target,
+      delta,
+    }, {
+      code: fit.reason === 'min-points' ? 'judge_policy.min_points' : 'judge_policy.invalid_params',
+      hint:
+        fit.reason === 'min-points'
+          ? `Colete ao menos ${fit.minPoints} pontos válidos no split calib (o ajuste não usa o holdout) e repita; nada foi gravado.`
+          : 'Confira --target (0, 1] e --delta (0, 1); nada foi gravado.',
+    });
+  }
+
+  const benchHash =
+    rowDatasetHash ?? (await manifestDatasetHashOf(effectiveBench)) ?? 'unknown';
+  if (benchHash === 'unknown') {
+    warnings.push('hash do banco (datasetHash) ausente nos arquivos lidos e no manifest.json — benchHash="unknown".');
+  }
+  if (fit.autoDisabled) {
+    warnings.push(fit.message);
+  }
+
+  const policy: JudgePolicy = {
+    format: JUDGE_POLICY_FORMAT,
+    version: 1,
+    model,
+    specId: spec.id,
+    specHash: spec.hash,
+    aggregation,
+    ...(minMainConfidence !== undefined ? { minMainConfidence } : {}),
+    auto: fit.auto,
+    hitl: fit.hitl,
+    targetPrecision: target,
+    delta,
+    n: fit.n,
+    coverage: fit.coverage,
+    precision: fit.precision,
+    upperErrorLimit: fit.upperErrorLimit,
+    benchHash,
+    ...(benchSpecHash ? { benchSpecHash } : {}),
+    fittedAt: new Date().toISOString(),
+  };
+  const validPolicy = validateJudgePolicy(policy);
+  if (!validPolicy.ok) {
+    throw new CliError(`Política gerada inválida (erro interno do ajuste): ${validPolicy.error}`, EXIT.CONFIG, {
+      issues: validPolicy.issues,
+    }, { code: 'judge_policy.invalid', hint: 'Reporte o erro: o ajuste deve sempre gerar um judge-bench-policy@1 válido.' });
+  }
+  const policyOut = validPolicy.policy;
+  const policyJson = `${JSON.stringify(policyOut, null, 2)}\n`;
+
+  const rawOut = typeof values.out === 'string' ? values.out.trim() : '';
+  let outFile: string | undefined;
+  if (rawOut) {
+    outFile = path.resolve(rawOut);
+    try {
+      await fs.mkdir(path.dirname(outFile), { recursive: true });
+      await fs.writeFile(outFile, policyJson, 'utf-8');
+    } catch (err) {
+      throw new CliError(`Não consegui gravar a política em "${outFile}": ${(err as Error).message}`, EXIT.CONFIG, {
+        file: outFile,
+      }, {
+        code: 'judge_policy.write_failed',
+        hint: 'Confira diretório/destino e permissões; o ajuste NÃO foi aplicado a nada (nada foi executado).',
+      });
+    }
+  }
+
+  if (out.isText) {
+    out.line(
+      `política do juiz  modelo ${model} · spec ${spec.id} @ ${spec.hash} · agregação ${aggregation}` +
+        `${minMainConfidence !== undefined ? ` · confiança mínima do principal ${minMainConfidence}` : ''}`,
+    );
+    out.line(
+      `dados             ${fit.n} ponto(s) do split calib · ${chosen?.note ?? '—'} · ${chosen?.file ?? '—'} · banco ${benchHash}`,
+    );
+    out.line(
+      `ajuste            alvo ${target} · delta ${delta} · auto ${fit.autoDisabled ? 'DESLIGADO (tudo escala)' : fit.auto} / hitl ${fit.hitl}`,
+    );
+    out.line(
+      `banda auto        cobertura ${fmtFitPct(fit.coverage)} (${fit.nAuto}/${fit.n}) · precisão ${fit.precision === null ? '—' : fit.precision} · ` +
+        `limite superior do erro ${fit.upperErrorLimit === null ? '—' : fit.upperErrorLimit} (≤ ${(1 - target).toFixed(4)})`,
+    );
+    out.line(`resultado         ${fit.message}`);
+    for (const w of warnings) out.line(`AVISO    ${w}`);
+    if (outFile) out.line(`política gravada em ${outFile}`);
+    else out.raw(policyJson);
+    if (outFile) out.info(`política gravada em ${outFile}`);
+  } else {
+    for (const w of warnings) out.warn(w);
+  }
+  out.result(true, 'judge.bench.fit', {
+    policy: policyOut,
+    ...(outFile ? { outFile } : {}),
+    fit: {
+      auto: fit.auto,
+      autoDisabled: fit.autoDisabled,
+      hitl: fit.hitl,
+      coverage: fit.coverage,
+      precision: fit.precision,
+      upperErrorLimit: fit.upperErrorLimit,
+      n: fit.n,
+      nAuto: fit.nAuto,
+      targetPrecision: target,
+      delta,
+      message: fit.message,
+    },
+    input: {
+      benchDir,
+      model,
+      specId: spec.id,
+      specHash: spec.hash,
+      aggregation,
+      minMainConfidence: minMainConfidence ?? null,
+      source: chosen,
+      filesRead: filesLidos,
+    },
+    warnings,
+  } as unknown as Record<string, unknown>);
+  return EXIT.OK;
+}
+
+// ---------------------------------------------------------------------------
 // judge spec show | validate | export (J3 — definição versionada do juiz)
 // ---------------------------------------------------------------------------
 
@@ -1523,7 +2160,7 @@ export async function cmdJudge(argv: string[]): Promise<number> {
   const rest = argv.slice(1);
   if (sub && !sub.startsWith('-')) {
     assertKnownSubcommand('judge', sub, JUDGE_SUBCOMMANDS, {
-      usage: 'judge bench build|run|show | judge spec show|validate|export|derive (ver `prompt-builder judge --help`)',
+      usage: 'judge bench build|run|show|fit | judge spec show|validate|export|derive (ver `prompt-builder judge --help`)',
     });
   }
   if (sub === 'spec') {
@@ -1556,7 +2193,7 @@ export async function cmdJudge(argv: string[]): Promise<number> {
     throw new CliError(
       sub
         ? `Subcomando desconhecido: "judge ${sub}".`
-        : 'Uso: prompt-builder judge bench <build|run|show> | judge spec <show|validate|export|derive> …',
+        : 'Uso: prompt-builder judge bench <build|run|show|fit> | judge spec <show|validate|export|derive> …',
       EXIT.USAGE,
       {
         subcommand: sub ?? null,
@@ -1566,7 +2203,7 @@ export async function cmdJudge(argv: string[]): Promise<number> {
       },
       {
         code: 'usage.unknown_command',
-        hint: 'Use `prompt-builder judge bench build|run|show` ou `judge spec show|validate|export|derive` (ver `prompt-builder judge --help`).',
+        hint: 'Use `prompt-builder judge bench build|run|show|fit` ou `judge spec show|validate|export|derive` (ver `prompt-builder judge --help`).',
       },
     );
   }
@@ -1574,7 +2211,7 @@ export async function cmdJudge(argv: string[]): Promise<number> {
   const benchRest = rest.slice(1);
   if (benchSub && !benchSub.startsWith('-')) {
     assertKnownSubcommand('judge bench', benchSub, JUDGE_BENCH_SUBCOMMANDS, {
-      usage: 'judge bench build|run|show',
+      usage: 'judge bench build|run|show|fit',
       aliases: { ls: 'show', create: 'build' },
     });
   }
@@ -1585,10 +2222,12 @@ export async function cmdJudge(argv: string[]): Promise<number> {
       return cmdBenchRun(benchRest);
     case 'show':
       return cmdBenchShow(benchRest);
+    case 'fit':
+      return cmdBenchFit(benchRest);
     default:
-      throw new CliError('Uso: prompt-builder judge bench <build|run|show> …', EXIT.USAGE, { subcommands: [...JUDGE_BENCH_SUBCOMMANDS] }, {
+      throw new CliError('Uso: prompt-builder judge bench <build|run|show|fit> …', EXIT.USAGE, { subcommands: [...JUDGE_BENCH_SUBCOMMANDS] }, {
         code: 'usage.unknown_command',
-        hint: 'build monta o banco; run passa pelo juiz; show mostra composição/avisos.',
+        hint: 'build monta o banco; run passa pelo juiz; show mostra composição/avisos; fit ajusta as bandas com garantia (Clopper-Pearson).',
       });
   }
 }

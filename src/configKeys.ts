@@ -117,7 +117,7 @@ const CHAVES_CANONICAS: readonly string[] = [
   // cenário / etapa
   'id', 'question', 'productContext', 'maxTokens', 'rubric', 'reference', 'expected', 'labelSet',
   'origin', 'agentTask', 'tier', 'dimensionTags', 'language', 'persona', 'difficultyEstimate',
-  'invarianceGroup', 'adversarialCategory', 'turnLabel', 'basePromptHash',
+  'invarianceGroup', 'adversarialCategory', 'turnLabel', 'basePromptHash', 'observedAt',
   // biblioteca / prompt
   'from', 'profile', 'ids', 'text', 'generateFrom', 'contracts', 'group',
   // models
@@ -125,6 +125,7 @@ const CHAVES_CANONICAS: readonly string[] = [
   // effort / variation / training / judging
   'competitor', 'judge', 'optimize', 'techniques', 'iterations', 'minGain',
   'holdoutRatio', 'feedbackDriven', 'reflection', 'paretoPool', 'passes', 'dossierTokens',
+  'libraryProfile',
   // agente
   'executor', 'executorVersion', 'install', 'provider', 'promptMode', 'thinking', 'tools',
   'repetitions', 'maxParallel', 'isolation', 'kind', 'keepWorkspace', 'image', 'runtime',

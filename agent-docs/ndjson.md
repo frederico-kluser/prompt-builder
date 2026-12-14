@@ -40,6 +40,7 @@ Erro é a linha `result` com `ok: false` e o **mesmo** objeto `error` do
 | `attached` | a `--idempotency-key` já tem run em voo: esperando ela (nada é gasto) | `idempotencyKey`, `runId` ou `sessionId`, `ownerPid` |
 | `run.started` | run começou | `mode`, `stages`, `contestants[]` |
 | `variants.generating` / `variants.generated` | geração de variantes | `contestants[]` |
+| `block.started` / `block.finished` | só com mais de um bloco (gate sequencial, paradas de compare/vary, corrida): início/fim de um bloco | `blockIndex`, `blockCount`, `stageIndices`; no `finished` também `action` (`continue`\|`stop`) e `drop[]` |
 | `run.warning` | aviso agregado ANTES da run (hoje: itens da biblioteca não curados) | `code`, `message`, `curatedKofN`, `unapproved[]` (teto 20) |
 | `datagen.report` | uma vez, logo após gerar os cenários e antes de gastar com o resto | `requested`, `generated`, `final`, `shortfall`, `dedupedExact`/`dedupedSemantic`, `backfillRounds`, `stoppedBy`, `warning` (faltou cenário) |
 | `stage.generating` / `stage.generated` | cenários | `stageIndex`, `question`, `hasReference`; `referenceTruncated` + `warning` quando o gabarito truncou mesmo após o retry x2 e foi descartado (etapa julgada sem gabarito) |
@@ -58,6 +59,7 @@ Erro é a linha `result` com `ok: false` e o **mesmo** objeto `error` do
 | `agent.started` / `agent.turn` / `agent.tool` / `agent.finished` / `agent.verified` | modo agente (`docs agents`) | ids + `turn`/`toolName`/`stopReason`/`results`; nunca a saída da ferramenta |
 | `session.started` | treino começou | `iterations`, `theme` |
 | `iteration.started` / `iteration.finished` / `iteration.promoted` | treino | `iteration`, `runId`, `gain` (bruto); no `promoted` também `gainCorrected`, `pAdjusted`, `k`, `method`, `minGain` |
+| `iteration.look` | parada pré-registrada do gate sequencial (E2) | `iteration`, `runId` + `look`: `look`, `nSelection`, `t`, `alpha`, `alphaCumulative`, `mcB`, `futilityOnly`, `tested`, `pAdjusted`, `gainPp`, `outcome`, `alphaSpent`, `spentUsd` |
 | `session.holdout` / `session.converged` / `session.finished` | treino | ver `docs train`; o `finished` traz `significance`, `pairing`, `holdoutSkipped` + `holdoutSkipReason`, `costLedger` |
 | `session.error` | o treino falhou | `error` |
 | `result` | última linha | `ok`, `status`, `totalCostUsd`, `budgetExhausted`, `stoppedReason`, `dailyCapReached`, `idempotency` (`reused` = nada gasto agora), … — ou `ok:false` + `error` |

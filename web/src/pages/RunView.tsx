@@ -48,6 +48,7 @@ import {
   FinalsPanel,
   panelInfo,
   runWinner,
+  HEATMAP_GRID_MAX_SCENARIOS,
 } from './runShared';
 import { executedStageCount } from '../components/RunNarrative';
 import { FailureDigest, DeltaBars, VariantPromptDrawer, JudgeDiagnostics } from '../components/RunInsights';
@@ -293,7 +294,11 @@ export function RunView() {
   // exporta pela TrainingView.
   const canExportPack =
     record.status === 'finished' && mode === 'variation' && packRefCount > 0 && Boolean(packPrompt);
-  const stagesOpen = listOpen ?? !isRunning;
+  // W1 — run grande (grade transposta/virtualizada): o drill-down de centenas
+  // de cenários nasce RECOLHIDO para a primeira pintura não montar centenas de
+  // StageRows; o clique no heatmap (ou «expandir») abre e rola até o cenário.
+  // Run pequena (grade de hoje) segue abrindo ao terminar, como antes.
+  const stagesOpen = listOpen ?? (!isRunning && stages.length <= HEATMAP_GRID_MAX_SCENARIOS);
   // Só a aba que roda a run consegue abortá-la (o motor vive nela).
   const cancellable = isRunning && !cancelRequested && canCancelRun(record.id);
 

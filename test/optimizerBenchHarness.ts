@@ -573,10 +573,11 @@ export type DemosBenchArm = (typeof DEMOS_BENCH_ARMS)[number];
 /**
  * Sessões por célula na grade completa (script) e no prefixo reduzido (o que o
  * teste reproduz). A célula `demos` custa ~6 candidatos × 35 cenários × 2
- * iterações por sessão; 100/célula já dá margem de Monte Carlo de ~4 p.p. e o
- * prefixo de 4 (o que o teste reproduz) mantém o teste abaixo de ~25 s.
+ * iterações por sessão; 200/célula (a mesma grade do V1) dá margem de Monte
+ * Carlo de ~3 p.p. e o prefixo de 4 (o que o teste reproduz) mantém o teste
+ * abaixo de ~25 s.
  */
-export const DEMOS_BENCH_FULL_SESSIONS = 100;
+export const DEMOS_BENCH_FULL_SESSIONS = 200;
 export const DEMOS_BENCH_REDUCED_SESSIONS = 4;
 
 export interface DemosBenchCell {

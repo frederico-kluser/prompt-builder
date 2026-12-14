@@ -13,7 +13,7 @@
 
 import { isControlSignal, type BudgetLedger } from '../../budget.js';
 import { judgeStageReferenceDecision } from '../../decisionJudge.js';
-import type { CompetitorResponse, Contestant, DecisionJudgeBand, VerdictSource } from '../../types.js';
+import type { CompetitorResponse, Contestant, DecisionJudgeBand, DecisionJudgeConfig, VerdictSource } from '../../types.js';
 import {
   VERDICT_ORDER,
   type ConfusionMatrix,
@@ -126,6 +126,12 @@ export interface RunJudgeBenchParams {
   apiKey: string;
   identity: JudgeBenchRunSpec;
   rootLedger: BudgetLedger;
+  /**
+   * J5/J7 (aditivo): configuração do juiz de decisão a usar (spec versionada,
+   * bandas, júri). Ausente = `decisionJudgeConfigOf(identity)`, exatamente como
+   * antes. O caminho do juiz é o MESMO (`judgeStageReferenceDecision`).
+   */
+  decisionJudge?: DecisionJudgeConfig;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -159,7 +165,7 @@ function plainByRole(ledger: BudgetLedger): Record<string, { calls: number; usd:
 export async function runJudgeBench(params: RunJudgeBenchParams): Promise<RunJudgeBenchResult> {
   const { cases, identity, rootLedger } = params;
   const panel = identity.cascade ? identity.judgeModelIds : [];
-  const decisionJudge = decisionJudgeConfigOf(identity);
+  const decisionJudge = params.decisionJudge ?? decisionJudgeConfigOf(identity);
   const internal = new AbortController();
   const signal = params.signal ? AbortSignal.any([params.signal, internal.signal]) : internal.signal;
   const warnings: string[] = [];

@@ -301,7 +301,9 @@ function resolveLabeled(input: CandidateSourceInput, selection: SelectionResolut
 export function demosReservoirSize(selectionScenarios: number): number {
   const n = Math.max(0, Math.floor(Number.isFinite(selectionScenarios) ? selectionScenarios : 0));
   if (n === 0) return 0;
-  return Math.min(n, Math.max(DEMOS_RESERVOIR_MIN, Math.floor(n / 10)));
+  // +1e-9 evita o erro de ponto flutuante em 70×0,1 = 7,000000000000001.
+  const teto = Math.floor(n * DEMOS_RESERVOIR_MAX_FRACTION + 1e-9);
+  return Math.min(n, Math.max(DEMOS_RESERVOIR_MIN, teto));
 }
 
 /** Constrói as entradas elegíveis (só itens com pergunta + resposta/rótulo). */

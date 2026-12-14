@@ -11,6 +11,12 @@
 //     maioria estrita sem unanimidade → `hitl`; sem maioria → `abstain`;
 //   - `majority`: maioria estrita → `auto`; sem maioria → `abstain`.
 //
+// J7 — CONFIANÇA MÍNIMA DO MEMBRO PRINCIPAL: com uma política calibrada, a
+// banda `auto` só vale se, além do acordo, o membro principal (`panel[0]`)
+// tiver `confidence ≥ minMainConfidence`; abaixo do mínimo (ou confiança
+// ausente) a célula vira `hitl` (o veredito do consenso/maioria continua, para
+// a escalada e o fallback). Sem `minMainConfidence` nada muda.
+//
 // Fora de `auto`, a célula escala para o painel LLM (`judgeModelIds`) como
 // hoje; se a escalada falhar, fica o veredito da MAIORIA (quando há) — senão,
 // erro honesto. Nunca se agrega por probabilidade nem por argmax: só o
@@ -349,6 +355,17 @@ export interface JuryAggregate<T extends string = string> {
   motivo: string;
 }
 
+/** J7 — opções da agregação do júri (confiança mínima do membro principal). */
+export interface JuryAggregationOptions {
+  /**
+   * Confiança mínima do membro principal para a banda `auto` (política
+   * calibrada). `undefined` = sem exigência (comportamento da J6).
+   */
+  minMainConfidence?: number;
+  /** `confidence` do membro principal na célula; ausente/NaN = abaixo do mínimo. */
+  mainConfidence?: number;
+}
+
 /**
  * Agrega os vereditos DECLARADOS dos membros do júri.
  *
@@ -361,10 +378,15 @@ export interface JuryAggregate<T extends string = string> {
  * O placar usa o total de membros efetivos no denominador (`2 de 3: resolve ·
  * 1 falha`), o mesmo formato do `panelAgreement` do painel LLM. Nunca olha
  * probabilidades nem argmax: o voto é o `verdict` declarado.
+ *
+ * J7: `opts.minMainConfidence` exige, além do acordo, `mainConfidence` do
+ * membro principal ≥ mínimo; abaixo disso a banda `auto` é rebaixada a `hitl`
+ * (o veredito do consenso/maioria é mantido para a escalada/fallback).
  */
 export function aggregateJury<T extends string = string>(
   votes: readonly JuryVote<T>[],
   mode: JuryAggregation,
+  opts: JuryAggregationOptions = {},
 ): JuryAggregate<T> {
   const total = votes.length;
   const valid = votes.filter(
@@ -427,6 +449,17 @@ export function aggregateJury<T extends string = string>(
     } else {
       band = 'abstain';
       detalhe = 'sem maioria';
+    }
+  }
+
+  // J7 — confiança mínima do membro principal: só vale para a banda `auto`.
+  if (band === 'auto' && opts.minMainConfidence !== undefined) {
+    const minimo = opts.minMainConfidence;
+    const mc = opts.mainConfidence;
+    if (mc === undefined || !Number.isFinite(mc) || mc + 1e-12 < minimo) {
+      band = 'hitl';
+      const textoConf = mc === undefined || !Number.isFinite(mc) ? 'ausente' : String(mc);
+      detalhe = `${detalhe} · confiança do principal ${textoConf} < mínimo ${minimo} — auto barrado (hitl)`;
     }
   }
 

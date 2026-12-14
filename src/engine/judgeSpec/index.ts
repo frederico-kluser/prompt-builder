@@ -7,3 +7,4 @@ export * from './hash.js';
 export * from './templates.js';
 export * from './validate.js';
 export * from './derive.js';
+export * from './policies.js';

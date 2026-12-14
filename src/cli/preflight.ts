@@ -21,6 +21,7 @@
 // público (`GET /models`) e, com key, `GET /key` (validade + saldo).
 
 import { estimateInputFromConfig, estimateRunCost, toPerMTok, type CostEstimate } from '../estimate.js';
+import type { RepeatsNoiseInput } from '../engine/repeats.js';
 import { isKnownPrice } from '../engine/pricing.js';
 import { ignoredReasoningLevels } from '../modelCaps.js';
 import { plannedTrainingStages, trainingPromotionPower } from '../engine/trainingPolicy.js';
@@ -32,6 +33,7 @@ import {
   juryRemovedNotice,
 } from '../engine/judgeJury.js';
 import { sensitiveRoutingFor } from '../engine/sensitiveRouting.js';
+import { JudgePolicyResolutionError } from '../engine/judgeSpec/index.js';
 import { getLgpdData } from '../lgpd.js';
 import type { KeyInfo } from '../openrouter.js';
 import type { OpenRouterModel, RunConfig } from '../types.js';
@@ -107,6 +109,8 @@ export interface PreflightReport {
 export interface PreflightInput {
   /** Config já com `budgetUsd` quando há teto. */
   config: RunConfig;
+  /** E4 — ruído da F3 (perfil/histórico/piloto) para `sampling.repeats: 'auto'`. */
+  repeatsNoise?: RepeatsNoiseInput;
   budget: BudgetChoice;
   apiKey: string | null;
   yes: boolean;
@@ -225,8 +229,16 @@ interface DecisionJudgePreflight {
 function decisionJudgePreflight(config: RunConfig): DecisionJudgePreflight {
   const warnings: string[] = [];
   const refusals: CliError[] = [];
-  if ((config.judgeEngine ?? 'decision') !== 'decision') return { warnings, refusals };
   const cfg = config.decisionJudge;
+  if ((config.judgeEngine ?? 'decision') !== 'decision') {
+    // J7 — motor `llm` não usa o juiz de decisão: a política não é aplicada.
+    if (cfg?.policy !== undefined && cfg.policy !== 'default') {
+      warnings.push(
+        'judging.decision.policy é ignorada com judging.engine: "llm" (o painel LLM puro não usa bandas do modelo de decisão).',
+      );
+    }
+    return { warnings, refusals };
+  }
   if (!cfg) return { warnings, refusals };
 
   // 1. Contrato do painel (o schema dos parsers já recusa; aqui é backstop).
@@ -267,6 +279,18 @@ function decisionJudgePreflight(config: RunConfig): DecisionJudgePreflight {
       hasGenerated,
     });
   } catch (err) {
+    // J7 — política de bandas: erro estruturado (modelo/spec/agregação
+    // diferente, `calibrated` sem linha, política inválida) → exit 3 com o
+    // código e a dica da própria política (o comando `judge bench fit` a rodar).
+    if (err instanceof JudgePolicyResolutionError) {
+      refusals.push(
+        new CliError(err.message, EXIT.CONFIG, err.details, {
+          code: err.code,
+          ...(err.hint ? { hint: err.hint } : {}),
+        }),
+      );
+      return { warnings, refusals };
+    }
     refusals.push(
       new CliError(
         `Juiz de decisão inválido: ${err instanceof Error ? err.message : String(err)}`,
@@ -280,6 +304,9 @@ function decisionJudgePreflight(config: RunConfig): DecisionJudgePreflight {
     );
     return { warnings, refusals };
   }
+  // J7 — avisos do plano (ex.: `autoBand`/`hitlBand` explícitos venceram a
+  // política calibrada — cenário 7). O plano é o mesmo do `--dry-run`.
+  for (const w of plan.warnings) warnings.push(w);
   if (
     cfg.panel &&
     typeof cfg.decisionModelId === 'string' &&
@@ -443,6 +470,7 @@ export async function runPreflight(
   const models = catalog?.models ?? [];
   const estInput = estimateInputFromConfig(config, {
     ...(djPreflight.decisionPanel !== undefined ? { decisionPanel: djPreflight.decisionPanel } : {}),
+    ...(input.repeatsNoise !== undefined ? { repeatsNoise: input.repeatsNoise } : {}),
   });
   const est = estimateRunCost(estInput, models);
   // Estimativa do ORÇAMENTO: igual à reportada, salvo preço variável com teto

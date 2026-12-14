@@ -64,6 +64,11 @@ import {
 } from './engine/pricing.js';
 import { selectionMinibatchSize, variantsCapFor } from './engine/trainingPolicy.js';
 import { DECISION_MODEL_DEFAULT } from './engine/judgeEngine.js';
+import {
+  planRepeats,
+  type RepeatsNoiseInput,
+  type RepeatsPlan,
+} from './engine/repeats.js';
 import { competitorModelHint } from './competitor.js';
 import { competitorMaxTokens } from './roleLimits.js';
 import {
@@ -78,9 +83,11 @@ import type {
   CostRole,
   DecisionJudgeCell,
   JudgeEngine,
+  JudgeShadowAuditMode,
   OpenRouterModel,
   OpenRouterModelPricing,
   ReasoningLevel,
+  RigorPlan,
   RunConfig,
   RunMode,
   TokenPrice,
@@ -134,6 +141,17 @@ export interface EstimateInput {
    * (os clones compartilham a referencia, como no orchestrator).
    */
   repeats?: number;
+  /**
+   * E4 — `sampling.repeats` (train/vary): inteiro 1..5 ou `'auto'`. Multiplica
+   * por m as chamadas de competidor e de juiz/duelo dos cenários SEM rótulo
+   * (e a reavaliação/holdout do treino); gabarito e datagen ficam 1x por
+   * cenário. Compare usa `repeats` (acima) — os dois nunca valem juntos.
+   */
+  samplingRepeats?: number | 'auto';
+  /** E4 — ruído da F3 para o planejador `'auto'` (ausente = padrão do §1). */
+  repeatsNoise?: RepeatsNoiseInput;
+  /** E4 — teto da run (USD) para o `'auto'` respeitar o custo. */
+  budgetUsd?: number;
   /** 1 fora de training. Em training e um TETO (o laco pode convergir antes). */
   iterations: number;
   /** Um id por contestant (variantes repetem o mesmo modelo). */
@@ -233,6 +251,45 @@ export interface EstimateInput {
    * chamadas de decisão; a estimativa vira a do painel puro).
    */
   decisionPanel?: readonly string[];
+  /**
+   * J8 — sombra do juiz (auditoria contínua). Ausente = `off` (estimativa
+   * idêntica à de `main`). `judge-only` cobra só o juiz; `pipeline` cobra o
+   * gabarito de IA (papel `gabarito`) + a cascata inteira (decisão + pior caso
+   * de escalada ao painel).
+   */
+  shadow?: { mode: JudgeShadowAuditMode; rate?: number };
+}
+
+/**
+ * J8 — recorte do custo da sombra do juiz na estimativa. `usd` é a soma base
+ * (teto de preço, sem banda de calibração) dos papéis existentes; `byRole`
+ * espelha o que foi somado em `byRole.{judge,gabarito}`; `perCellJudgeUsd` e
+ * `perStageGabaritoUsd` são as unidades que o orquestrador usa na porta suave
+ * por etapa da sombra. Em `training`, como `byRole`, os valores são POR
+ * ITERAÇÃO (o total da sessão multiplica por `assumptions.iterations`).
+ */
+export interface ShadowCostEstimate {
+  mode: JudgeShadowAuditMode;
+  rate: number;
+  /** Células de sombra estimadas (cenários rotulados × competidores × taxa). */
+  cells: number;
+  /** Cenários rotulados amostrados (gabarito no modo `pipeline`). */
+  stages: number;
+  calls: {
+    /** Chamadas de juiz (decisão + painel/escalada do pior caso). */
+    judge: number;
+    /** Chamadas ao modelo de decisão (júri multiplica). */
+    decision: number;
+    /** Chamadas ao painel LLM (juiz `llm` ou escalada do pior caso). */
+    panel: number;
+    /** Gabaritos de IA (só `pipeline`). */
+    gabarito: number;
+    total: number;
+  };
+  byRole: { judge: number; gabarito: number };
+  usd: number;
+  perCellJudgeUsd: number;
+  perStageGabaritoUsd: number;
 }
 
 /**
@@ -327,14 +384,32 @@ export interface CostEstimate {
    * consome precisa avisar que o total real e maior (nunca "custou zero").
    */
   unknownPriceModelIds: string[];
+  /**
+   * J8 — sombra do juiz em LINHA PRÓPRIA (só quando `judging.decision.shadow`
+   * !== `off`): células amostradas, chamadas e custo por papel existente
+   * (`judge`/`gabarito`). O custo JÁ está somado em `byRole`/`point`/`high` —
+   * esta linha é o recorte da auditoria, nunca um papel de custo novo.
+   */
+  shadow?: ShadowCostEstimate;
   assumptions: {
     /** Politica aplicada a `unknownPriceModelIds` (IMPL-018). */
     unknownPrice: UnknownPricePolicy;
     ctxInTokens: number;
     maxOutputTokens: number;
     stages: number;
-    /** Repeticoes por cenario (1 fora do compare): etapas executadas = stages x repeats. */
+    /**
+     * Multiplicador efetivo de repetições por cenário: `repeats` do compare
+     * (1..3) ou `sampling.repeats` resolvido em train/vary (1..5); 1 sem
+     * repetição. Etapas executadas = stages × repeats (o par analítico segue
+     * sendo o cenário).
+     */
     repeats: number;
+    /**
+     * E4 — plano resolvido de `sampling.repeats` (presente quando o campo foi
+     * pedido — explícito ou `'auto'` — em train/vary; ausente no compare e sem
+     * o campo). `runs show`/`--dry-run` mostram a conta daqui.
+     */
+    repeatsPlan?: RepeatsPlan;
     iterations: number;
     contestants: number;
     judges: number;
@@ -971,10 +1046,17 @@ export function clampRepeats(repeats: number | undefined): number {
   return Number.isFinite(r) ? Math.max(1, Math.min(3, r)) : 1;
 }
 
-export function estimateRunCost(
+/**
+ * Custo com um multiplicador de repetições JÁ RESOLVIDO (internal): `repeats`
+ * do compare (1..3) × `samplingRepeatsN` (E4, train/vary; 1 fora dele). O
+ * wrapper público `estimateRunCost` resolve `sampling.repeats: 'auto'` e o
+ * plano antes de chamar esta função.
+ */
+function estimateRunCostCore(
   input: EstimateInput,
   models: OpenRouterModel[],
   opts: EstimateOptions = {},
+  samplingRepeatsN = 1,
 ): CostEstimate {
   const idx = indexModels(models);
   const politica: UnknownPricePolicy = opts.unknownPrice ?? 'exclude';
@@ -986,7 +1068,10 @@ export function estimateRunCost(
   // clamp 1..3). Sem isto a estimativa (e o portao de confirmacao de custo)
   // subcontava competidores+juiz ate 3x (IMPL-045).
   const repeats = input.mode === 'compare' ? clampRepeats(input.repeats) : 1;
-  const runStages = stages * repeats;
+  // E4 — `sampling.repeats` (train/vary): m respostas por cenário. Multiplica
+  // competidor e juiz/duelo dos cenários SEM rótulo; gabarito e datagen 1x.
+  const samplingM = Math.max(1, Math.floor(samplingRepeatsN));
+  const runStages = stages * repeats * samplingM;
   const iterations = input.mode === 'training' ? Math.max(1, input.iterations) : 1;
   const nContestants = Math.max(1, input.contestantModelIds.length);
   const judges = input.judgeModelIds.length;
@@ -996,12 +1081,12 @@ export function estimateRunCost(
   // finais pelo oráculo. Zero juiz (decisão ou painel) e zero duelo LLM neles.
   const labeledStages = Math.min(stages, Math.max(0, Math.floor(input.labeledStages ?? 0)));
   const unlabeledBaseStages = Math.max(0, stages - labeledStages);
-  const unlabeledRunStages = unlabeledBaseStages * repeats;
+  const unlabeledRunStages = unlabeledBaseStages * repeats * samplingM;
   const unlabeledFraction = stages > 0 ? unlabeledBaseStages / stages : 0;
   const refStages = Math.min(stages, Math.max(0, input.referenceStages ?? stages));
   // Duelo LLM/decidido só nas etapas SEM rótulo (as com `expected` saem do oráculo).
   const unlabeledDuelBaseStages = Math.max(0, refStages - Math.min(labeledStages, refStages));
-  const unlabeledDuelRunStages = unlabeledDuelBaseStages * repeats;
+  const unlabeledDuelRunStages = unlabeledDuelBaseStages * repeats * samplingM;
 
   // F6 — motor do juiz: `decision` é o default do produto (inclusive quando a
   // config omite `judgeEngine`); `llm` é o painel puro e mantém a estimativa
@@ -1231,17 +1316,18 @@ export function estimateRunCost(
     // `price` (IMPL-018): preço desconhecido vai para unknownPriceModelIds /
     // pior caso, nunca soma null nem "grátis".
     // Mesmo teto do competidor que a porta dura reserva (IMPL-016).
-    byRole.competitor += reevalStages * 2 * price(mComp, ctxIn, competitorCap(mComp, 0));
+    // E4: a reavaliação limpa também roda com m respostas por cenário.
+    byRole.competitor += reevalStages * 2 * samplingM * price(mComp, ctxIn, competitorCap(mComp, 0));
     if (decisionMode && reevalUnlabeled > 0) {
-      const celulas = reevalUnlabeled * 2;
+      const celulas = reevalUnlabeled * 2 * samplingM;
       judgeDecisionCallsIter += celulas * jurySize;
       judgeDecisionIterUsd += celulas * decisionJudgeUnit;
     }
     for (const jid of input.judgeModelIds) {
       const m = model(jid);
       byRole.judge += input.referenceJudging
-        ? reevalUnlabeled * 2 * price(m, refInputTokens, MAX_TOKENS_REF_JUDGE)
-        : reevalUnlabeled * input.judgePasses * price(m, ctxIn + 2 * maxOut, MAX_TOKENS_JUDGE_LISTWISE);
+        ? reevalUnlabeled * 2 * samplingM * price(m, refInputTokens, MAX_TOKENS_REF_JUDGE)
+        : reevalUnlabeled * input.judgePasses * samplingM * price(m, ctxIn + 2 * maxOut, MAX_TOKENS_JUDGE_LISTWISE);
     }
   }
 
@@ -1265,6 +1351,81 @@ export function estimateRunCost(
     byRole.agent = agentRuns * agentMaxCostUsd;
   }
 
+  // --- J8: sombra do juiz (auditoria contínua) — LINHA PRÓPRIA ---
+  // Custo com os papéis EXISTENTES: `judge` (decisão/júri + escalada do pior
+  // caso) e `gabarito` (gabarito de IA do modo `pipeline`). Entra em `byRole`
+  // como qualquer outro gasto real (o teto da run precisa cobri-lo); o recorte
+  // da sombra sai em `shadow` (linha própria da estimativa/`--dry-run`). Os
+  // orquestradores excluem essa parte das portas do trabalho REAL — a sombra é
+  // o primeiro grupo cortado quando o teto aperta.
+  let shadow: ShadowCostEstimate | undefined;
+  if (input.shadow) {
+    const shadowRate =
+      typeof input.shadow.rate === 'number' && Number.isFinite(input.shadow.rate)
+        ? Math.min(1, Math.max(0, input.shadow.rate))
+        : 1;
+    // E4: a sombra audita UMA célula por (cenário × contestant) — a 1ª rep da
+    // etapa (planShadowStage deduplica por contestant); não multiplica por m.
+    const labeledRunStages = labeledStages * repeats;
+    const eligibleCells = labeledRunStages * nContestants;
+    const cells =
+      shadowRate <= 0 ? 0 : shadowRate >= 1 ? eligibleCells : Math.round(eligibleCells * shadowRate);
+    let stages = 0;
+    if (cells > 0) {
+      if (shadowRate >= 1) stages = labeledRunStages;
+      else {
+        // P(etapa com ao menos uma célula amostrada) = 1 − (1 − taxa)^competidores.
+        const pAlguma = 1 - Math.pow(1 - shadowRate, nContestants);
+        stages = Math.min(labeledRunStages, Math.max(1, Math.ceil(labeledRunStages * pAlguma)));
+      }
+    }
+    const panelRefCellUsd = input.judgeModelIds.reduce(
+      (soma, jid) => soma + price(model(jid), refInputTokens, MAX_TOKENS_REF_JUDGE),
+      0,
+    );
+    const gabaritoUnitUsd =
+      input.shadow.mode === 'pipeline'
+        ? price(model(input.referenceModelId ?? input.judgeModelIds[0]), ctxIn + 200, MAX_TOKENS_GABARITO)
+        : 0;
+    const decisionCalls = decisionMode ? cells * jurySize : 0;
+    const panelCalls = input.shadow.mode === 'judge-only' && decisionMode ? 0 : cells * judges;
+    const judgeCalls = decisionCalls + panelCalls;
+    const gabaritoCalls = input.shadow.mode === 'pipeline' ? stages : 0;
+    const decisionUsd = decisionMode ? cells * decisionJudgeUnit : 0;
+    const panelUsd = panelCalls * panelRefCellUsd;
+    const gabaritoUsd = gabaritoCalls * gabaritoUnitUsd;
+    const judgeUsd = decisionUsd + panelUsd;
+    byRole.judge += judgeUsd;
+    byRole.gabarito += gabaritoUsd;
+    if (decisionMode) {
+      judgeDecisionCallsIter += decisionCalls;
+      judgeDecisionIterUsd += decisionUsd;
+    }
+    const perCellJudgeUsd =
+      input.shadow.mode === 'pipeline'
+        ? decisionJudgeUnit + panelRefCellUsd
+        : decisionMode
+          ? decisionJudgeUnit
+          : panelRefCellUsd;
+    shadow = {
+      mode: input.shadow.mode,
+      rate: shadowRate,
+      cells,
+      stages,
+      calls: {
+        judge: judgeCalls,
+        decision: decisionCalls,
+        panel: panelCalls,
+        gabarito: gabaritoCalls,
+        total: judgeCalls + gabaritoCalls,
+      },
+      byRole: { judge: judgeUsd, gabarito: gabaritoUsd },
+      usd: judgeUsd + gabaritoUsd,
+      perCellJudgeUsd,
+      perStageGabaritoUsd: gabaritoUnitUsd,
+    };
+  }
+
   // Base POR PAPEL da faixa: iterações + holdout. O `byRole` publicado continua
   // como sempre (por iteração + holdout somado): é o que os drivers e as portas
   // comparam — a faixa calibrada serve para REPORTAR, nunca para afrouxar porta.
@@ -1278,14 +1439,16 @@ export function estimateRunCost(
     // F6: cenários rotulados do holdout também não chamam juiz/decisão.
     const holdoutUnlabeled = Math.round(holdoutStages * unlabeledFraction);
     const mComp = model(input.contestantModelIds[0]);
-    const holdoutComp = holdoutStages * 2 * price(mComp, ctxIn, competitorCap(mComp, 0));
+    // E4: holdout do treino roda com o mesmo m de repetições por cenário.
+    const holdoutComp = holdoutStages * 2 * samplingM * price(mComp, ctxIn, competitorCap(mComp, 0));
     let holdoutPanel = 0;
     for (const jid of input.judgeModelIds) {
-      holdoutPanel += holdoutUnlabeled * 2 * price(model(jid), refInputTokens, MAX_TOKENS_REF_JUDGE);
+      holdoutPanel +=
+        holdoutUnlabeled * 2 * samplingM * price(model(jid), refInputTokens, MAX_TOKENS_REF_JUDGE);
     }
     if (decisionMode && holdoutUnlabeled > 0) {
-      judgeDecisionCallsHoldout += holdoutUnlabeled * 2 * jurySize;
-      judgeDecisionHoldoutUsd = holdoutUnlabeled * 2 * decisionJudgeUnit;
+      judgeDecisionCallsHoldout += holdoutUnlabeled * 2 * samplingM * jurySize;
+      judgeDecisionHoldoutUsd = holdoutUnlabeled * 2 * samplingM * decisionJudgeUnit;
     }
     const holdoutJudge = judgeDecisionHoldoutUsd + holdoutPanel;
     byRole.competitor += holdoutComp;
@@ -1406,12 +1569,15 @@ export function estimateRunCost(
     perIteration,
     unpricedModelIds: [...unpriced],
     unknownPriceModelIds: [...unknownPrice],
+    ...(shadow ? { shadow } : {}),
     assumptions: {
       unknownPrice: politica,
       ctxInTokens: ctxIn,
       maxOutputTokens: maxOut,
       stages,
-      repeats,
+      // E4: multiplicador efetivo (compare `repeats` ou `sampling.repeats` em
+      // train/vary); o par analítico continua sendo o cenário.
+      repeats: repeats * samplingM,
       iterations,
       contestants: nContestants,
       judges,
@@ -1426,6 +1592,48 @@ export function estimateRunCost(
         n: cal.size,
         perRole,
       },
+    },
+  };
+}
+
+/**
+ * Estimativa pública de custo. Em train/vary com `samplingRepeats` (E4) resolve
+ * o plano ANTES de precificar: `'auto'` escolhe m pelo ruído da F3 e pelo
+ * custo/teto (`planRepeats`), e o `assumptions.repeatsPlan` fica na saída para
+ * `--dry-run`/`estimate` mostrarem a conta. Sem o campo (ou no compare), a
+ * saída é exatamente a de sempre — a conta é a única a mudar.
+ */
+export function estimateRunCost(
+  input: EstimateInput,
+  models: OpenRouterModel[],
+  opts: EstimateOptions = {},
+): CostEstimate {
+  const requested = input.mode === 'compare' ? undefined : input.samplingRepeats;
+  if (requested === undefined) return estimateRunCostCore(input, models, opts, 1);
+  // Custo base (m=1) e marginal de +1 repetição: o planejador `'auto'` precisa
+  // do custo para respeitar o teto; o cálculo é puro (sem rede) e a mesma conta
+  // de `estimateRunCostCore` — nada de fórmula duplicada.
+  const base = estimateRunCostCore(input, models, opts, 1);
+  const oneMore = estimateRunCostCore(input, models, opts, 2);
+  const perRepeatUsd = Math.max(0, oneMore.point - base.point);
+  const plan = planRepeats({
+    mode: input.mode,
+    scenarios: input.plannedStages,
+    repeats: requested,
+    ...(input.repeatsNoise !== undefined ? { noise: input.repeatsNoise } : {}),
+    cost: {
+      baseUsd: base.point,
+      perRepeatUsd,
+      ...(input.budgetUsd !== undefined ? { budgetUsd: input.budgetUsd } : {}),
+    },
+  });
+  const est = plan.m === 1 ? base : estimateRunCostCore(input, models, opts, plan.m);
+  return {
+    ...est,
+    assumptions: {
+      ...est.assumptions,
+      repeats: plan.m,
+      ...(plan.source !== 'default' ? { repeatsPlan: plan } : {}),
     },
   };
 }
@@ -1454,6 +1662,30 @@ export function formatRoleBreakdown(
 }
 
 /**
+ * J8 — linha descritiva da sombra do juiz (custo + chamadas), usada pelo
+ * `estimate` e pelo `--dry-run` para mostrar a auditoria em LINHA PRÓPRIA.
+ */
+export function formatShadowSummary(shadow: ShadowCostEstimate, fmt: (usd: number) => string): string {
+  const taxa = String(shadow.rate).replace('.', ',');
+  const partes: string[] = [
+    shadow.mode,
+    `taxa ${taxa}`,
+    `${shadow.cells} célula(s) em ${shadow.stages} etapa(s)`,
+  ];
+  if (shadow.calls.decision > 0) partes.push(`${shadow.calls.decision} chamada(s) de decisão`);
+  if (shadow.calls.panel > 0) {
+    partes.push(
+      shadow.mode === 'pipeline' && shadow.calls.decision > 0
+        ? `${shadow.calls.panel} escalas ao painel (pior caso)`
+        : `${shadow.calls.panel} chamada(s) de juiz LLM`,
+    );
+  }
+  if (shadow.calls.gabarito > 0) partes.push(`${shadow.calls.gabarito} gabarito(s) de IA`);
+  partes.push(`custo ${fmt(shadow.usd)} (incluído em judge/gabarito)`);
+  return partes.join(' · ');
+}
+
+/**
  * cli#11 — linhas "Premissas" (chave × valor). O objeto `range` (IMPL-113) sai
  * resumido — cobertura, n e a FONTE da faixa por papel (empirico/pool/prior) —
  * em vez do `[object Object]` que a interpolação crua imprimia.
@@ -1461,6 +1693,9 @@ export function formatRoleBreakdown(
 export function formatAssumptions(assumptions: CostEstimate['assumptions']): string[] {
   const linhas: string[] = [];
   for (const [k, v] of Object.entries(assumptions)) {
+    // E4: o plano completo (variance/candidates/notes) sai em
+    // `formatRepeatsPlanLines`, não como JSON cru nas premissas.
+    if (k === 'repeatsPlan') continue;
     if (k === 'range') {
       const r = assumptions.range;
       const fontes = Object.entries(r.perRole)
@@ -1500,6 +1735,8 @@ export function estimateInputFromConfig(
      * decisão indisponível (fallback ao painel; zero chamadas de decisão).
      */
     decisionPanel?: readonly string[];
+    /** E4 — ruído da F3 para o planejador `sampling.repeats: 'auto'`. */
+    repeatsNoise?: RepeatsNoiseInput;
   } = {},
 ): EstimateInput {
   const judgeModelIds = config.judgeModelIds ?? [];
@@ -1582,11 +1819,30 @@ export function estimateInputFromConfig(
     (painelMembros && painelMembros.length > 0 ? painelMembros[0] : config.decisionJudge?.decisionModelId) ??
     DECISION_MODEL_DEFAULT;
   const decisionModelIdFinal = decisionModelId.trim() || DECISION_MODEL_DEFAULT;
+  // J8 — sombra do juiz: só entra na estimativa quando o modo é ativo; `off`
+  // (default) não cria chave nenhuma e a estimativa fica idêntica à de `main`.
+  const shadowMode = config.decisionJudge?.shadow;
+  const shadow =
+    shadowMode === 'judge-only' || shadowMode === 'pipeline'
+      ? {
+          mode: shadowMode,
+          ...(typeof config.decisionJudge?.shadowRate === 'number'
+            ? { rate: config.decisionJudge.shadowRate }
+            : {}),
+        }
+      : undefined;
 
   return {
     mode: config.mode,
     plannedStages,
     ...(config.mode === 'compare' && config.repeats !== undefined ? { repeats: config.repeats } : {}),
+    // E4 — `sampling.repeats` em train/vary (compare usa `repeats` e é recusado
+    // no parser). O estimador resolve `'auto'` no plano antes de precificar.
+    ...(config.mode !== 'compare' && config.sampling?.repeats !== undefined
+      ? { samplingRepeats: config.sampling.repeats }
+      : {}),
+    ...(opts.repeatsNoise !== undefined ? { repeatsNoise: opts.repeatsNoise } : {}),
+    ...(typeof config.budgetUsd === 'number' ? { budgetUsd: config.budgetUsd } : {}),
     iterations: config.mode === 'training' ? config.iterations : 1,
     contestantModelIds,
     contestantReasoningLevels: opts.contestantReasoningLevels ?? contestantReasoningLevels,
@@ -1612,6 +1868,7 @@ export function estimateInputFromConfig(
     ...(config.maxPricePerMTok ? { maxPricePerMTok: config.maxPricePerMTok } : {}),
     labeledStages,
     judgeEngine,
+    ...(shadow ? { shadow } : {}),
     ...(judgeEngine === 'decision'
       ? {
           decisionModelId: decisionModelIdFinal,
@@ -1668,5 +1925,83 @@ export function makeCallEstimator(
     if (v !== null) return v;
     if (pior === undefined) pior = worstCasePricing(models, opts.maxPricePerMTok);
     return priceTokensOrWorst(m.pricing, promptTokens, maxTokens, pior) ?? 0;
+  };
+}
+
+
+// ---------------------------------------------------------------------------
+// E1 — custo do plano de rigor (mínimo na 1ª parada × máximo do perfil)
+// ---------------------------------------------------------------------------
+
+function fmtUsdRigor(v: number): string {
+  if (v === 0) return '$0';
+  if (Math.abs(v) < 0.0001) return '<$0.0001';
+  if (Math.abs(v) < 1) return `$${v.toFixed(4)}`;
+  return `$${v.toFixed(2)}`;
+}
+
+/**
+ * Anexa ao plano de rigor o custo MÍNIMO (se a run parar na 1ª parada) e o
+ * MÁXIMO (teto do perfil, com as iterações configuradas + holdout), usando o
+ * MESMO estimador do pré-voo (`estimateRunCost`). O config deve ser o já
+ * RESOLVIDO (`applyRigorPlan`): a estimativa lê cenários/versões/paradas dele.
+ *
+ * O mínimo usa 1 iteração e o primeiro bloco de seleção (sem reavaliação, que
+ * só roda depois do gate passar), mantendo datagen e holdout — é o piso
+ * honesto de "para na 1ª parada". O máximo é o teto do perfil completo.
+ *
+ * Quando `dailyCapUsd` é informado e o máximo passa do teto diário da máquina,
+ * o aviso cita o valor do teto e o comando humano `limits set --daily` (subir
+ * o teto nunca é automático).
+ */
+export function attachRigorCost(
+  plan: RigorPlan,
+  config: RunConfig,
+  models: readonly OpenRouterModel[],
+  opts: { dailyCapUsd?: number | null } = {},
+): RigorPlan {
+  if (!plan.active) return plan;
+  const holdoutStages = plan.scenarios.holdout;
+  const baseInput = estimateInputFromConfig(config, { holdoutStages });
+  const maxEst = estimateRunCost(baseInput, models as OpenRouterModel[]);
+  const maxUsd = Number(maxEst.high.toFixed(4));
+
+  const firstStop =
+    plan.stops.enabled && plan.stops.selection.length > 0
+      ? plan.stops.selection[0]!
+      : plan.scenarios.selection;
+  const minStages = Math.max(1, Math.min(plan.scenarios.total, firstStop));
+  const total = Math.max(1, plan.scenarios.total);
+  const labeledRatio = Math.max(0, Math.min(1, (baseInput.labeledStages ?? 0) / total));
+  const minInput: EstimateInput = {
+    ...baseInput,
+    plannedStages: minStages,
+    iterations: 1,
+    ...(baseInput.mode === 'training' ? { reevalStages: 0 } : {}),
+    labeledStages: Math.round(minStages * labeledRatio),
+    holdoutStages,
+  };
+  const minEst = estimateRunCost(minInput, models as OpenRouterModel[]);
+  const minUsd = Number(minEst.low.toFixed(4));
+
+  const cap = typeof opts.dailyCapUsd === 'number' && Number.isFinite(opts.dailyCapUsd) ? opts.dailyCapUsd : undefined;
+  const exceeds = cap !== undefined && maxUsd > cap;
+  const warning = exceeds
+    ? `o custo máximo do plano (${fmtUsdRigor(maxUsd)}) passa do teto diário da máquina (${fmtUsdRigor(cap!)}); ` +
+      'suba o teto com `prompt-builder limits set --daily <usd>` (decisão humana) ou reduza o perfil/escopo'
+    : undefined;
+  const unpriced = [...new Set([...maxEst.unpricedModelIds, ...minEst.unpricedModelIds])];
+  const unknown = [...new Set([...maxEst.unknownPriceModelIds, ...minEst.unknownPriceModelIds])];
+  return {
+    ...plan,
+    cost: {
+      minUsd,
+      maxUsd,
+      ...(cap !== undefined ? { dailyCapUsd: cap } : {}),
+      ...(exceeds ? { exceedsDailyCap: true } : {}),
+      ...(warning ? { warning } : {}),
+      ...(unpriced.length > 0 ? { unpricedModelIds: unpriced } : {}),
+      ...(unknown.length > 0 ? { unknownPriceModelIds: unknown } : {}),
+    },
   };
 }

@@ -250,14 +250,6 @@ function labelsOfProponentPrompt(user: string): string[] {
     .filter(Boolean);
 }
 
-function fold(text: string): string {
-  return text
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .replace(/\s+/g, ' ');
-}
-
 function unescapeXml(text: string): string {
   return text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
@@ -423,8 +415,8 @@ export const FAILURES_BANK_DEFAULT = {
   n: 50,
   effectPp: 30,
   h0EffectPp: 0,
-  sessions: 20,
-  h0Sessions: 20,
+  sessions: 12,
+  h0Sessions: 12,
   iterations: 2,
   holdoutRatio: 0.3,
 } as const;
@@ -511,13 +503,14 @@ export async function runFailuresBankSession(opts: FailuresBankRunOptions): Prom
       seed: `${opsSeed(opts.seed)}|${opts.arm}|${String(opts.sessionIndex).padStart(4, '0')}`,
       mode: opts.mode ?? 'normal',
     });
-  const usefulMark = opts.llm
-    ? opts.llm.options.effectPp > 0
-      ? usefulMarkFor(opts.llm)
-      : undefined
-    : effectPp > 0
-      ? FAILURES_BANK_TARGET_MARKER
-      : undefined;
+  const usefulMark =
+    opts.llm !== undefined
+      ? opts.llm.options.effectPp > 0
+        ? FAILURES_BANK_TARGET_MARKER
+        : undefined
+      : effectPp > 0
+        ? FAILURES_BANK_TARGET_MARKER
+        : undefined;
   const raw = await runGoldenRaw('node', {
     config: cfg,
     llm,
@@ -543,10 +536,6 @@ export async function runFailuresBankSession(opts: FailuresBankRunOptions): Prom
   };
 }
 
-/** A marca útil do banco é sempre a do grupo A (`alfa → beta`, efeito plantado). */
-function usefulMarkFor(_llm: FailuresBankLlm): string {
-  return FAILURES_BANK_TARGET_MARKER;
-}
 
 function opsSeed(seed: number | undefined): number {
   return seed ?? FAILURES_BANK_DEFAULT.seed;

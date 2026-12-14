@@ -3,6 +3,7 @@ import type {
   RunConfig,
   RunMode,
   RunRecord,
+  SessionRecord,
   StageRecord,
 } from './types.js';
 import { standingsFromDuels } from './engine/duelCore.js';
@@ -132,6 +133,22 @@ export function normalizeRunRecord(raw: any): RunRecord {
     iteration: raw.iteration,
     parentRunId: raw.parentRunId,
   };
+}
+
+/**
+ * D6 — migração-na-leitura do record da sessão: aplica a migração do juiz
+ * (JEV → decisão) e PRESERVA o estado de retomada (`resumeState`) e o carimbo
+ * `resume` (o espalhamento mantém campos novos; nada de whitelist que os
+ * engula ao reler do disco/IndexedDB). Sessão antiga sem estado continua sem
+ * estado — quem recusa é `sessionResumeRefusal`.
+ */
+export function normalizeSessionRecord(raw: any): SessionRecord {
+  if (!raw || typeof raw !== 'object') return raw as SessionRecord;
+  const s: any = { ...raw };
+  if (s.config && typeof s.config === 'object') migrateLegacyJudgeConfig(s.config);
+  if (s.resumeState && typeof s.resumeState === 'object') s.resumeState = { ...s.resumeState };
+  if (s.resume && typeof s.resume === 'object') s.resume = { ...s.resume };
+  return s as SessionRecord;
 }
 
 function normalizeStage(raw: any): StageRecord {

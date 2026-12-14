@@ -98,6 +98,8 @@ import { readArtifact } from '../../agent/store.js';
 import { assertNoUnknownConfigKeys, parse, resolveHome, resolveKey, tryResolveKey } from '../context.js';
 import { assertAgentFilesContained, ensureExecConfigApproved } from './agents.js';
 import { configFromJson } from './run.js';
+import { resumeSessionRun } from './runsResume.js';
+import { sessionOutcomeText } from '../../engine/sessionDecision.js';
 import { EXIT, isCliError } from '../output.js';
 import type { RunConfig, RunRecord, SessionRecord, StageRecord } from '../../types.js';
 
@@ -771,6 +773,12 @@ const TRAIN_PROMPT_ARGS = z.strictObject({
   idempotencyKey: z.string().describe('retry com a mesma chave = mesmo job').optional(),
   ttlSeconds: z.number().describe('prazo máximo; passado, cancela (padrão 7200)').optional(),
 });
+const RESUME_SESSION_ARGS = z.strictObject({
+  sessionId: z.string('sessionId obrigatório').describe('id da sessão de treino a retomar'),
+  budgetUsd: z
+    .number('budgetUsd é obrigatório e deve ser maior que zero.')
+    .describe('teto em USD SÓ da continuação (o que falta); o gasto anterior é somado e nunca recobrado'),
+});
 const GET_RESULT_ARGS = z.strictObject({
   id: z.string('id obrigatório').describe('id da run ou sessão'),
   kind: z.enum(['run', 'session']).describe('"run" ou "session"').optional(),
@@ -1211,6 +1219,65 @@ const TOOLS: McpTool[] = [
     },
   },
   {
+    name: 'resume_session',
+    annotations: {
+      title: 'Retomar sessão de treino',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    description:
+      'Retoma uma sessão de treino interrompida/cancelada/sem orçamento/com erro (' +
+      '`sessions resume`): recarrega o estado gravado, retoma a run filha incompleta pelo journal ' +
+      '(chamadas já pagas voltam a US$ 0) e segue o laço. budgetUsd é OBRIGATÓRIO e vale SÓ para o ' +
+      'que falta; o gasto anterior é somado no total e nunca recobrado. Holdout já consultado é ' +
+      'reaproveitado (sem nova consulta) e sessão concluída/antiga recusa com erro estruturado.',
+    argsSchema: RESUME_SESSION_ARGS,
+    inputSchema: inputSchemaFrom(RESUME_SESSION_ARGS),
+    outputSchema: { type: 'object', additionalProperties: true },
+    run: async (args, apiKey, ctx) => {
+      const sessionId = args.sessionId;
+      assertValidRecordId(sessionId);
+      const budgetUsd = budgetOf(args.budgetUsd);
+      const { record, dailyCapReached } = await resumeSessionRun({
+        dataDir: getDataDir(),
+        sessionId,
+        apiKey,
+        budgetUsd,
+        requireBudget: true,
+        signal: ctx.signal,
+        label: `mcp resume_session ${sessionId}`,
+        loadCatalogModels: async () => {
+          try {
+            return (await ensureCatalog(apiKey)).models;
+          } catch {
+            return [];
+          }
+        },
+      });
+      const campeao = record.bestPromptByIteration.at(-1);
+      const outcomeText = sessionOutcomeText(record);
+      return {
+        sessionId: record.id,
+        status: record.status,
+        totalCostUsd: record.totalCostUsd,
+        ...(record.costLedger ? { costLedger: record.costLedger } : {}),
+        iterationsDone: record.bestPromptByIteration.length,
+        championPrompt: campeao?.systemPrompt,
+        holdout: record.holdout,
+        significance: record.significance ?? null,
+        holdoutSkipped: Boolean(record.holdoutSkipped),
+        ...(record.holdoutSkipReason ? { holdoutSkipReason: record.holdoutSkipReason } : {}),
+        budgetExhausted: Boolean(record.budgetExhausted),
+        ...(record.resume ? { resume: record.resume } : {}),
+        ...(record.outcome ? { outcome: record.outcome } : {}),
+        ...(outcomeText ? { outcomeText } : {}),
+        ...(dailyCapReached ? { dailyCapReached: true } : {}),
+      };
+    },
+  },
+  {
     name: 'get_result',
     annotations: {
       title: 'Resultado de run',
@@ -1305,6 +1372,7 @@ const TOOLS: McpTool[] = [
       const session = await loadSession(id);
       if (!session) throw naoEncontrado('sessão não encontrada', 'session');
       const ids = new Set<string>(session.runIds);
+      for (const rid of session.reevalRunIds ?? []) ids.add(rid);
       for (const it of session.bestPromptByIteration) {
         const rid = it.gate?.reeval?.runId;
         if (rid) ids.add(rid);

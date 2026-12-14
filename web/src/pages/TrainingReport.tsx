@@ -7,19 +7,34 @@ import {
   buildSessionReport,
   DECISION_LABEL,
   DEFAULT_CALLS_PER_MONTH,
+  OUTCOME_KIND_BADGE,
+  OUTCOME_KIND_LABEL,
+  SHADOW_VERDICT_COLUMNS,
+  costForecastLines,
+  formatLabelSuspectLine,
+  formatPpiBlockLines,
   fmtDuration,
+  fmtFractionPct,
   fmtInt,
   fmtPct,
+  fmtScore1,
+  fmtScoreInterval,
   cycleReevalText,
   cycleHoldLabels,
   cycleHoldText,
+  holdoutReportLines,
+  judgeReportLines,
+  labelAuditHeadlineText,
   noChangeText,
+  noiseReportLines,
   fmtPp,
   fmtReportP,
   fmtReportPLine,
   fmtSignedNumber,
   fmtSignedUsd,
   fmtUsd,
+  rigorReportLines,
+  shadowMatrixRows,
   renderSessionReportMarkdown,
   reportPLabel,
   ROLE_LABEL,
@@ -108,6 +123,17 @@ function Chip({ children, highlight }: { children: ReactNode; highlight?: boolea
     >
       {children}
     </span>
+  );
+}
+
+/** Lista dos blocos V3: as linhas vêm dos formatadores do motor (mesmos do MD/HTML). */
+function BulletLines({ lines }: { lines: string[] }) {
+  return (
+    <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-relaxed text-muted-foreground">
+      {lines.map((l, i) => (
+        <li key={i}>{l.trim()}</li>
+      ))}
+    </ul>
   );
 }
 
@@ -292,6 +318,7 @@ export function TrainingReport() {
         setSession(s);
         // Runs da sessão + as de re-avaliação limpa (ids no gate, fora de runIds).
         const ids = new Set<string>(s.runIds ?? []);
+        for (const rid of s.reevalRunIds ?? []) ids.add(rid);
         for (const it of s.bestPromptByIteration ?? []) {
           const rid = it.gate?.reeval?.runId;
           if (rid) ids.add(rid);
@@ -339,6 +366,41 @@ export function TrainingReport() {
   const c = report.cost;
   const o = report.optimization;
   const s = report.session;
+  // V3 — numeração dinâmica das seções: só entra seção nova quando o bloco
+  // existe no relatório; sessão antiga (sem blocos) mantém 1..7 como antes.
+  let nextSection = 0;
+  const n = {
+    qualidade: ++nextSection,
+    rigor: report.rigor ? ++nextSection : 0,
+    resultado: report.outcome ? ++nextSection : 0,
+    holdout: report.holdout ? ++nextSection : 0,
+    ciclos: ++nextSection,
+    custo: ++nextSection,
+    otimizacao: ++nextSection,
+    custoPrevisto: report.costForecast ? ++nextSection : 0,
+    ruido: report.noise ? ++nextSection : 0,
+    juiz: report.judge ? ++nextSection : 0,
+    rotulos: report.labels ? ++nextSection : 0,
+    ppi: report.ppi ? ++nextSection : 0,
+    busca: report.search ? ++nextSection : 0,
+    prompt: ++nextSection,
+    ressalvas: ++nextSection,
+    metodo: ++nextSection,
+  };
+  const judgeLines = report.judge ? judgeReportLines(report.judge) : [];
+  const judgeMatrixAt = judgeLines.findIndex((l) => l.startsWith('matriz ('));
+  const judgeBefore = judgeMatrixAt >= 0 ? judgeLines.slice(0, judgeMatrixAt) : judgeLines;
+  const judgeAfter = judgeMatrixAt >= 0 ? judgeLines.slice(judgeMatrixAt + 1 + 3) : [];
+  const ppi = report.ppi;
+  const ppiLabelOf = (id: string): string => ppi?.labels?.[id] ?? id;
+  const outcomeTarget = report.outcome
+    ? [
+        report.outcome.targetDeltaPp !== undefined ? `ganho-alvo ${fmtPp(report.outcome.targetDeltaPp)}` : null,
+        report.outcome.targetPower !== undefined ? `poder-alvo ${fmtFractionPct(report.outcome.targetPower)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
   const markdown = renderSessionReportMarkdown(report);
   const baseName = `relatorio-ciclos-${s.id.slice(0, 8)}`;
   const verdictBorder =
@@ -430,7 +492,7 @@ export function TrainingReport() {
         )}
       </div>
 
-      <Section n={1} title="Quanto melhorou" id="qualidade">
+      <Section n={n.qualidade} title="Quanto melhorou" id="qualidade">
         <Callout title={VERDICT_LABEL[report.verdict]}>
           <p>{q.basis}</p>
           <p className="mt-2 font-mono text-xs text-primary">
@@ -452,7 +514,78 @@ export function TrainingReport() {
         )}
       </Section>
 
-      <Section n={2} title="Ciclos de melhoria" id="ciclos">
+      {report.rigor && (
+        <Section n={n.rigor} title="Plano de rigor" id="rigor">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <Stat
+              value={report.rigor.pValidated !== null ? fmtFractionPct(report.rigor.pValidated) : '—'}
+              label="P(validar) planejada"
+              hint={report.rigor.targetDeltaPp !== null ? `para ${fmtPp(report.rigor.targetDeltaPp)}` : 'sem ganho-alvo'}
+            />
+            <Stat
+              value={`${report.rigor.stops.used} de ${report.rigor.stops.planned}`}
+              label="paradas usadas"
+              hint={`${report.rigor.stops.countPerIteration} por ciclo`}
+              t={report.rigor.stops.used < report.rigor.stops.planned ? 'good' : 'flat'}
+            />
+            <Stat
+              value={fmtInt(report.rigor.scenarios.saved)}
+              label="cenários poupados"
+              hint={`de ${fmtInt(report.rigor.scenarios.planned.total)} planejados`}
+              t={report.rigor.scenarios.saved > 0 ? 'good' : 'flat'}
+            />
+            {report.rigor.certifiableDeltaPp !== null && (
+              <Stat
+                value={fmtPp(report.rigor.certifiableDeltaPp, false)}
+                label="menor ganho certificável"
+                hint={report.rigor.certifiablePower !== null ? `poder ${fmtFractionPct(report.rigor.certifiablePower)}` : undefined}
+              />
+            )}
+          </div>
+          <BulletLines lines={rigorReportLines(report.rigor)} />
+        </Section>
+      )}
+
+      {report.outcome && (
+        <Section n={n.resultado} title="Resultado" id="resultado">
+          <Callout
+            title={OUTCOME_KIND_LABEL[report.outcome.kind]}
+            warn={report.outcome.kind === 'nao-validado'}
+          >
+            <span
+              className={cn(
+                'mb-2 inline-block rounded-md px-2 py-0.5 font-mono text-[10.5px] font-semibold uppercase',
+                OUTCOME_KIND_BADGE[report.outcome.kind] === 'low'
+                  ? 'bg-resolve-soft text-resolve'
+                  : OUTCOME_KIND_BADGE[report.outcome.kind] === 'high'
+                    ? 'bg-nao-soft text-nao'
+                    : OUTCOME_KIND_BADGE[report.outcome.kind] === 'med'
+                      ? 'bg-parcial-soft text-parcial'
+                      : 'bg-muted text-muted-foreground',
+              )}
+            >
+              {OUTCOME_KIND_LABEL[report.outcome.kind]}
+            </span>
+            <p>{report.outcome.text}</p>
+            {outcomeTarget && <p className="mt-2 font-mono text-xs text-primary">{outcomeTarget}</p>}
+          </Callout>
+        </Section>
+      )}
+
+      {report.holdout && (
+        <Section n={n.holdout} title="Holdout" id="holdout">
+          <div className="flex flex-wrap gap-1.5">
+            {report.holdout.reused === true && <Chip highlight>REUSADO</Chip>}
+            {report.holdout.reused === false && <Chip>intocado</Chip>}
+            {report.holdout.pinned === true && <Chip>pinado</Chip>}
+            {report.holdout.pinned === false && <Chip>não pinado</Chip>}
+            {report.holdout.by && <Chip>critério {report.holdout.by}</Chip>}
+          </div>
+          <BulletLines lines={holdoutReportLines(report.holdout)} />
+        </Section>
+      )}
+
+      <Section n={n.ciclos} title="Ciclos de melhoria" id="ciclos">
         {/* left#2: sem mudança, o relatório diz POR QUE o original segurou e o que mudar. */}
         {report.noChange && (
           <Callout title="Por que o original segurou" warn>
@@ -547,7 +680,7 @@ export function TrainingReport() {
         </div>
       </Section>
 
-      <Section n={3} title="Quanto a mudança mexe no custo de uso" id="custo">
+      <Section n={n.custo} title="Quanto a mudança mexe no custo de uso" id="custo">
         {c.pairs === 0 ? (
           <Callout title="Custo por chamada não medido" warn>
             {c.basis}
@@ -633,7 +766,7 @@ export function TrainingReport() {
         )}
       </Section>
 
-      <Section n={4} title="Quanto custou otimizar" id="otimizacao">
+      <Section n={n.otimizacao} title="Quanto custou otimizar" id="otimizacao">
         {o.budgetUsd != null ? (
           <>
             <div className="h-3 overflow-hidden rounded-full border border-border bg-muted" role="img" aria-label="Uso do orçamento">
@@ -679,7 +812,244 @@ export function TrainingReport() {
         )}
       </Section>
 
-      <Section n={5} title="O que mudou no prompt" id="prompt">
+      {report.costForecast && (
+        <Section n={n.custoPrevisto} title="Custo previsto × cobrado" id="custo-previsto">
+          <p className="text-sm text-muted-foreground">{costForecastLines(report.costForecast)[0]}</p>
+          {report.costForecast.warning && <Callout warn>{report.costForecast.warning}</Callout>}
+          <div className="mt-4 scroll-slim overflow-x-auto rounded-xl border border-border bg-card">
+            <table className="w-full min-w-[30rem] text-sm tabular">
+              <thead className="bg-muted/60">
+                <tr className="text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
+                  <th className="px-3.5 py-2.5">Papel</th>
+                  <th className="px-3.5 py-2.5">Cobrado</th>
+                  <th className="px-3.5 py-2.5">Fatia</th>
+                  <th className="px-3.5 py-2.5">Chamadas</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.costForecast.byRole.map((r) => (
+                  <tr key={r.role} className="border-t border-border">
+                    <td className="px-3.5 py-2.5">{ROLE_LABEL[r.role] ?? r.role}</td>
+                    <td className="px-3.5 py-2.5">{fmtUsd(r.usd)}</td>
+                    <td className="px-3.5 py-2.5">{fmtPct(r.pct, false)}</td>
+                    <td className="px-3.5 py-2.5">{fmtInt(r.calls)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Section>
+      )}
+
+      {report.noise && (
+        <Section n={n.ruido} title="Ruído" id="ruido">
+          <BulletLines lines={noiseReportLines(report.noise)} />
+        </Section>
+      )}
+
+      {report.judge && (
+        <Section n={n.juiz} title="Juiz e auditoria da sombra" id="juiz">
+          <BulletLines lines={judgeBefore} />
+          {report.judge.shadow && judgeMatrixAt >= 0 && (
+            <>
+              <p className="mt-4 text-sm text-muted-foreground">matriz (rótulo esperado × veredito da sombra):</p>
+              <div className="mt-2 scroll-slim overflow-x-auto rounded-xl border border-border bg-card">
+                <table className="w-full min-w-[24rem] text-sm tabular">
+                  <thead className="bg-muted/60">
+                    <tr className="text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
+                      <th className="px-3.5 py-2.5">Rótulo esperado</th>
+                      {SHADOW_VERDICT_COLUMNS.map((col) => (
+                        <th key={col} className="px-3.5 py-2.5">
+                          {col}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shadowMatrixRows(report.judge.shadow.confusion).map((row) => (
+                      <tr key={row.expected} className="border-t border-border">
+                        <td className="px-3.5 py-2.5">{row.expected}</td>
+                        {row.cells.map((cell) => (
+                          <td key={cell.outcome} className="px-3.5 py-2.5">
+                            {cell.n}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+          {judgeAfter.length > 0 && <BulletLines lines={judgeAfter} />}
+        </Section>
+      )}
+
+      {report.labels && (
+        <Section n={n.rotulos} title="Rótulos suspeitos" id="rotulos">
+          <p className="text-sm text-muted-foreground">{labelAuditHeadlineText(report.labels)}</p>
+          {report.labels.suspects.length > 0 && (
+            <>
+              <ul className="mt-3 overflow-hidden rounded-xl border border-border bg-card">
+                {report.labels.suspects.map((sus) => (
+                  <li
+                    key={sus.id}
+                    className="flex items-start gap-3 border-b border-border px-4 py-3 text-sm last:border-b-0"
+                  >
+                    <span
+                      className={cn(
+                        'mt-0.5 rounded-md px-2 py-0.5 font-mono text-[10.5px] font-semibold uppercase',
+                        sus.level === 'forte' ? 'bg-nao-soft text-nao' : 'bg-parcial-soft text-parcial',
+                      )}
+                    >
+                      {sus.level}
+                    </span>
+                    <span>{formatLabelSuspectLine(sus)}</span>
+                  </li>
+                ))}
+              </ul>
+              <Callout warn>Auditoria só leitura: nada foi corrigido — confira o cenário e edite o rótulo manualmente.</Callout>
+            </>
+          )}
+        </Section>
+      )}
+
+      {ppi && (
+        <Section n={n.ppi} title="Nota corrigida com ouro parcial (PPI++)" id="ppi">
+          <p className="text-sm text-muted-foreground">{formatPpiBlockLines(ppi, ppiLabelOf)[0]}</p>
+          {ppi.reason && <Callout warn>{ppi.reason}</Callout>}
+          <div className="mt-4 scroll-slim overflow-x-auto rounded-xl border border-border bg-card">
+            <table className="w-full min-w-[44rem] text-sm tabular">
+              <thead className="bg-muted/60">
+                <tr className="text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
+                  <th className="px-3.5 py-2.5">Competidor</th>
+                  <th className="px-3.5 py-2.5">Clássica (IC95)</th>
+                  <th className="px-3.5 py-2.5">Corrigida (IC95)</th>
+                  <th className="px-3.5 py-2.5">λ</th>
+                  <th className="px-3.5 py-2.5">Ganho de amostra</th>
+                  <th className="px-3.5 py-2.5">n efetivo</th>
+                  <th className="px-3.5 py-2.5">n / N</th>
+                </tr>
+              </thead>
+              <tbody>
+                {ppi.contestants.map((x) => (
+                  <tr key={x.id} className="border-t border-border">
+                    <td className="px-3.5 py-2.5">{ppiLabelOf(x.id)}</td>
+                    <td className="px-3.5 py-2.5">
+                      {fmtScore1(x.classic)} {fmtScoreInterval(x.classicInterval)}
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      {x.corrected !== undefined && x.correctedInterval
+                        ? `${fmtScore1(x.corrected)} ${fmtScoreInterval(x.correctedInterval)}`
+                        : '—'}
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      {x.lambda !== undefined ? x.lambda.toFixed(3).replace('.', ',') : '—'}
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      {x.sampleGain !== undefined ? fmtFractionPct(x.sampleGain) : '—'}
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      {x.effectiveN !== undefined ? fmtScore1(x.effectiveN) : '—'}
+                    </td>
+                    <td className="px-3.5 py-2.5">
+                      {x.n} / {x.N}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {ppi.pairs && ppi.pairs.length > 0 && (
+            <div className="mt-3 scroll-slim overflow-x-auto rounded-xl border border-border bg-card">
+              <table className="w-full min-w-[40rem] text-sm tabular">
+                <thead className="bg-muted/60">
+                  <tr className="text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
+                    <th className="px-3.5 py-2.5">Diferença (A − B)</th>
+                    <th className="px-3.5 py-2.5">Clássica (IC95)</th>
+                    <th className="px-3.5 py-2.5">Corrigida (IC95)</th>
+                    <th className="px-3.5 py-2.5">λ</th>
+                    <th className="px-3.5 py-2.5">Ganho de amostra</th>
+                    <th className="px-3.5 py-2.5">n / N</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ppi.pairs.map((x) => (
+                    <tr key={`${x.a}-${x.b}`} className="border-t border-border">
+                      <td className="px-3.5 py-2.5">
+                        {ppiLabelOf(x.a)} − {ppiLabelOf(x.b)}
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        {fmtPp(x.classic)} {fmtScoreInterval(x.classicInterval)}
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        {x.corrected !== undefined && x.correctedInterval
+                          ? `${fmtPp(x.corrected)} ${fmtScoreInterval(x.correctedInterval)}`
+                          : '—'}
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        {x.lambda !== undefined ? x.lambda.toFixed(3).replace('.', ',') : '—'}
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        {x.sampleGain !== undefined ? fmtFractionPct(x.sampleGain) : '—'}
+                      </td>
+                      <td className="px-3.5 py-2.5">
+                        {x.n} / {x.N}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Section>
+      )}
+
+      {report.search && (
+        <Section n={n.busca} title="Busca: candidatos" id="busca">
+          {report.search.iterations.map((it) => (
+            <div key={it.runId} className="mb-6 last:mb-0">
+              <p className="text-sm text-muted-foreground">
+                ciclo {it.iteration + 1} (run {it.runId.slice(0, 8)}): {it.candidates.length} competidor(es) · base{' '}
+                {it.baseId ?? '—'}
+              </p>
+              <div className="mt-2 scroll-slim overflow-x-auto rounded-xl border border-border bg-card">
+                <table className="w-full min-w-[40rem] text-sm tabular">
+                  <thead className="bg-muted/60">
+                    <tr className="text-left font-mono text-[11px] tracking-wide text-muted-foreground uppercase">
+                      <th className="px-3.5 py-2.5">Competidor</th>
+                      <th className="px-3.5 py-2.5">Papel</th>
+                      <th className="px-3.5 py-2.5">Origem</th>
+                      <th className="px-3.5 py-2.5">Técnica/estratégia</th>
+                      <th className="px-3.5 py-2.5">behaviorDelta</th>
+                      <th className="px-3.5 py-2.5">Situação</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {it.candidates.map((cd) => (
+                      <tr key={cd.id} className="border-t border-border">
+                        <td className="px-3.5 py-2.5">
+                          {cd.label} ({cd.id})
+                        </td>
+                        <td className="px-3.5 py-2.5">{cd.role === 'control' ? 'controle' : 'candidato'}</td>
+                        <td className="px-3.5 py-2.5">
+                          {cd.origin}
+                          {cd.techniqueId ? `/${cd.techniqueId}` : ''}
+                        </td>
+                        <td className="px-3.5 py-2.5">{[cd.techniqueId, cd.strategy].filter(Boolean).join(' · ') || '—'}</td>
+                        <td className="px-3.5 py-2.5">{cd.behaviorDelta === null ? '—' : fmtInt(cd.behaviorDelta)}</td>
+                        <td className="px-3.5 py-2.5">{cd.promoted ? 'PROMOVIDO' : cd.winner ? 'vencedor' : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </Section>
+      )}
+
+      <Section n={n.prompt} title="O que mudou no prompt" id="prompt">
         {report.prompts.changed ? (
           <>
             <div className="mb-3 flex flex-wrap gap-1.5">
@@ -714,7 +1084,7 @@ export function TrainingReport() {
         )}
       </Section>
 
-      <Section n={6} title="Ressalvas" id="ressalvas">
+      <Section n={n.ressalvas} title="Ressalvas" id="ressalvas">
         {report.warnings.length === 0 ? (
           <p className="text-sm text-muted-foreground">Nenhuma ressalva: a leitura acima vale como está.</p>
         ) : (
@@ -731,7 +1101,7 @@ export function TrainingReport() {
         )}
       </Section>
 
-      <Section n={7} title="Método e reprodução" id="metodo">
+      <Section n={n.metodo} title="Método e reprodução" id="metodo">
         <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-sm sm:grid-cols-[12rem_1fr]">
           {(
             [

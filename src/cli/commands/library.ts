@@ -45,14 +45,20 @@ import {
   exportProfilePackDeclared,
   getItem,
   getProfile,
+  goldStatus,
   importItems,
   importTabularFile,
   isExchangeReadError,
   listItems,
   listProfiles,
+  markGoldConvenience,
   parseColumnMap,
   prepareImportItems,
   readExchangeDir,
+  readHoldoutLedger,
+  readHoldoutSplit,
+  rotateHoldoutProfile,
+  sampleGold,
   saveProfile,
   seedItems,
   tabularFileKind,
@@ -204,6 +210,11 @@ async function cmdLibraryInner(argv: string[]): Promise<number> {
     'allow-partial': { type: 'boolean' },
     'max-tokens': { type: 'string' },
     'product-context': { type: 'string' },
+    // E5 — ouro parcial (PPI++): `library gold sample -n N --seed S` e
+    // `library gold mark --sampling convenience`.
+    n: { type: 'string', short: 'n' },
+    seed: { type: 'string' },
+    sampling: { type: 'string' },
     help: { type: 'boolean', short: 'h' },
   });
   if (parsed.values.help) {
@@ -756,6 +767,206 @@ async function cmdLibraryInner(argv: string[]): Promise<number> {
 
     case 'review':
       return libraryReview(exigirProfile(parsed.values), parsed.values, out, ctx.positionals);
+
+    // D4 — `library holdout rotate --profile <id>`: sorteia holdout NOVO entre
+    // itens livres (nunca usados em seleção), devolve o antigo à seleção e zera
+    // a contagem de consultas no livro-razão. `show` inspeciona o split atual.
+    case 'holdout': {
+      const profileId = exigirProfile(parsed.values);
+      const acao = ctx.positionals[0] ?? 'show';
+      if (acao === 'show') {
+        const atual = await readHoldoutSplit(profileId);
+        const ledger = await readHoldoutLedger(profileId);
+        if (atual.error) {
+          throw new CliError(atual.error, EXIT.CONFIG, { profile: profileId }, { code: 'library.holdout_split_invalid' });
+        }
+        const split = atual.split;
+        const holdoutIds = split ? Object.entries(split.roles).filter(([, r]) => r === 'holdout').map(([id]) => id) : [];
+        if (out.isText) {
+          if (!split) out.line(`(sem holdout pinado para "${profileId}")`);
+          else {
+            out.line(`perfil ${profileId}: epoch ${split.epoch} · by ${split.by} · holdout ${holdoutIds.length} · seleção ${Object.values(split.roles).filter((r) => r === 'selection').length} · livres ${(await listItems(profileId)).filter((i) => split.roles[i.id] === undefined).length}`);
+            out.line(`consultas desde a última rotação: ${ledger.entries.reduce((n, e) => (e.type === 'rotate' ? 0 : n + 1), 0)}`);
+          }
+        }
+        out.result(true, 'library.holdout.show', {
+          profile: profileId,
+          split: split ?? null,
+          holdoutIds,
+          ledger: { entries: ledger.entries.length, errors: ledger.errors },
+        });
+        return EXIT.OK;
+      }
+      if (acao !== 'rotate') {
+        throw new CliError(
+          `Subcomando de "library holdout" desconhecido: "${acao}". Use \`library holdout rotate --profile <id>\` ou \`library holdout show --profile <id>\`.`,
+          EXIT.USAGE,
+        );
+      }
+      const res = await rotateHoldoutProfile(profileId);
+      if (!res.ok) {
+        throw new CliError(res.message, EXIT.CONFIG, {
+          profile: profileId,
+          free: res.free,
+          needed: res.needed,
+          missing: res.missing,
+        }, {
+          code: res.code,
+          hint:
+            res.code === 'library.holdout_empty'
+              ? `Adicione itens: \`prompt-builder library add/seed --profile ${profileId}\`.`
+              : 'Adicione itens ao perfil (eles ficam livres) ou rode sessões com seleção menor (`scenarios.sample`) para deixar itens livres.',
+        });
+      }
+      if (out.isText) {
+        out.line(
+          `holdout rotacionado (epoch ${res.split.epoch}): ${res.holdoutIds.length} holdout novo(s), ` +
+            `${res.demotedIds.length} antigo(s) voltaram à seleção, ${res.remainingFreeIds.length} livre(s) restante(s)`,
+        );
+        out.info(`split gravado em library/${profileId}/holdout-split.json; contagem de consultas zerada no livro-razão`);
+      }
+      out.result(true, 'library.holdout.rotate', {
+        profile: profileId,
+        epoch: res.split.epoch,
+        holdoutIds: res.holdoutIds,
+        selectionIds: res.selectionIds,
+        usedFreeIds: res.usedFreeIds,
+        demotedIds: res.demotedIds,
+        remainingFreeIds: res.remainingFreeIds,
+        ledger: res.ledger,
+      });
+      return EXIT.OK;
+    }
+
+    // E5 — `library gold show|sample|mark`: origem do ouro no perfil.
+    // `sample` sorteia N ids (determinístico pela seed) e grava o sorteio;
+    // `mark --sampling convenience` marca o ouro como escolhido à mão (desliga
+    // o PPI++ com aviso explícito); `show` inspeciona o estado atual.
+    case 'gold': {
+      const profileId = exigirProfile(parsed.values);
+      const acao = ctx.positionals[0] ?? 'show';
+      if (acao === 'show') {
+        const st = await goldStatus(profileId);
+        if (out.isText) {
+          const origem =
+            st.goldSampling === 'random'
+              ? 'random (sorteio gravado)'
+              : st.goldSampling === 'convenience'
+                ? 'convenience (escolhido à mão)'
+                : 'não declarado (sem sorteio = convenience)';
+          out.line(
+            `perfil ${profileId}: ouro ${origem} · itens ${st.items} · com expected ${st.goldIds.length} · sorteados ${st.sampledIds.length}`,
+          );
+          if (st.goldSample) {
+            out.line(`sorteio: n ${st.goldSample.n} · seed ${st.goldSample.seed} · ${st.goldSample.drawnAt}`);
+          }
+          if (st.goldIds.length > 0) {
+            out.line(
+              `com ouro: ${st.goldIds.slice(0, 20).join(', ')}${st.goldIds.length > 20 ? ` (+${st.goldIds.length - 20})` : ''}`,
+            );
+          }
+          if (st.sampledIds.length > 0) {
+            out.info(
+              `sorteados: ${st.sampledIds.slice(0, 20).join(', ')}${st.sampledIds.length > 20 ? ` (+${st.sampledIds.length - 20})` : ''}`,
+            );
+          }
+        }
+        out.result(true, 'library.gold.show', { ...st });
+        return EXIT.OK;
+      }
+      if (acao === 'sample') {
+        const nRaw = parsed.values.n;
+        if (nRaw === undefined) {
+          throw new CliError('Informe -n <N>: quantos itens sortear para rotular.', EXIT.USAGE, { flag: '-n' }, {
+            code: 'usage.missing_flag',
+            hint: 'Ex.: `library gold sample --profile <id> -n 60 --seed 7`.',
+          });
+        }
+        const seedRaw = parsed.values.seed;
+        if (seedRaw === undefined) {
+          throw new CliError('Informe --seed <S>: o sorteio é determinístico e gravado.', EXIT.USAGE, { flag: '--seed' }, {
+            code: 'usage.missing_flag',
+            hint: 'A mesma seed devolve os mesmos ids: ex.: `--seed 7`.',
+          });
+        }
+        const n = Number(typeof nRaw === 'string' ? nRaw.trim() : nRaw);
+        const seed = Number(typeof seedRaw === 'string' ? seedRaw.trim() : seedRaw);
+        if (!Number.isInteger(n) || n < 1) {
+          throw new CliError(`-n deve ser inteiro positivo (recebi "${String(nRaw)}").`, EXIT.USAGE, { flag: '-n', value: nRaw }, {
+            code: 'usage.invalid_flag_value',
+            hint: 'Ex.: `-n 60`.',
+          });
+        }
+        if (!Number.isInteger(seed)) {
+          throw new CliError(`--seed deve ser inteiro (recebi "${String(seedRaw)}").`, EXIT.USAGE, { flag: '--seed', value: seedRaw }, {
+            code: 'usage.invalid_flag_value',
+            hint: 'Ex.: `--seed 7`.',
+          });
+        }
+        const res = await sampleGold(profileId, { n, seed });
+        if (!res.ok) {
+          throw new CliError(res.message, EXIT.CONFIG, { profile: profileId, available: res.available }, {
+            code: res.code,
+            hint:
+              res.code === 'library.gold_empty'
+                ? `Adicione itens: \`prompt-builder library add/seed --profile ${profileId}\`.`
+                : `Use \`-n\` entre 1 e ${res.available} (itens do perfil).`,
+          });
+        }
+        if (out.isText) {
+          out.line(`ouro sorteado: ${res.n} de ${res.available} item(ns) — seed ${res.seed} (determinístico)`);
+          out.line(`ids: ${res.ids.join(', ')}`);
+          out.info(
+            `sorteio gravado em library/${profileId}/profile.json (goldSampling: "random"); ` +
+              'rotule os itens sorteados com `expected` antes da run.',
+          );
+        }
+        const { ok: _okSample, ...dadosSample } = res;
+        out.result(true, 'library.gold.sample', dadosSample);
+        return EXIT.OK;
+      }
+      if (acao === 'mark') {
+        const sampling = parsed.values.sampling;
+        if (sampling !== 'convenience') {
+          if (sampling === 'random') {
+            throw new CliError(
+              'Para ouro aleatório use `library gold sample --profile <id> -n N --seed S` (o sorteio é gravado no perfil).',
+              EXIT.USAGE,
+              { flag: '--sampling' },
+              {
+                code: 'usage.invalid_flag_value',
+                hint: `Rode \`library gold sample --profile ${profileId} -n <N> --seed <S>\`.`,
+              },
+            );
+          }
+          throw new CliError('Informe --sampling convenience (ou use `library gold sample`).', EXIT.USAGE, { flag: '--sampling' }, {
+            code: 'usage.missing_flag',
+            hint: 'Ex.: `library gold mark --profile <id> --sampling convenience`.',
+          });
+        }
+        const res = await markGoldConvenience(profileId);
+        if (!res.ok) {
+          throw new CliError(res.message, EXIT.CONFIG, { profile: profileId }, {
+            code: res.code,
+            hint: `Crie o perfil: \`prompt-builder library init --profile ${profileId}\`.`,
+          });
+        }
+        if (out.isText) {
+          out.line(
+            `ouro marcado como convenience${res.sampledCleared ? ' (sorteio anterior limpo)' : ''}: ` +
+              'o estimador PPI++ fica DESLIGADO para este perfil (a run avisa explicitamente).',
+          );
+        }
+        const { ok: _okMark, ...dadosMark } = res;
+        out.result(true, 'library.gold.mark', dadosMark);
+        return EXIT.OK;
+      }
+      throw new CliError(
+        `Subcomando de "library gold" desconhecido: "${acao}". Use \`library gold sample --profile <id> -n N --seed S\`, ` +
+          `\`library gold show --profile <id>\` ou \`library gold mark --profile <id> --sampling convenience\`.`,
+        EXIT.USAGE,
+      );
+    }
 
     case 'rm': {
       const profileId = exigirProfile(parsed.values);

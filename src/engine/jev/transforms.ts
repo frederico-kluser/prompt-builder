@@ -40,7 +40,7 @@ import {
   EXAMPLE_MAX_CHARS,
   addExamples as addExamplesCore,
 } from './rewriter.js';
-import { hasUntrustedGuard, untrustedGuardPhrase } from './lint.js';
+import { citedPaths, hasUntrustedGuard, untrustedGuardPhrase } from './lint.js';
 import {
   JEV_QUESTION_ID_RE,
   canonicalLabel,
@@ -837,6 +837,59 @@ export function projectStateView(
   }
   const nextView: JevStateView = { ...stateView, fields };
   return { stateView: nextView, changed: !sameJson(original, fields), changes: sameJson(original, fields) ? [] : changes };
+}
+
+/** Teto de caracteres aplicado por uma variante de truncamento do `project_state`. */
+export const PROJECT_STATE_TRUNCATE_CHARS = 120;
+
+export interface ProjectStateCandidate {
+  params: ProjectStateParams;
+  /** Descrição curta e determinística da ablação (vai no rótulo da variante). */
+  description: string;
+}
+
+/**
+ * Candidatos determinísticos de `project_state` para o treino de decisões (J10):
+ * UMA ablação por variante — remove um campo não citado nas instruções (quando
+ * sobra ao menos 1) ou trunca um campo sem teto (ou com teto frouxo).
+ *
+ * Campos citados entre crases em QUALQUER pergunta ficam fora do `drop`:
+ * removê-los dispararia `path.missing` no lint (e o contrato never-break recusa
+ * a variante). Truncar continua válido para qualquer campo.
+ */
+export function projectStateCandidates(
+  stateView: JevStateView | undefined,
+  questions: readonly JevQuestionSpec[],
+  opts: { maxChars?: number } = {},
+): ProjectStateCandidate[] {
+  const fields = stateView?.fields ?? [];
+  if (fields.length === 0) return [];
+  const cap = opts.maxChars ?? PROJECT_STATE_TRUNCATE_CHARS;
+  const citados = new Set<string>();
+  for (const q of questions) {
+    for (const p of citedPaths(q)) {
+      citados.add(p);
+      citados.add(p.split(/[.[]/)[0] ?? p);
+    }
+  }
+  const out: ProjectStateCandidate[] = [];
+  if (fields.length >= 2) {
+    for (const f of fields) {
+      if (citados.has(f.from) || citados.has(f.as)) continue;
+      out.push({
+        params: { drop: [f.from] },
+        description: `remove o campo \`${f.as}\``,
+      });
+    }
+  }
+  for (const f of fields) {
+    if (f.maxChars !== undefined && f.maxChars <= cap) continue;
+    out.push({
+      params: { maxChars: { [f.from]: cap } },
+      description: `trunca \`${f.as}\` em ${cap} caractere(s)`,
+    });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------

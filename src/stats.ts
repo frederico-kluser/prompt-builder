@@ -730,6 +730,13 @@ function significanceCase(
 interface StageVerdictMapLike {
   verdictByContestant?: Readonly<Record<string, Verdict>>;
   /**
+   * E4 — nota do CENÁRIO (média das reps válidas, 0–1) quando `sampling.repeats`
+   * > 1 em train/vary. Quando presente, é ELA que alimenta o pareamento, o
+   * gate, a reavaliação e o holdout (n pares = n cenários, nunca n×m); o
+   * veredito categórico agregado (`verdictByContestant`) fica só p/ UI/compat.
+   */
+  meanScoreByContestant?: Readonly<Record<string, number>>;
+  /**
    * Motivo do veredito AUSENTE (IMPL-004, cluster `judge`): lido só para o
    * relatório de completude. Tipado estruturalmente para aceitar o
    * `VerdictError` sem acoplar este módulo ao union de motivos.
@@ -785,6 +792,26 @@ function stageObservation(
 }
 
 /**
+ * Observação de NOTA de um contestant numa etapa: a média por cenário das reps
+ * (`meanScoreByContestant`, E4) quando presente; senão o veredito da etapa
+ * convertido por {@link VERDICT_SCORE}. Etapa cortada = sem observação.
+ */
+function stageScoreObservation(
+  stage: StageVerdictsLike,
+  contestantId: string,
+  ruler: 'reference' | 'listwise',
+): { score: number } | { reason: string } {
+  if (stage.incomplete) return { reason: 'stage_incomplete' };
+  const bearer = ruler === 'reference' ? stage.referenceJudge : stage.judge;
+  const media = bearer?.meanScoreByContestant?.[contestantId];
+  if (typeof media === 'number' && Number.isFinite(media)) {
+    return { score: Math.min(1, Math.max(0, media)) };
+  }
+  const obs = stageObservation(stage, contestantId, ruler);
+  return 'verdict' in obs ? { score: VERDICT_SCORE[obs.verdict] } : obs;
+}
+
+/**
  * Score por etapa (escala 0–1 de {@link VERDICT_SCORE}) de cada contestant, na
  * régua primária da run. Etapa sem veredito vira `null` — "sem observação",
  * NUNCA 'nao' (IMPL-005: antes `VERDICT_SCORE[v ?? 'nao']` imputava 0).
@@ -797,8 +824,11 @@ export function stageScoresByContestant(
   const out: Record<string, PairScore[]> = {};
   for (const id of contestantIds) {
     out[id] = stages.map((s) => {
-      const obs = stageObservation(s, id, ruler);
-      return 'verdict' in obs ? VERDICT_SCORE[obs.verdict] : null;
+      // E4: cenário com repetições vale pela MÉDIA (um par por cenário); sem
+      // `meanScoreByContestant`, a nota é o veredito de sempre (comportamento
+      // byte a byte para records antigos/agente/m=1).
+      const obs = stageScoreObservation(s, id, ruler);
+      return 'score' in obs ? obs.score : null;
     });
   }
   return out;
@@ -848,10 +878,10 @@ export function runCompleteness(run: {
     const sc: PairScore[] = [];
     let nEfetivo = 0;
     for (const s of run.stages) {
-      const obs = stageObservation(s, id, ruler);
-      if ('verdict' in obs) {
+      const obs = stageScoreObservation(s, id, ruler);
+      if ('score' in obs) {
         nEfetivo += 1;
-        sc.push(VERDICT_SCORE[obs.verdict]);
+        sc.push(obs.score);
       } else {
         reasons[obs.reason] = (reasons[obs.reason] ?? 0) + 1;
         sc.push(null);

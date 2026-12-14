@@ -15,21 +15,27 @@
 import os from 'node:os';
 import { planResume, resumeToCompletion } from '../../orchestrator.js';
 import { prepareOptsFor } from '../../prepareRun.js';
-import { subscribe } from '../../events.js';
+import { subscribe, subscribeSession } from '../../events.js';
 import { makeCallEstimator } from '../../estimate.js';
 import { LOCKLESS_ORPHAN_AFTER_MS } from '../../jobs.js';
 import { isValidRecordId } from '../../pathSafety.js';
-import { loadRunDetailed, sweepOrphanRecords } from '../../storage.js';
+import { loadRunDetailed, loadSession, sweepOrphanRecords } from '../../storage.js';
 import { priorPendingUsdOf, priorSpentUsdOf, resumeBudgetUsd } from '../../engine/callJournal.js';
+import {
+  sessionResumeBudgetUsd,
+  sessionResumeRefusal,
+} from '../../engine/sessionResume.js';
+import { resumeTraining } from '../../trainer.js';
+import type { OpenRouterModel, SessionRecord } from '../../types.js';
 import { CliError, EXIT, failAndExit, fmtUsd } from '../output.js';
 import { isAgentContext, loadCatalog, resolveKey, type CliContext } from '../context.js';
 import { budgetRequiredError } from '../preflight.js';
-import { acquireRunLock, configHash, type RunLock } from '../runLock.js';
+import { acquireRunLock, acquireSessionLock, configHash, type RunLock } from '../runLock.js';
 import { openMachineLedger, resolveDailyCap } from '../spendLedger.js';
 import { pruneSpendState } from '../spendGuards.js';
-import { emitRunEvent } from '../ndjson.js';
+import { emitRunEvent, emitSessionEventNdjson } from '../ndjson.js';
 import { forceExitNow, installGracefulStop } from '../runControl.js';
-import { relatorioFinal, runOutcome } from './run.js';
+import { relatorioFinal, runOutcome, sessionOutcome } from './run.js';
 
 /** `--budget` da retomada: número > 0 (teto só da continuação) ou `none`. */
 function budgetFlag(v: unknown): { kind: 'usd'; usd: number } | { kind: 'none' } | undefined {
@@ -170,5 +176,226 @@ export async function runsResume(ctx: CliContext): Promise<number> {
     lock?.release();
     lock = null;
     machine.close();
+  }
+}
+
+// ===========================================================================
+// D6 — `sessions resume <id> [--budget <usd>|none]` + núcleo reutilizado pelo
+// MCP (`resume_session`). Retoma a sessão do ponto gravado no `resumeState`:
+// run filha incompleta volta do journal a US$ 0, holdout já consultado é
+// reaproveitado (sem nova linha no livro-razão), teto novo vale para o que
+// falta e o gasto anterior é somado (nunca recobrado).
+// ===========================================================================
+
+export interface SessionResumeRunOpts {
+  dataDir: string;
+  sessionId: string;
+  apiKey: string;
+  /** Teto da continuação (o que falta); `undefined` = o que sobrou do original. */
+  budgetUsd?: number;
+  /** `true` = `--budget none`: continua sem teto próprio (mesmo com teto original). */
+  budgetNone?: boolean;
+  /** `true` = exige teto (MCP): sem override e sem teto original recusa. */
+  requireBudget?: boolean;
+  signal?: AbortSignal;
+  label?: string;
+  /** Catálogo para a reserva otimista do ledger da máquina (lido só depois do lock/recusa). */
+  loadCatalogModels?: () => Promise<readonly OpenRouterModel[]>;
+  catalogModels?: readonly OpenRouterModel[];
+  warn?: (msg: string) => void;
+}
+
+export interface SessionResumeRunResult {
+  record: SessionRecord;
+  dailyCapReached: boolean;
+}
+
+/** Núcleo da retomada de sessão (CLI e MCP): trava, recusas, orçamento e ledger. */
+export async function resumeSessionRun(opts: SessionResumeRunOpts): Promise<SessionResumeRunResult> {
+  const { dataDir, apiKey } = opts;
+  const id = opts.sessionId;
+  if (!isValidRecordId(id)) {
+    throw new CliError('Id de sessão inválido: use o id listado em `prompt-builder sessions list`.', EXIT.USAGE);
+  }
+  // Dono morto (SIGKILL/queda) => 'aborted' agora, sem esperar timeout.
+  await sweepOrphanRecords({ only: { kind: 'session', id }, locklessAfterMs: LOCKLESS_ORPHAN_AFTER_MS });
+  const carregada = await loadSession(id);
+  if (!carregada) {
+    throw new CliError(`Sessão "${id}" não encontrada no diretório de dados.`, EXIT.USAGE, { sessionId: id }, {
+      code: 'session.not_found',
+      hint: 'Confira `prompt-builder sessions list` e o --data-dir.',
+    });
+  }
+  // Runs filhas órfãs (processo morto no meio de uma iteração/reeval/holdout)
+  // viram 'aborted' antes da retomada ler o record delas.
+  const filhas = new Set<string>([
+    ...(carregada.runIds ?? []),
+    ...(carregada.reevalRunIds ?? []),
+    ...(carregada.resumeState?.runIds ?? []),
+    ...(carregada.resumeState?.reevalRunIds ?? []),
+    ...(carregada.resumeState?.current ? [carregada.resumeState.current.runId] : []),
+    ...(carregada.resumeState?.reeval ? [carregada.resumeState.reeval.runId] : []),
+    ...(carregada.resumeState?.holdout ? [carregada.resumeState.holdout.runId] : []),
+  ]);
+  for (const rid of filhas) {
+    if (isValidRecordId(rid)) {
+      await sweepOrphanRecords({ only: { kind: 'run', id: rid }, locklessAfterMs: LOCKLESS_ORPHAN_AFTER_MS });
+    }
+  }
+  // A trava vem ANTES das recusas de status: a 2ª retomada simultânea recebe
+  // `session.locked` (não um "sessão em execução" genérico).
+  const lock = acquireSessionLock(dataDir, {
+    sessionId: id,
+    command: opts.label ?? `sessions resume ${id}`,
+    configHash: configHash(carregada.config),
+  });
+  let machine: ReturnType<typeof openMachineLedger>['machine'] | undefined;
+  try {
+    const refusal = sessionResumeRefusal(carregada);
+    if (refusal) {
+      throw new CliError(refusal.message, EXIT.CONFIG, { sessionId: id, status: carregada.status }, {
+        code: refusal.code,
+        hint: refusal.hint,
+      });
+    }
+    const teveTeto = typeof carregada.config.budgetUsd === 'number';
+    const continuationCap = opts.budgetNone
+      ? undefined
+      : opts.budgetUsd !== undefined
+        ? opts.budgetUsd
+        : sessionResumeBudgetUsd(carregada);
+    if (!opts.budgetNone && opts.budgetUsd === undefined && continuationCap === undefined) {
+      if (opts.requireBudget) {
+        throw new CliError(
+          'Informe budgetUsd: a sessão não tinha teto original e a retomada exige um teto para o que falta.',
+          EXIT.USAGE,
+          { sessionId: id },
+          {
+            code: 'usage.budget_required',
+            hint: 'Passe budgetUsd (teto SÓ da continuação; o gasto anterior é somado, nunca recobrado).',
+          },
+        );
+      }
+      if (!teveTeto && isAgentContext()) throw budgetRequiredError();
+    }
+    if (!opts.budgetNone && continuationCap !== undefined && continuationCap <= 0) {
+      throw new CliError(
+        `O teto original (${fmtUsd(carregada.config.budgetUsd ?? 0)}) já foi gasto pelas tentativas anteriores ` +
+          `(${fmtUsd(carregada.totalCostUsd ?? 0)} gravados + ${fmtUsd(carregada.costLedger?.pendingUsd ?? 0)} pendentes) — nada foi gasto agora.`,
+        EXIT.USAGE,
+        { sessionId: id, priorSpentUsd: carregada.totalCostUsd ?? 0, priorPendingUsd: carregada.costLedger?.pendingUsd ?? 0 },
+        {
+          code: 'usage.budget_exhausted',
+          hint: 'Passe `--budget <usd>` com o teto da CONTINUAÇÃO (ou `--budget none`).',
+        },
+      );
+    }
+    if (continuationCap === undefined) opts.warn?.('Retomada SEM teto de gasto.');
+    const models =
+      opts.catalogModels ??
+      (opts.loadCatalogModels ? await opts.loadCatalogModels() : []);
+    pruneSpendState(dataDir);
+    const aberto = openMachineLedger({
+      dataDir,
+      label: opts.label ?? `sessions resume ${id}`,
+      budgetUsd: continuationCap,
+      signal: opts.signal,
+      estimateCall: makeCallEstimator([...models], { maxPricePerMTok: carregada.config.maxPricePerMTok }),
+      warn: opts.warn,
+      cap: resolveDailyCap(dataDir),
+    });
+    machine = aberto.machine;
+    const record = await resumeTraining(carregada, apiKey, {
+      signal: opts.signal,
+      parentLedger: aberto.root,
+      ...(continuationCap !== undefined ? { budgetUsd: continuationCap } : {}),
+    });
+    return { record, dailyCapReached: aberto.machine.capHit };
+  } finally {
+    machine?.close();
+    lock.release();
+  }
+}
+
+/** `sessions resume <sessionId> [--budget <usd>|none]` no CLI. */
+export async function sessionsResume(ctx: CliContext): Promise<number> {
+  const { out, values, dataDir } = ctx;
+  const id = ctx.positionals[0];
+  if (!id) {
+    throw new CliError('Uso: prompt-builder sessions resume <sessionId> [--budget <usd>|none]', EXIT.USAGE);
+  }
+  if (!isValidRecordId(id)) {
+    throw new CliError('Id de sessão inválido: use o id listado em `prompt-builder sessions list`.', EXIT.USAGE);
+  }
+  if (ctx.positionals.length > 1) {
+    throw new CliError(
+      `Argumento inesperado para "sessions resume": "${ctx.positionals[1]}" — o comando leva só o id da sessão.`,
+      EXIT.USAGE,
+      { command: 'sessions resume', positionals: ctx.positionals.slice(1) },
+      { code: 'usage.unexpected_argument', hint: 'Use: `prompt-builder sessions resume <id> [--budget <usd>|none]`.' },
+    );
+  }
+  const flag = budgetFlag(values.budget);
+  const budgetUsd = flag?.kind === 'usd' ? flag.usd : undefined;
+  const budgetNone = flag?.kind === 'none';
+  const apiKey = await resolveKey(values);
+
+  const ac = new AbortController();
+  const sairInterrompido = (code: number): void =>
+    failAndExit(
+      out,
+      'sessions.resume',
+      new CliError('Interrompido: saída imediata, sem esperar a sessão fechar.', code, undefined, {
+        code: 'control.interrupted',
+      }),
+    );
+  let interrupts = 0;
+  const onSigint = (): void => {
+    interrupts += 1;
+    if (interrupts === 1) {
+      out.warn('interrompendo… (Ctrl-C de novo para sair na hora)');
+      ac.abort('SIGINT');
+      return;
+    }
+    void forceExitNow(EXIT.SIGINT, sairInterrompido);
+  };
+  process.on('SIGINT', onSigint);
+  const stopGraceful = installGracefulStop(ac, { warn: (m) => out.warn(m), exit: sairInterrompido });
+  const unsubRuns: (() => void)[] = [];
+  const unsubSession = subscribeSession(id, (e) => {
+    emitSessionEventNdjson(out, e);
+    if (e.type === 'iteration.started') {
+      unsubRuns.push(
+        subscribe(e.runId, (re) => emitRunEvent(out, re, { verbose: ctx.verbose, sessionId: id })),
+      );
+    }
+    if (e.type === 'iteration.promoted' && out.isText) {
+      out.info(`  iteração ${e.iteration + 1}: promovido — ${e.championId} (ganho +${e.gain.toFixed(1)}pp)`);
+    }
+  });
+  try {
+    out.event('start', { command: 'sessions.resume', sessionId: id });
+    out.info(
+      `retomando sessão ${id} — teto da continuação: ${
+        budgetNone ? 'nenhum' : budgetUsd !== undefined ? fmtUsd(budgetUsd) : 'o que sobrou do original'
+      }`,
+    );
+    const { record, dailyCapReached } = await resumeSessionRun({
+      dataDir,
+      sessionId: id,
+      apiKey,
+      budgetUsd,
+      budgetNone,
+      signal: ac.signal,
+      label: `sessions resume ${id}`,
+      loadCatalogModels: async () => (await loadCatalog(ctx, apiKey)).models,
+      warn: (m) => out.warn(m),
+    });
+    return sessionOutcome(out, record, id, { dailyCapReached });
+  } finally {
+    unsubSession();
+    for (const u of unsubRuns) u();
+    process.off('SIGINT', onSigint);
+    stopGraceful();
   }
 }

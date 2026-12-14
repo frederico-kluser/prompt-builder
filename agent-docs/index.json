@@ -26,8 +26,8 @@
   {
     "topic": "calibration",
     "title": "Calibração juiz × humano",
-    "summary": "`calib report`: o juiz serve neste domínio? Formato calibration-jsonl@1, piloto anotador × anotador primeiro, α ordinal de Krippendorff + AC2 de Gwet + IC95%, sensibilidade/especificidade e o portão (exit 10)",
-    "approxTokens": 1600
+    "summary": "`calib report`: o juiz serve neste domínio? Formato calibration-jsonl@1, piloto anotador × anotador primeiro, α ordinal de Krippendorff + AC2 de Gwet + IC95%, sensibilidade/especificidade e o portão (exit 10); o banco do juiz (`judge bench build|run|show`: camadas objective/human/file, split por cenário, injeção à parte, holdout contado em looks.jsonl); o ajuste de bandas (`judge bench fit`, Clopper-Pearson, `MIN_FIT_POINTS`, `judging.decision.policy`); e a campanha do juiz (J5): `scripts/judge-campaign.ts` (plano/pré-registro, dry-run sem rede, G2/G5/G4, triagem e holdout único, Holm/IC95, júri offline, injeção, repetibilidade, relatório e `thresholds.json` para a J7)",
+    "approxTokens": 4400
   },
   {
     "topic": "budget",
@@ -49,15 +49,15 @@
   },
   {
     "topic": "train",
-    "title": "train",
-    "summary": "evoluir um prompt com holdout e significância estatística",
-    "approxTokens": 4050
+    "title": "train — evoluir um system prompt",
+    "summary": "evoluir um prompt com holdout e significância estatística: flags, perfis de rigor (`--rigor`), paradas/corrida (`--looks`, `--candidates`), fontes de candidatos e alocação, repetições, holdout pinado/livro-razão, resultado \"sem ganho detectável\"/\"sem poder para concluir\" e leitura do resultado",
+    "approxTokens": 4300
   },
   {
     "topic": "report",
     "title": "Relatório de ciclos",
-    "summary": "sessions report: quanto o prompt melhorou (original × campeão, por ciclo e no holdout) e quanto a mudança muda o custo por chamada; HTML no tema do Plannotator e entrega pela skill plannotator-visual-explainer",
-    "approxTokens": 1050
+    "summary": "sessions report: quanto o prompt melhorou (original × campeão, por ciclo e no holdout), custo previsto × cobrado, plano de rigor/resultado, holdout (consultas/p exigido), ruído, juiz/sombra, rótulos suspeitos, PPI++ e busca (origem/behaviorDelta); HTML no tema do Plannotator e entrega pela skill plannotator-visual-explainer",
+    "approxTokens": 2555
   },
   {
     "topic": "ndjson",
@@ -98,8 +98,8 @@
   {
     "topic": "decisions",
     "title": "Modo de decisões (decisões tipadas)",
-    "summary": "benchmark e evolução de definições de decisão de modelos de decisão (default liquid/d1.3-ultra; noul/choice/score) em casos rotulados: jev-config@1, métricas de calibração e bandas, custo por decisão, comparação com LLM e cascata",
-    "approxTokens": 4300
+    "summary": "benchmark e evolução de definições de decisão de modelos de decisão (default liquid/d1.3-ultra; noul/choice/score) em casos rotulados: jev-config@1, métricas de calibração e bandas, custo por decisão, comparação com LLM e cascata; operadores novos (`project_state`, `untrusted_guard`, `option_order`, `rename_key`, `translate_spec`, `fit_policy`), gate sequencial (`looks`), recusa declarada (`type: refusal` → `nRefused`, inválida e pior caso) e allowlist ZDR cobrindo chat e modelos de decisão",
+    "approxTokens": 4600
   },
   {
     "topic": "vision",
@@ -110,13 +110,67 @@
   {
     "topic": "rigor",
     "title": "Rigor, ruído medido e cenários em escala (`noise`, `sampling`, `scenarios.sample`)",
-    "summary": "cenários em escala (D2): teto por origem (sintético 50; ancorado até `sampling.maxScenarios` 51..5000/absoluto 5000; lista inline sem o campo 50; biblioteca roda a seleção inteira), âncora obrigatória acima de 50 (`config.scenarios_not_anchored` com ids), coerência de `config.stages`, `scenarios.sample` determinístico e estratificado (`size`, `stratifyBy`, `seed`), flag `--max-scenarios`, recusa da SPA em 50 até a W1; e o ruído medido (F3): o que `noise` mede (σd, troca, n efetivo), a chave do perfil, a ordem piloto → measured → history → tabela no `estimate`/`--dry-run` e os códigos de recusa",
-    "approxTokens": 2400
+    "summary": "cenários em escala (D2): teto por origem (sintético 50; ancorado até `sampling.maxScenarios` 51..5000/absoluto 5000; lista inline sem o campo 50; biblioteca roda a seleção inteira), âncora obrigatória acima de 50 (`config.scenarios_not_anchored` com ids), coerência de `config.stages`, `scenarios.sample` determinístico e estratificado (`size`, `stratifyBy`, `seed`), flag `--max-scenarios`, teto da aba em 200 cenários (W1: acima recomenda o terminal); o ruído medido (F3): o que `noise` mede (σd, troca, n efetivo), a chave do perfil, a ordem piloto → measured → history → tabela no `estimate`/`--dry-run` e os códigos de recusa; as paradas pré-registradas (E2): `sampling.looks` (`auto`/`off`/lista crescente, 1ª ≥20), `sampling.spending` (`obf`/`pocock`), fronteira conjunta OBF calibrada, futilidade sem gastar α, B≥20/α_k e 'só futilidade', reavaliação limpa em cenários não revelados, ganho exibido de reavaliação/holdout, `iteration.look`, `looks`/`pendingLooks` no record e flags `--looks`/`--spending` (só no treino; recusas `config.sampling_training_only`/`config.spending_without_looks`). O holdout pinado/por data/livro-razão tem anexo próprio (`docs holdout`); perfis de rigor em `docs rigor-profiles`; paradas de compare/vary em `docs uncertainty`. Repetições por cenário (E4) em train/vary: `sampling.repeats` (1..5 | `auto`), flag `--repeats`, cada resposta com veredito e `verdictsByRep`, nota do cenário = média (`meanScoreByContestant`; n pares = cenários), `auto` pelo ruído da F3 e custo/teto com a conta no `--dry-run`, recusa no compare/agente e ICC/n efetivo no `runs show`.",
+    "approxTokens": 3600
+  },
+  {
+    "topic": "holdout",
+    "title": "Holdout pinado, livro-razão e split por data (`training.holdout`, D4)",
+    "summary": "holdout estável e contado: `training.holdout` (`pinned`, `by: hash|date`, `maxLooks`, `strict`); `library/<profile>/holdout-split.json` (estratificado por rótulo × fatia, ±1 por estrato, antigos nunca mudam, item novo mantém a proporção, quase-duplicatas no mesmo lado com aviso); `by:date` por `observedAt` (sem data recusa com ids); livro-razão append-only `library/<profile>/holdout-ledger.jsonl`; `holdout.looks`/`reused`/`pRequired` no record; `sessions show --json` com consultas e p exigido; `library holdout rotate|show`; flag `--holdout-by`; `libraryProfile` e SPA com `pinned:false`.",
+    "approxTokens": 960
+  },
+  {
+    "topic": "allocation",
+    "title": "Alocação adaptativa de técnicas (`training.candidates.allocation`, `techniqueStats`, P4)",
+    "summary": "`allocation: 'rotation'` (default, rodízio de main) × `'adaptive'` (Thompson Beta(1+sucessos,1+fracassos) por técnica ou fonte `source:<id>`); sucesso = ganho pontual pareado na avaliação de seleção ACIMA do ruído medido F3 (limiar 100·σd/√pares p.p.; σd measured → history → fallback 0,5); exploração mínima N=3 iterações (efetiva max(3, ceil(n/vagasExploração)), nunca pior que o rodízio; nunca testada primeiro; 6 vagas = 5 de exploração + 1 Thompson, reserva encolhe com muitas técnicas); mesma seed ⇒ mesma sequência; `techniqueAllocation` no record (`byTechnique` com successes/failures, `perIteration` com técnicas/outcomes/vagas por fonte, `noise`, `stats`); arquivo opcional `--technique-stats`/`techniqueStats.path` no formato `technique-stats@1` por chave modelo+perfil (`modelo::perfil`), outro modelo/perfil ignorado com aviso, upsert preserva registros, SPA sem fs; o gate, a reavaliação e o holdout não mudam.",
+    "approxTokens": 2000
   },
   {
     "topic": "judge",
-    "title": "Juiz de decisão: definição versionada (`judge-spec@1`) e júri de modelos",
-    "summary": "o juiz de decisão em dados: `judging.decision.spec` (nome embutido, `{ path }` ou objeto inline), `builtin@1` imutável, formato `judge-spec@1` (contrato, stateView, verdict `choice-keymap` + keyMap, checklist e duelo), precedência de `rubricQuestions: false`, hash do contrato, record/reprodução e os comandos `judge spec show|validate|export`; e o júri (J6): `judging.decision.panel`/`aggregation` (2–5 ids de snapshot, sem alias `~`), agregação por veredito DECLARADO (`unanimous`/`majority`), `members[]` no record, LGPD (membro sem ZDR sai do júri), limite de perguntas por fornecedor no pré-voo, estimativa multiplicada pelo júri e flags `--judge-panel`/`--judge-aggregation`",
-    "approxTokens": 4900
+    "title": "Juiz de decisão: definição versionada (`judge-spec@1`), formas, júri e `derive`",
+    "summary": "o juiz de decisão em dados: `judging.decision.spec` (nome embutido, `{ path }` ou objeto inline), `builtin@1` imutável, formato `judge-spec@1` (contrato, stateView, veredito `choice-keymap`/`binary-pair`/`score-levels`, checklist e duelo), precedência de `rubricQuestions: false`, hash do contrato, record/reprodução e os comandos `judge spec show|validate|export|derive` (H1–H9, `--params`, `add_examples` só do split train); e o júri (J6): `judging.decision.panel`/`aggregation` (2–5 ids de snapshot, sem alias `~`), agregação por veredito DECLARADO (`unanimous`/`majority`), `members[]` no record, LGPD (membro sem ZDR sai do júri), limite de perguntas por fornecedor no pré-voo, estimativa multiplicada pelo júri e flags `--judge-panel`/`--judge-aggregation`. Bandas calibradas em `docs judge-policy`; sombra em `docs judge-audit`.",
+    "approxTokens": 5000
+  },
+  {
+    "topic": "judge-audit",
+    "title": "Sombra do juiz (J8): auditoria contínua do juiz de decisão",
+    "summary": "a sombra do juiz em toda run com cenários rotulados (`expected`): `judging.decision.shadow` (`off` default | `judge-only` | `pipeline`) e `shadowRate` (0..1, hash estável de cenário × competidor), `judge-only` (referência = rótulo; compara o veredito DECLARADO com `matchExpected`) × `pipeline` (gabarito de IA + cascata inteira; compara o FINAL), `stage.judgeAudit`/`judgeAudit` (n, acordo + Wilson, matriz de confusão, precisão por banda, escalada, AC2 de Gwet, erros `judge` × `pipeline`, acordo por membro/consenso do júri, custo/chamadas, `truncated`), orçamento próprio cortado primeiro (etapa real nunca vira `incomplete`), `BudgetExceeded`/`RunCancelled` sobem, custo em papéis existentes com linha própria na estimativa/`--dry-run`/`runs show`, e o limite declarado (teto do acerto com referência perfeita)",
+    "approxTokens": 650
+  },
+  {
+    "topic": "judge-policy",
+    "title": "Bandas calibradas por modelo e definição (J7): `judging.decision.policy` e `judge bench fit`",
+    "summary": "`judging.decision.policy`: `default` | `calibrated` (tabela embutida vazia; sem linha = exit 3 com o comando) | `{ path }`/objeto `judge-bench-policy@1`; precedência de `autoBand`/`hitlBand` explícitos (aviso no plano + override no contrato); casamento por modelo × definição (`id`+hash) × agregação; `fitThresholdsGuaranteed` (Clopper-Pearson, `MIN_FIT_POINTS = 20`, auto desligado quando nenhum limiar aprova); `judge bench fit` sobre `thresholds.json`/`report.json` (`points`) ou `judge bench run --split calib`; `minMainConfidence` do membro principal no júri; contrato/record (`judgeDiagnostics.policy`, cobertura auto observada) e deriva na sombra (`judgeAudit.policy`, `drift`/`warning`, `runs show`)",
+    "approxTokens": 1500
+  },
+  {
+    "topic": "rigor-profiles",
+    "title": "Perfis de rigor e planejador (`rigor`, `sampling.targetDeltaPp`)",
+    "summary": "E1: tabela de perfis (rapido/padrao 15pp-200/rigoroso 10pp-400/exaustivo 5pp-1600), alvo explicito que vence o perfil, cenarios ancorados e recusa do sintetico >50, shortfall/certificavel/neededScenarios, P(validar) por simulacao gateLab (1.000 ensaios, seed fixa, ruido F3), portoes de evidencia (E3 aprovada; D4/J8/E2/E4 liberadas; J5 do juri em perfil ainda nao medida), custo min-max e teto diario (`limits set --daily`), flags `--rigor`/`--target-delta`, plano no estimate/dry-run/record/`runs reproduce` e textos de sessao sem promocao (no-detectable-gain vs sem poder para concluir)",
+    "approxTokens": 2600
+  },
+  {
+    "topic": "uncertainty",
+    "title": "Incerteza e parada em `compare`/`vary` (E6): IC95, empate estatístico e `--require-separation`",
+    "summary": "IC95 do judge-score por competidor (cenário como unidade; `incomplete`/`early-stop` fora com o n mostrado), líder × rivais com max-T BILATERAL (2K cópias; `tieGroup`/`separated`), `P(melhor)` por bootstrap pareado (seed fixa), texto único (CLI/relatório/SPA), `runs show --json` (`uncertainty`, `ci95`, `tieGroup`, `separated`, `pBest`), `runs winner` (exit default 0; `--require-separation` → exit 6 só no empate estatístico), `runs export` com `uncertainty`, e paradas da E2 em compare/vary com `rigor` (separação do líder ou futilidade no teto de cenários; `sampling.looks` continua training-only)",
+    "approxTokens": 2300
+  },
+  {
+    "topic": "ppi",
+    "title": "Ouro parcial: estimador PPI++ (`sampling.estimator`, E5)",
+    "summary": "`sampling.estimator: 'ppi'` em compare/vary (train recusa com `config.estimator_training_only`, exit 3); ouro = `expected` (ground-truth) e a sombra J8 pipeline taxa 1 nos itens com ouro (gabarito de IA + juiz; referência humana ignorada e gabarito de IA da fase 1.5 reusado); itens sem ouro julgados contra gabarito de IA; `reference` humana sem `expected` fica fora do PPI; origem do ouro no perfil (`goldSampling`: `random` × `convenience`), `library gold sample --profile -n --seed` determinístico/gravado, `gold show|mark`; as duas regras de recusa (item sem gabarito e âncora acima de 50) caem só com `ppi`; estimador (clássica, λ=Cov(Y,f)/((1+n/N)Var(f)), corrigida, bootstrap pareado por cenário, diferença pareada, n/N, ganho de amostra efetiva) e bloco `ppi` no record/`--json` (`ok` | `classic_only` | `disabled`; acerto <0,85 ou n<30 → só clássica com motivo); não altera placar/ranking/gate",
+    "approxTokens": 1800
+  },
+  {
+    "topic": "naive-baseline",
+    "title": "Orçamento igual contra a seleção ingênua (`scripts/naive-baseline.ts`, V5)",
+    "summary": "V5 (ROADMAP §7/§8, teste 6): seleção ingênua (gerar N variantes, medir base + N na mesma amostra de SELEÇÃO e ficar com a maior nota; holdout nunca escolhe) contra o `train` real (sem rigor, `padrao`, `rigoroso`) no banco plantado da V1 (gateway falso, sem rede): orçamento de chamadas igual por par (alvo = média do braço de treino; N casado para `(N+1)·seleção + N` ficar a ≤5%, recusa exit 3 se não couber), métricas por célula (ganho VERDADEIRO do oráculo, regressão em amostra de avaliação independente, sem troca, chamadas) e fixture reproduzível por seed; cenários 1 (efeito 0, 6 variantes: ingênuo troca na maioria, ganho verdadeiro nulo) e 2 (+20 p.p. em 1 de 6: os dois acham, train não regride); caso real da V2 atrás do portão G6 (sem aprovação: exit 10, zero gasto; medição só no holdout pinado; NÃO executado). Ressalva: banco SINTÉTICO.",
+    "approxTokens": 1890
+  },
+  {
+    "topic": "session-resume",
+    "title": "Sessão de treino retomável (`sessions resume`, `resume_session`, D6)",
+    "summary": "retomar treino interrompido sem recomeçar: estado `session-resume@1` no record (contrato do juiz, semente, pool com textos, paciência, split D4, iteração em andamento com candidatos/decisões/paradas, reeval, holdout, cache de vereditos); `sessions resume <id> --budget <usd>|none` e MCP `resume_session`; run filha volta do journal (runs resume) e o laço segue do ponto gravado; parada E2/E3 já decidida não é reavaliada; teto novo vale só para o que falta (gasto anterior somado, nunca recobrado); holdout já consultado é reaproveitado sem 2ª consulta/linha no livro-razão; trava `session.locked`; recusas exit 3 (concluída, formato antigo, contrato do juiz mudado); SPA com IndexedDB + botão Retomar.",
+    "approxTokens": 1400
   }
 ]

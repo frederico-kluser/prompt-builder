@@ -32,7 +32,7 @@
 import { idbGet, idbGetAll, idbGetStrict, idbWrite, type IdbDurability, type IdbWriteOp } from '../idb';
 import { reportWriteFailure, reportWriteSuccess } from '../storageHealth';
 import { emitEvent, emitSessionEvent } from './events';
-import { migrateLegacyJudgeConfig, normalizeRunRecord } from './normalize';
+import { normalizeRunRecord, normalizeSessionRecord } from './normalize';
 import {
   RUN_RESPONSES_FORMAT,
   RUN_RESPONSES_STORE,
@@ -124,6 +124,7 @@ function safeProgress(opts: SaveOpts, p: { done: number; total: number; phase?: 
     opts.onProgress?.(p);
   } catch {
     // callback é da UI: nunca deve impedir o checkpoint
+    void 0;
   }
 }
 
@@ -260,9 +261,9 @@ export async function loadRun(id: string): Promise<RunRecord | null> {
 
 export async function loadSession(id: string): Promise<SessionRecord | null> {
   const s = (await idbGet<SessionRecord>('sessions', id)) ?? null;
-  // Sessão gravada quando o juiz se chamava JEV (espelho de src/storage.ts).
-  if (s) migrateLegacyJudgeConfig(s.config);
-  return s;
+  // Sessão gravada quando o juiz se chamava JEV + D6 (`resumeState`/`resume`
+  // preservados na releitura — espelho de src/storage.ts).
+  return s ? normalizeSessionRecord(s) : null;
 }
 
 export async function listRuns<T = unknown>(): Promise<T[]> {

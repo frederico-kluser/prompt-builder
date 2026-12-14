@@ -2,12 +2,16 @@ import { Suspense, lazy, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Crosshair } from 'lucide-react';
 import { SegmentedToggle, SegmentedToggleOption } from '@/components/motion-ui/segmented-toggle';
-import { NewRun } from './NewRun';
 import { BENCH_KIND_KEY, initialBenchKind, type BenchKind } from '../jev/benchKind';
 
 // left#15: o formulário JEV (e o motor JEV) vira chunk próprio — "quem nunca
 // abre o JEV não paga nada por ele" passa a valer também para o download.
 const NewJevRun = lazy(async () => ({ default: (await import('./jev/NewJevRun')).NewJevRun }));
+// W1/W2 (roadmap): o formulário LLM + o validador de arena-config@1 também
+// viraram chunk próprio. O seletor é o único que fica no chunk de entrada;
+// `/new` carrega o formulário sob demanda (o `prerenderToNodeStream` dos
+// testes espera o lazy, e o esqueleto é o mesmo do chunk JEV).
+const NewRun = lazy(async () => ({ default: (await import('./NewRun')).NewRun }));
 
 /**
  * `/new` — o SELETOR "LLM | JEV" (D-12) é a primeira escolha da página, acima
@@ -96,7 +100,16 @@ export function NewBenchmark() {
       </div>
       {visitados.has('llm') && (
         <div hidden={kind !== 'llm'} data-bench="llm">
-          <NewRun />
+          <Suspense
+            fallback={
+              <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-5 sm:px-6" role="status" aria-label="Carregando o formulário da Nova Run…">
+                <div className="h-10 w-2/3 animate-pulse rounded-lg bg-muted" />
+                <div className="h-72 w-full animate-pulse rounded-xl bg-muted" />
+              </div>
+            }
+          >
+            <NewRun />
+          </Suspense>
         </div>
       )}
       {visitados.has('jev') && (

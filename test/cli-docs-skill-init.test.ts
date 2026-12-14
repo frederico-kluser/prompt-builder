@@ -27,6 +27,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -56,7 +57,10 @@ const INDEX = JSON.parse(readFileSync(path.join(ROOT, 'agent-docs', 'index.json'
 
 let base = '';
 beforeAll(() => {
-  base = mkdtempSync(path.join(tmpdir(), 'pb-docs-init-'));
+  // macOS: `tmpdir()` devolve `/var/...`, mas o CLI grava o caminho REAL
+  // (`/private/var/...`). O realpath aqui mantém o teste independente do
+  // symlink do TMPDIR (no Linux é no-op).
+  base = realpathSync(mkdtempSync(path.join(tmpdir(), 'pb-docs-init-')));
 });
 afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true });

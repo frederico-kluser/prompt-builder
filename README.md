@@ -111,8 +111,9 @@ claude mcp add --transport stdio arena -- npx -y prompt-builder-cli mcp
 Runs levam minutos e os clientes MCP cortam uma chamada em ~60 s, então o caminho é por **job**:
 `start_run` devolve o `jobId` na hora (a run roda em segundo plano, uma por processo, as demais em
 fila), `run_status` acompanha, `cancel_run` interrompe e `get_result` lê o desfecho;
-`get_session_report` traz o relatório de ciclos, `estimate_cost`/`list_models` funcionam sem key e
-`read_docs` lê as docs embarcadas. `idempotencyKey` é obrigatória no `start_run`: um retry com a
+`resume_session` retoma uma sessão interrompida (`sessions resume`), `get_session_report` traz o
+relatório de ciclos, `estimate_cost`/`list_models` funcionam sem key e `read_docs` lê as docs
+embarcadas. `idempotencyKey` é obrigatória no `start_run`: um retry com a
 MESMA chave — até de outro processo — devolve o mesmo job em vez de pagar uma segunda run.
 `run_benchmark`/`train_prompt`/`run_agent_benchmark` continuam, mas esperam no máximo ~25 s e então
 devolvem o `jobId`. Cliente que declara a extensão `io.modelcontextprotocol/tasks` recebe uma task
@@ -128,7 +129,9 @@ graça; um job que passa do prazo (`ttlSeconds`, padrão 2 h) também.
 - **Três modos** — `compare` (qual modelo), `vary` (qual versão do prompt, num modelo) e `train` (o
   prompt evolui por iterações). No treino a promoção exige margem `minGain` **e** o teste da melhor
   de K **e** uma re-avaliação limpa; um **holdout** reservado (30% por padrão, piso de 10 cenários)
-  e um teste pareado exato fecham a sessão.
+  e um teste pareado exato fecham a sessão. O rigor é escolhido por **perfil** (`--rigor`), com gate
+  sequencial (`--looks`/`--spending`), corrida de candidatos (`--candidates`), fontes de candidatos
+  (`techniques`/`demos`/`failures`), repetições e holdout pinado — ver "Rigor, ruído e incerteza".
 - **Julgamento por referência** — gabarito temp-0 por cenário, juiz pointwise (resolve / parcial /
   não), painel por maioria simples e finais com duelos nas duas ordens. O juiz listwise é o fallback
   do compare clássico. **Modo econômico** (`--judge-cascade barato1,barato2:forte`): dois juízes
@@ -136,11 +139,16 @@ graça; um job que passa do prazo (`ttlSeconds`, padrão 2 h) também.
 - **Juiz de decisão por default** — um **modelo de decisão** (`liquid/d1.3-ultra`, da LiquidAI)
   julga cada resposta com uma pergunta tipada (`choice` resolve/parcial/não) mais uma pergunta por
   critério da rubrica, com probabilidades calibradas e motivo determinístico; o que ficar fora da
-  banda `auto` **escala para os juízes LLM** (cascata), e indisponibilidade (ex.: área LGPD
-  sensível, fora da allowlist ZDR) cai no painel automaticamente. `--judge-engine llm` volta ao
-  painel clássico; `--judge-decision-model` troca o modelo de decisão (`docs config`, seção
-  `judging`). O JEV (TypeSafe) saiu do produto: `--judge-engine jev`, `--jev-judge-model`,
-  `judging.jev` e o comando `jev` falham com a troca a fazer.
+  banda `auto` **escala para os juízes LLM** (cascata); indisponibilidade (modelo sem rota ZDR em
+  área sensível, ou erro) cai no painel automaticamente. `--judge-engine llm` volta ao painel
+  clássico; `--judge-decision-model` troca o modelo de decisão (`docs config`, seção `judging`).
+  A definição do juiz é um artefato versionado (`judging.decision.spec`, `judge-spec@1`:
+  `choice-keymap`/`binary-pair`/`score-levels`, com `judge spec show|validate|export|derive`), o
+  júri é opt-in (`--judge-panel`, 2–5 modelos de decisão), as bandas podem ser calibradas
+  (`judging.decision.policy`) e a sombra audita o juiz em cenários com `expected`
+  (`judging.decision.shadow`) — `docs judge`, `docs judge-policy`, `docs judge-audit`. O JEV
+  (TypeSafe) saiu do produto: `--judge-engine jev`, `--jev-judge-model`, `judging.jev` e o comando
+  `jev` falham com a troca a fazer.
 - **Relatório de ciclos do treino** — quanto o prompt melhorou (original × campeão, por ciclo e no
   holdout) e quanto a mudança muda o custo **por chamada**. Está no CLI (`sessions report`), no MCP
   (`get_session_report`), na API (`GET /v1/benchmark/sessions/:id/report`) e na tela
@@ -148,27 +156,35 @@ graça; um job que passa do prazo (`ttlSeconds`, padrão 2 h) também.
   `plannotator annotate`.
 - **Modo de decisões (decisões tipadas)** — mede e evolui definições de decisão `noul` / `choice` /
   `score` de modelos de decisão (default `liquid/d1.3-ultra`) em casos rotulados: calibração, bandas
-  de confiança, custo por decisão e cascata com LLM. `prompt-builder decisions …` no terminal;
-  seletor **LLM | Decisões** na Nova run.
+  de confiança, custo por decisão e cascata com LLM; treino com operadores determinísticos e de
+  proponente (`project_state`, `untrusted_guard`, `option_order`, `rename_key`, `translate_spec`) e
+  gate sequencial. `prompt-builder decisions …` no terminal; seletor **LLM | Decisões** na Nova run
+  (`docs decisions`).
 - **Modo agente** — agentes de código (executor `pi`, sala limpa, container opcional) resolvendo
   tarefas verificadas por oráculo: `agents doctor` / `agents run` (`docs agents`).
 - **Custo medido e orçamento honesto** — o gasto sai de `usage.cost` (o valor cobrado), por papel.
   As portas de orçamento param a run numa fronteira de fase e entregam o parcial honesto (exit `7`),
   nunca uma run "concluída" com vereditos inventados. O `--dry-run` recusa com o MESMO código da run
-  real; há teto diário por máquina. BYOK só conta com `usage.is_byok` — sem ele o
+  real (a estimativa já desconta cenários com `expected` e o juiz de decisão); há teto diário por
+  máquina. BYOK só conta com `usage.is_byok` — sem ele o
   `upstream_inference_cost` já está dentro do `usage.cost` e somá-lo dobraria o gasto.
 - **Dataset estável** — `library` (cenários + gabaritos por perfil, rótulos `expected` sem juiz,
-  seeds adversariais, curadoria, troca `exchange@1`), contratos never-break, multi-prompt, pool
-  Pareto e reflexão GEPA.
+  seeds adversariais, curadoria, troca `exchange@1`), importação de CSV/JSONL reais com `--map` e
+  relatório de qualidade, `library review --suspects` (rótulos suspeitos), `library gold
+  sample|show|mark` (ouro aleatório × convenience) e holdout pinado com livro-razão; contratos
+  never-break, multi-prompt, pool Pareto e reflexão GEPA.
 - **Confiança no juiz** — `calib report` (juiz × humano: α ordinal de Krippendorff, AC2 de Gwet,
-  IC95% e portão exit `10`), `baseline pin|check` (juiz e gabarito só mudam com re-baseline
-  declarada), `prompts regression` (suíte fixa dos meta-prompts internos) e `runs reproduce --replay`
-  (re-pontua uma run gravada a US$ 0).
+  IC95% e portão exit `10`), `judge bench build|run|show|fit` (banco rotulado, campanha J5 e bandas
+  calibradas), `baseline pin|check` (juiz e gabarito só mudam com re-baseline declarada), `prompts
+  regression` (suíte fixa dos meta-prompts internos) e `runs reproduce --replay` (re-pontua uma run
+  gravada a US$ 0).
 - **LGPD e dado pessoal** — allowlist por endpoint (fail-closed em área sensível, roteamento ZDR
-  forçado) e pseudonimização PT-BR no gateway, ou o modo "só sintético".
+  forçado; cobre chat **e** modelos de decisão) e pseudonimização PT-BR no gateway, ou o modo "só
+  sintético".
 - **Handoff do campeão** — `sessions winner --apply` (backup + diff; holdout regredido bloqueia com
-  exit `10`), registro `prompt-approval@1` e trailers no commit; `registry validate` vigia o drift do
-  prompt em código.
+  exit `10`, e campeão não declarado — itens curados < `minCuratedItems` — também bloqueia),
+  registro `prompt-approval@1` e trailers no commit; `registry validate` vigia o drift do prompt em
+  código.
 - **Ciclo de vida** — `models show` com os think levels que o modelo aceita, alertas de expiração
   30/14/7 dias, `runs export|import|delete|prune` e `sessions export|import|delete` (retenção:
   TTL de 90 dias, `PB_RETENTION_DAYS`).
@@ -197,6 +213,8 @@ documentação em `docs/`/`TELAS.md` foi consolidada na memória em 2026-09-26.)
 - [Conformidade LGPD (allowlist por endpoint)](#conformidade-lgpd-allowlist-por-endpoint)
 - [Anatomia de uma etapa](#anatomia-de-uma-etapa)
 - [Sistema de pontuação](#sistema-de-pontuação)
+- [O método contra a seleção ingênua (orçamento igual)](#o-método-contra-a-seleção-ingênua-orçamento-igual)
+- [Rigor, ruído e incerteza](#rigor-ruído-e-incerteza-o-que-decide-o-tamanho-da-run)
 - [Stack tecnológica](#stack-tecnológica)
 - [Estrutura do projeto](#estrutura-do-projeto)
 - [Skills e memória CoALA](#skills-e-memória-coala)
@@ -256,7 +274,9 @@ flowchart LR
 **Todas as etapas rodam em paralelo** (cenários pré-gerados juntos; execução concorrente limitada
 por um semáforo global adaptativo). O placar é aditivo, então a ordem de término não importa; ao
 final a run é `finished` (ou `inconclusive`, quando vereditos demais se perderam) e fica no
-histórico, com export JSON/CSV.
+histórico, com export JSON/CSV. Com gate sequencial/corrida/paradas (`--looks`, `rigor` em
+`compare`/`vary`), as etapas rodam em **blocos** e uma parada pode encerrar os blocos seguintes
+(`skipped: 'early-stop'`; `docs rigor`).
 
 Tudo é transmitido ao navegador em tempo real via **Server-Sent Events (SSE)**: durante a run a tela
 da run mostra um **Resumo em linguagem natural** (fases do pipeline com contagem, placar simples e
@@ -293,7 +313,10 @@ Qualquer uma delas atende três objetivos. O que muda é **quem é o "participan
   seleção. O feedback vem de **lições determinísticas** das falhas do campeão (sem LLM extra; a
   reflexão por LLM é opt-in). Ao final, o campeão enfrenta a base no holdout com um **teste pareado
   exato** (troca de sinais + IC por inversão). O treino default tem **10 cenários** (com menos, o
-  gate quase não consegue promover). Acompanhe em `TrainingView` e leia o
+  gate quase não consegue promover). `--rigor` escolhe o perfil (rapido/padrão/rigoroso/exaustivo)
+  e o planejador mostra P(validar) e custo; `--looks`/`--candidates` ligam paradas e corrida;
+  `--repeats`, holdout pinado e fontes de candidatos completam o laço (`docs rigor`,
+  `docs rigor-profiles`, `docs holdout`). Acompanhe em `TrainingView` e leia o
   [relatório de ciclos](#relatório-de-ciclos-do-treino).
 - Nos modos de um modelo, o **juiz nunca é o modelo sob teste** (anti-viés de auto-preferência), e
   há a opção **"juiz em 2 ordens"** (`judgePasses: 2`) contra viés de posição.
@@ -347,8 +370,10 @@ compatibilidade).
   uma decisão tipada (veredito + critérios da rubrica) e o que ele deixa em dúvida escala para os
   juízes LLM — ver "Juiz de decisão por default" acima e `docs config` (seção `judging`).
 
-A allowlist ZDR do produto não cobre modelos de decisão: em área LGPD sensível o modo fica
-indisponível. Contrato completo: `prompt-builder docs decisions`.
+Em área LGPD sensível a allowlist ZDR cobre chat **e** modelos de decisão: o modelo só roda com
+endpoint ZDR elegível (ex.: `liquid/d1.3-ultra`, `baseten/bison-1`) e os sem rota (ex.:
+`google/gemini-decision-1`) ficam bloqueados (fail-closed, exit `3`); `models allowlist --check`
+mostra as duas modalidades. Contrato completo: `prompt-builder docs decisions`.
 
 ---
 
@@ -377,6 +402,8 @@ prompt-builder vision run --models a,b --benchmark matrix --provider DeepInfra \
   --resolutions 1920x1080,1280x720,960x540,640x360 \
   --matrix-grids plain,frame-axis,frame-mark,sidecar-grid --budget 5
 prompt-builder vision report <id> --html vision-<id>.html
+# SOMs: "esta tela mostra TODOS estes controles?" com modelos de decisão
+prompt-builder vision som --out som.json --task discovery --models liquid/d1.3-ultra,cloudflare/clef-omni
 ```
 
 Além do F0 (imagem crua), dois bancos medem variantes do MESMO dataset, célula a célula:
@@ -609,6 +636,83 @@ todas as etapas (`applyScoreboard`); o heatmap mostra a posição.
 
 ---
 
+## O método contra a seleção ingênua (orçamento igual)
+
+A pergunta que sustenta o `train`: com o **mesmo número de chamadas**, o método (iterações +
+gate + reavaliação limpa + holdout) vale mais que o jeito ingênuo — gerar N variantes, medir
+todas na mesma amostra e ficar com a de maior nota?
+
+`npx tsx scripts/naive-baseline.ts` mede isso no **banco plantado** da V1 (gateway falso, sem
+rede; `test/plantedLlm.ts`): n ∈ {20, 50} × efeito plantado 0/10/20/30 p.p. na marca `cot`, 30
+sessões por célula × braço. O ingênuo gera N variantes no mesmo gateway falso e mede base + N
+na **amostra de seleção** (o holdout do split 0,3 nunca escolhe nada); N é casado ao orçamento
+do braço de treino — chamadas do ingênuo = (N+1)·seleção + N — e o script **recusa** a
+comparação (exit 3) se a diferença passar de 5%. O `train` roda o laço real do produto sem
+`rigor`, com `rigor: 'padrao'` e `rigor: 'rigoroso'`.
+
+| Efeito (n = 50) | Método | N ing. | Chamadas ing. × train | Troca | Regressão | Ganho verdadeiro |
+|---|---|---|---|---|---|---|
+| 0 | ingênuo | 11 | 431 × 433 (0,5%) | 90,0% | **56,7%** | 0,0 p.p. |
+| 0 | train (sem rigor / padrão / rigoroso) | — | 433 | **0,0%** | **0,0%** | 0,0 p.p. |
+| +20 | ingênuo | 15 / 13 | 575 × 579,1 / 503 × 497,1 | 100,0% | 6,7% | 14,0 p.p. (achou 70,0%) |
+| +20 | train sem rigor | — | 579,1 (0,7%) | 50,0% | 3,3% | 9,3 p.p. (achou 46,7%) |
+| +20 | train padrão / rigoroso | — | 497,1 (1,2%) | 26,7% | 0,0% | 5,3 p.p. (achou 26,7%) |
+| +30 | ingênuo | 17 | 647 × 659,6 / 633,1 | 100,0% | 0,0% | 30,0 p.p. (achou 100,0%) |
+| +30 | train sem rigor | — | 659,6 (1,9%) | 76,7% | 0,0% | 23,0 p.p. (achou 76,7%) |
+| +30 | train padrão / rigoroso | — | 633,1 (2,2%) | 73,3% | 0,0% | 22,0 p.p. (achou 73,3%) |
+
+**Sob efeito 0, o ingênuo troca de prompt em 90,0% das sessões e regride em 56,7%; o `train`
+fica em 0% (≤ 5%) e o ganho verdadeiro é nulo para os dois** — no cenário de 6 variantes e
+n = 50, o ingênuo troca em 66,7% e regride em 43,3%, com ganho verdadeiro 0,0 p.p. No cenário
+2 (+20 p.p. em 1 de 6 variantes, banco de 6 técnicas), os dois acham e o `train` não regride
+(ingênuo acha 86,7% e regride 6,7%; `train` sem rigor acha 33,3%, regressão 0%). A diferença
+máxima de chamadas entre os métodos é **3,43%** (limite 5%). A grade completa (n = 20 e efeitos
++10/+20/+30), a leitura por célula e a metodologia estão em `agent-docs/naive-baseline.md`
+(`prompt-builder docs naive-baseline`) e em `test/fixtures/naive-baseline-baseline.json`.
+
+> **Ressalva: o banco plantado é SINTÉTICO** — efeito declarado na marca `cot`, veredito por
+> ground-truth, sem LLM real: os números medem o laço de decisão e a seleção, não a qualidade
+> de um prompt em produção. O caso real (conjunto da V2, medido SÓ no holdout pinado que
+> nenhum dos dois métodos viu) é opcional e fica atrás do portão humano **G6**: sem aprovação
+> o script para no portão (exit 10, zero gasto) e não foi executado.
+
+---
+
+## Rigor, ruído e incerteza (o que decide o tamanho da run)
+
+O roadmap trocou "escolha um número de rodadas" por **rigor**: o menor ganho que você quer
+certificar. Tudo abaixo tem anexo próprio em `prompt-builder docs <tópico>`:
+
+- **Perfis de rigor (`rigor`, `--rigor`, `--target-delta`)** — `rapido` (exploratório, default
+  = comportamento de sempre), `padrao` (15 pp, 200 cenários), `rigoroso` (10 pp, 400) e
+  `exaustivo` (5 pp, 1.600). O planejador (`estimate`/`--dry-run`/formulário) resolve cenários,
+  paradas, variantes, P(validar) por simulação de 1.000 ensaios, custo mín–máx e a origem do
+  ruído; perfis confirmatórios exigem cenários **ancorados** (`docs rigor-profiles`).
+- **Gate sequencial (`--looks`, `--spending`) e corrida (`--candidates`)** — avalia em blocos,
+  promove cedo quando a evidência sobra, encerra por futilidade sem gastar α (FWER 5%) e, acima
+  de 6 candidatos, elimina nas paradas quem não pode mais vencer; `looks: off` = fixed-n de
+  sempre (`docs rigor`).
+- **Ruído medido (`noise`)** — roda o prompt de controle duas vezes nos mesmos N cenários e
+  grava σd (limite superior do IC95%) + taxa de troca (Wilson); o `estimate`/`--dry-run` usa
+  piloto → perfil `noise` (`measured`) → histórico (`history`) → tabela (`docs rigor`).
+- **Incerteza e empate (`compare`/`vary`)** — `runs show` traz IC95 do judge-score por
+  competidor, grupo de empate do líder, testes líder × rivais e `P(melhor)`; `runs winner`
+  avisa o empate estatístico (exit 0; `--require-separation` = exit 6). Com `rigor`, a run para
+  quando o líder se separa de todos ou por futilidade (`docs uncertainty`).
+- **Holdout estável (`training.holdout`, `--holdout-by`)** — split pinado por id ou por data
+  (`observedAt`), livro-razão append-only por perfil, `maxLooks`/`strict` e
+  `holdout.looks`/`reused`/`pRequired` no record (`docs holdout`).
+- **Repetições (`sampling.repeats`, `--repeats`) e ouro parcial (`sampling.estimator: "ppi"`)** —
+  cada cenário responde m vezes (nota = média; `auto` escolhe m pelo ruído/custo) e o estimador
+  PPI++ corrige o viés do juiz com ouro aleatório (`library gold sample`) (`docs rigor`,
+  `docs ppi`).
+- **Resultado honesto e retomada** — sessão sem promoção com plano e ganho-alvo fecha com "sem
+  ganho detectável acima de X pp (poder 80%)" ou "sem poder para concluir: faltam N cenários"
+  (exit 0); `sessions resume <id>` retoma de onde parou sem pagar de novo o que já foi pago
+  (`docs rigor-profiles`, `docs session-resume`).
+
+---
+
 ## Stack tecnológica
 
 **Motor, CLI e backend** (`src/`)
@@ -632,8 +736,9 @@ todas as etapas (`applyScoreboard`); o heatmap mostra a posição.
 - **Motor no navegador** (`web/src/engine/`): o mesmo pipeline roda na aba; módulos puros são
   fonte única em `src/` (re-exportados por shim) e os pares com seam divergente são mirrors
   vigiados por `test/engine-sync.test.ts`.
-- **IndexedDB** (`web/src/idb.ts`, db `prompt-builder` **v3**: runs, sessões, biblioteca de prompts
-  e os records do modo de decisões).
+- **IndexedDB** (`web/src/idb.ts`, db `prompt-builder` **v5**: runs, sessões, `runResponses`
+  (sidecar de runs grandes), biblioteca de prompts, records do modo de decisões e do benchmark de
+  visão).
 
 **Integração externa**
 
@@ -664,7 +769,9 @@ prompt-builder/
 │  ├─ lgpd.ts / library.ts / registry.ts / storage.ts / types.ts
 │  ├─ engine/                # Núcleos PUROS (fonte única p/ Node e navegador): lgpdCore, pii,
 │  │                         #   sensitiveRouting, sessionReport(+Html), trainingPolicy, bestOfK,
-│  │                         #   calibration, roleSeparation, verdictCache, jev/ (motor de decisões), …
+│  │                         #   calibration, roleSeparation, verdictCache, gateLab/, rigor,
+│  │                         #   uncertainty, ppi, repeats, holdoutPlan, noiseProfile, judgeSpec/,
+│  │                         #   judgeBench/, judgeJury, judgeShadow, jev/ (motor de decisões), …
 │  ├─ decisionJudge.ts       # Juiz de decisão (default liquid/d1.3-ultra) + cascata ao painel LLM
 │  ├─ jev/                   # Persistência Node + job/MCP do modo de decisões
 │  ├─ agent/                 # Modo agente: executor pi, sala limpa, container, oráculo, dossiê
@@ -672,19 +779,22 @@ prompt-builder/
 │
 ├─ web/                      # SPA (React + Vite)
 │  └─ src/
-│     ├─ main.tsx            # Rotas: /new, /runs, /runs/:id, /training/:id(/report), /jev/…, /prompts, /settings
+│     ├─ main.tsx            # Rotas: /new, /runs, /runs/:id, /training/:id(/report), /jev/…,
+│     │                      #   /vision(/runs/:id), /prompts, /settings
 │     ├─ api.ts / backend.ts # Fachada do motor na aba + leitura do backend self-host (somente leitura)
 │     ├─ engine/             # Motor no navegador (shims + mirrors do src/)
-│     ├─ jev/                # Modo de decisões na aba (store IndexedDB v3, import do terminal)
-│     ├─ idb.ts / index.css  # IndexedDB v3 · tokens de tema
+│     ├─ jev/ · vision/      # Modo de decisões e benchmark de visão na aba (IndexedDB, import do terminal)
+│     ├─ idb.ts / index.css  # IndexedDB v5 · tokens de tema
 │     ├─ components/         # AppShell, GuidedSetup, ModelSelector, KeySetup, RunNarrative, … (+ ui/ e motion-ui/ do CLI)
 │     └─ pages/              # NewBenchmark (LLM | Decisões) → NewRun, RunsList, RunView, TrainingView,
-│                            #   TrainingReport, PromptsPage, Settings, jev/*
+│                            #   TrainingReport, PromptsPage, Settings, jev/*, vision/*
 │
 ├─ agent-docs/               # Docs embarcadas no pacote (`prompt-builder docs <tópico>`)
 ├─ skills/prompt-builder/    # Skill de agente (SKILL.md, models.md, terminal.md, where.sh) — fonte única, vai no tarball
 ├─ scripts/                  # agent-setup.sh, install-agent-skill.sh, docs-lint.ts, check-model-ids.ts,
-│                            #   gen-lgpd-allowlist.mjs, tarball-gate/smoke, release-tag, stats-sim
+│                            #   gen-lgpd-allowlist.mjs, tarball-gate/smoke, release-tag, stats-sim,
+│                            #   gate-lab.ts, optimizer-bench.ts, naive-baseline.ts, real-case.ts,
+│                            #   judge-campaign.ts, vision/build/
 ├─ test/                     # Testes de contrato (vitest) — `npm test`
 ├─ .agents/skills/           # Skills de TAREFA do repo + memória CoALA (ver abaixo)
 ├─ .claude/skills            # symlink → ../.agents/skills (portabilidade Claude Code)
@@ -700,7 +810,7 @@ prompt-builder/
 ## Skills e memória CoALA
 
 O conhecimento do projeto vive na **memória CoALA local**
-([`.agents/prompt-builder-coala-memory-agent-skill/`](./.agents/prompt-builder-coala-memory-agent-skill/)):
+([`.agents/prompt-builder-coala-agent-skill/`](./.agents/prompt-builder-coala-agent-skill/)):
 uma base SQLite com busca híbrida (FTS5 + vetor, fusão RRF), memória **episódica, semântica e
 procedimental**, working memory orçamentada, proveniência (`owner`/`agent`/`untrusted`) e supersessão.
 As antigas *knowledge skills* (`knowledge-*`), o `project-router` e as meta-skills foram
@@ -709,13 +819,13 @@ conteúdo das 32 deep researches técnicas e dos documentos do projeto também e
 `R-xx:DEC-n`, `R-xx:REC-n`, `docs:Q-xx`, `docs:pivo-P-x`, …).
 
 **Como usar (agentes de código):** no início de cada tarefa,
-`python3 .agents/prompt-builder-coala-memory-agent-skill/scripts/coala.py recall "<tarefa>" --budget 1500`;
+`python3 .agents/prompt-builder-coala-agent-skill/scripts/coala.py recall "<tarefa>" --budget 1500`;
 para dúvidas pontuais, `coala.py search "<termos>"`; no fim, registar o durável com `coala.py add`
 (a supersessão por `--key` faz o papel do antigo GC de skills).
 
 ```
 .agents/skills/                              (fonte única; .claude/skills é symlink)
-├─ prompt-builder-coala-memory-agent-skill/  memória CoALA local (conhecimento do projeto)
+├─ prompt-builder-coala-agent-skill/       memória CoALA local (conhecimento do projeto)
 ├─ task-*/                                   memória procedural (terminam com o registo de
 │                                            aprendizado + LEARNINGS.md):
 │                                            add-endpoint, edit-newrun-form, run-and-verify
@@ -771,7 +881,11 @@ Parâmetros da **run** (na tela de Nova Run, validados pelo schema):
 
 | Campo | Faixa | Default |
 |---|---|---|
-| `stages` (cenários) | 1–50 | 5 (treino: **10** — com menos o gate quase não consegue promover) |
+| `stages` (cenários) | sintético 1–50; ancorado até 5000 (`sampling.maxScenarios`); aba até 200 | 5 (treino: **10** — com menos o gate quase não consegue promover) |
+| `rigor` | `rapido` \| `padrao` \| `rigoroso` \| `exaustivo` | ausente (equivale a `rapido`: comportamento de hoje); confirmatórios pedem cenários ancorados (`docs rigor-profiles`) |
+| `sampling` | `maxScenarios` 51–5000 · `targetDeltaPp` 1–50 · `looks` · `spending` · `repeats` · `estimator` | ausente (`docs rigor`, `docs ppi`) |
+| `judging.decision` | `model` · `spec` · `panel` 2–5 · `aggregation` · `policy` · `shadow`/`shadowRate` · `autoBand`/`hitlBand` | `liquid/d1.3-ultra` · `builtin@1` · sem júri · `default` · `off` (`docs judge`, `docs judge-policy`, `docs judge-audit`) |
+| `training.candidates` / `training.holdout` | `sources` (`techniques`/`demos`/`failures`) · `perIteration` 1–24 · `allocation` · `techniqueStats` · `holdout` (`pinned`/`by`/`maxLooks`/`strict`) | `["techniques"]` · 6 · `rotation` · sem estado · split de hoje (`docs rigor`, `docs allocation`, `docs holdout`) |
 | `iterations` (treino) | 2–10 | 3 |
 | `holdoutRatio` (treino) | 0–0,5 | **0,3** (piso absoluto de 10 cenários reservados; `0` desliga) |
 | `concurrency` | 1–32 | 8 (só registrado — ver abaixo) |
@@ -867,7 +981,14 @@ processo persistente: Railway/Render/Fly), mas **não é usado** pela SPA estát
 | `npm run web:dev` / `web:build` / `web:install` | Atalhos para `web/` |
 | `npm test` | **Testes de contrato** (vitest; o `pretest` compila `dist/` antes) |
 | `npm run test:full` | A suíte inteira, incluindo docker/Monte Carlo (`PB_FULL=1`) |
+| `npm run gate:lab` | Laboratório do gate em escala (F1; grade de referência em `test/fixtures/gate-lab-baseline.json`) |
+| `npm run optimizer:bench` | Banco do otimizador com efeito plantado (V1; `scripts/optimizer-bench.ts`) |
+| `npm run naive:baseline` | Orçamento igual contra a seleção ingênua (V5; `scripts/naive-baseline.ts`, `docs naive-baseline`) |
+| `npm run real:case` | Harness do primeiro caso real (V2; portão G3/G6, `scripts/real-case.ts`, `recaps/caso-real-TEMPLATE.md`) |
+| `npm run stats:sim` | Simulação estatística clássica (grade n 5–50 × K 1–8; `scripts/stats-sim.ts`) |
+| `npm run vision:build` | Gera o dataset de visão 1080p e as imagens (`src/data/vision/`, `docs vision`) |
 | `npm run lgpd:allowlist` | Regenera a allowlist LGPD por endpoint (endpoints públicos, sem key) |
+| `npm run changeset` / `version-packages` | Notas de release em `.changeset/` e bump/CHANGELOG (fluxo de release) |
 | `npm run gate:tarball` / `gate:smoke` / `gate:publint` / `gate:attw` | Portões do pacote antes de publicar (`prepublishOnly` roda todos) |
 
 > Verificação = `npm test` + type-check (`npx tsc -p tsconfig.json --noEmit` e `cd web && npx tsc -b`)
@@ -904,6 +1025,8 @@ O backend mantém um **barramento de eventos por run** (`src/events.ts`). Ao abr
 | `finals.started` | Início das finais (`pickFinalists`) | `finalists` (id, label, score) |
 | `stage.dueled` | Duelos de um cenário nas finais | `stageIndex`, `duels` |
 | `duel.progress` | Progresso agregado dos duelos (sem `stageIndex`) | `done`, `total` |
+| `block.started` / `block.finished` | Só com mais de um bloco (gate sequencial, paradas de `compare`/`vary` com `rigor`, corrida) | `blockIndex`, `blockCount`, `stageIndices` (+ `action`, `drop` no fim) |
+| `run.warning` | Aviso agregado antes da run (ex.: itens da biblioteca não curados) | `code`, `message`, `curatedKofN`, `unapproved` |
 | `run.spend` | Gasto medido (`usage.cost`), acumulado e throttled | `spentUsd`, `budgetUsd`, `byRole` |
 | `run.budget` | Uma porta de orçamento decidiu numa fronteira de fase | `phase`, `projectedUsd`, `remainingUsd`, `decision` (`go`\|`stop`) |
 | `agent.started` / `agent.turn` / `agent.tool` / `agent.finished` / `agent.verified` | Modo agente (nunca a saída da ferramenta) | ids da execução + `turn`/`toolName`/`stopReason`/`results` |
@@ -914,8 +1037,9 @@ removido; `StageRecord.live` só sobrevive para ler records antigos) — a tela 
 resumo + heatmap.
 
 Sessões de **treino** têm eventos análogos (`session.started`, `iteration.started/finished`,
-`iteration.promoted`, `session.converged`, `session.holdout`, `session.finished/error`) em
-`GET /sessions/:id/events`.
+`iteration.look`, `iteration.promoted`, `session.converged`, `session.holdout`,
+`session.finished/error`) em `GET /sessions/:id/events`; `iteration.look` é uma parada
+pré-registrada do gate sequencial (`docs rigor`).
 
 Runs **terminais** (`finished`/`inconclusive`/`error`/`aborted`) não abrem stream "vivo": o servidor
 manda o evento terminal e fecha; o cliente fecha o `EventSource` (sem reconexão infinita).
@@ -986,14 +1110,17 @@ Runs em `data/runs/<id>.json` e sessões de treino em `data/sessions/<id>.json` 
 - **Órfãs viram `aborted`:** ao subir, o servidor marca como `aborted` runs presas em `running`
   (`markOrphansAsAborted`).
 - **No navegador:** runs e sessões criadas **na UI** rodam na aba e vivem no **IndexedDB**
-  (`web/src/idb.ts`, db `prompt-builder` **v3**); servida pelo backend, a SPA também **lê** (só
-  leitura) as runs/sessões do servidor. A v3 acrescentou as stores do modo de decisões (`jevRuns`,
-  `jevSessions`, `jevSummaries`).
+  (`web/src/idb.ts`, db `prompt-builder` **v5**); servida pelo backend, a SPA também **lê** (só
+  leitura) as runs/sessões do servidor. A v3 trouxe o modo de decisões (`jevRuns`, `jevSessions`,
+  `jevSummaries`), a v4 o benchmark de visão (`visionRuns`, `visionSummaries`) e a v5 o sidecar de
+  respostas de runs grandes (`runResponses`); o upgrade só cria as stores que faltam.
 - **Biblioteca de prompts:** prompts salvos (campeões de treino/variação) vivem **só no cliente**,
   na store `prompts` do IndexedDB (`web/src/engine/promptStore.ts`), com versionamento por texto
   — nada disso passa pelo backend.
 - **No CLI:** `~/.prompt-builder/` (ou `--data-dir`/`PROMPT_BUILDER_HOME`) guarda `runs/`,
-  `sessions/`, `jev-runs/`, `jev-sessions/`, `library/`, `agent-runs/` e o cache do catálogo;
+  `sessions/`, `jev-runs/`, `jev-sessions/`, `library/` (com split/livro-razão do holdout),
+  `agent-runs/`, `noise/`, `judge-bench/`, `handoffs.jsonl` e o cache do catálogo. Runs com mais de
+  200 etapas gravam as respostas em sidecar `runs/<id>.responses.ndjson` (o record fica enxuto);
   retenção por TTL de 90 dias (`runs prune`, `PB_RETENTION_DAYS`).
 
 ---

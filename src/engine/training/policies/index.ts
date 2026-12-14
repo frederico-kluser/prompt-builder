@@ -7,6 +7,7 @@
 
 import type { SelectionPolicyRegistration } from '../types.js';
 import { selectsSequential, sequentialPolicy } from '../sequentialPolicy.js';
+import { racePolicy, selectsRace } from '../racePolicy.js';
 import { fixedNPolicy } from './fixedN.js';
 
 export {
@@ -60,10 +61,37 @@ export {
   type SpendingScheme,
 } from '../sequentialPolicy.js';
 
+export {
+  RACE_BOUNDARY,
+  RACE_MIN_PER_ITERATION,
+  RACE_POLICY_ID,
+  RACE_Z,
+  assessRaceElimination,
+  decideRace,
+  pairedGainBoundsPp,
+  planRace,
+  planRaceLooks,
+  raceAlphaForTest,
+  raceLooksConfig,
+  racePolicy,
+  raceTestMethod,
+  selectsRace,
+  type GainBounds,
+  type RaceCandidateBound,
+  type RaceEliminationAssessment,
+  type RaceLookInfo,
+  type RaceLookRecord,
+  type RaceSelectConfig,
+  type RaceTestMethod,
+} from '../racePolicy.js';
+
 /** Políticas de fábrica (ordem: fallback primeiro; novas entram depois). */
 export const BUILTIN_SELECTION_POLICIES: readonly SelectionPolicyRegistration[] = [
   { policy: fixedNPolicy },
   // E2: `sequential` só entra quando `sampling.looks` está ligado; `'off'` e
   // ausente caem no `fixed-n` (registro varre do mais recente para o mais antigo).
   { policy: sequentialPolicy, select: selectsSequential },
+  // E3: `race` vence quando `candidates.perIteration > 6` e `sampling.looks`
+  // não é `'off'`. Com K ≤ 6 a corrida fica desligada (vale a E2).
+  { policy: racePolicy, select: selectsRace },
 ];

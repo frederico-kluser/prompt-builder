@@ -175,7 +175,12 @@ export function stageFormPlan(input: StageFormInput): StageFormPlan {
   const library = input.library ?? null;
   const requested = Number.isFinite(input.stages) ? Math.round(input.stages) : STAGES_MIN;
   // Lista fixa manda no total; seed é completado pelo datagen até `stages`.
-  const anchoredField = Boolean(library) || imported.length > 0;
+  // O campo "Quantos" só tem teto ANCORADO (5.000) quando o que vai rodar é
+  // ancorado: lista fixa, biblioteca, ou seed que já cobre o total pedido. Um
+  // seed parcial (ex.: 3 itens + stages 60) ainda completa com datagen → teto
+  // sintético (50) e recusa `config.synthetic_stage_cap`.
+  const anchoredField =
+    Boolean(library) || (imported.length > 0 && (Boolean(input.importedFixed) || imported.length >= Math.max(STAGES_MIN, requested)));
   const fieldMax = anchoredField ? STAGES_ANCHORED_MAX : STAGES_MAX;
   const planned = library
     ? Math.max(STAGES_MIN, requested)

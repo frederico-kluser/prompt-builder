@@ -252,6 +252,8 @@ export function emitRunEvent(out: Output, e: RunEvent, opts: NdjsonMapperOptions
         ...base,
         stageIndex: e.stageIndex,
         contestantId: e.response.contestantId,
+        // E4 — repetição (0-based) quando o cenário responde m > 1 vezes; ausente em m=1.
+        ...(e.response.rep !== undefined ? { rep: e.response.rep } : {}),
         modelId: e.response.modelId,
         status: e.response.status,
         latencyMs: e.response.latencyMs,
@@ -384,6 +386,15 @@ export function emitRunEvent(out: Output, e: RunEvent, opts: NdjsonMapperOptions
         ...(e.record.standings ? { standings: e.record.standings } : {}),
         ...(e.record.judgeScoreByContestant
           ? { judgeScoreByContestant: e.record.judgeScoreByContestant }
+          : {}),
+        // E4 — repetições por cenário resolvidas (m) e a conta do plano, enxutas.
+        ...(e.record.repeatsPlan
+          ? {
+              repeats: e.record.repeatsPlan.m,
+              ...(e.record.repeatsPlan.variance
+                ? { repeatsReduction: e.record.repeatsPlan.variance.stdReduction }
+                : {}),
+            }
           : {}),
         // IMPL-010: bloqueio ≠ recusa ≠ erro (3 números pequenos, cabem no stream).
         ...(e.record.competitorOutcomeCounts

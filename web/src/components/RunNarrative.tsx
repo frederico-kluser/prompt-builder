@@ -4,6 +4,11 @@ import { ProgressBar } from '@/components/motion-ui/progress-bar';
 import type { RunRecord } from '../api';
 import { normalizeContestants, runMode } from '../api';
 import { denseStages, heatRows, runWinner, tieMarks, type HeatRow, type RunWinnerView } from '../pages/runShared';
+import {
+  formatUncertaintyLines,
+  runUncertainty,
+  separationHeadline,
+} from '../engine/uncertainty';
 import { cn } from '@/lib/utils';
 
 /**
@@ -268,6 +273,20 @@ export function RunNarrative({ record, duelProgress }: RunNarrativeProps) {
   // Desfecho final, em 1 frase: quem venceu, por qual régua (só com veredito real).
   const outcome = useMemo(() => runOutcome(record, rows), [record, rows]);
   const temFinais = Boolean(record.standings?.length) && !record.sessionId;
+  // E6/W2 — separação estatística do líder (IC95 por competidor, max-T líder ×
+  // rivais, grupo de empate e P(melhor)): o MESMO `runUncertainty` do
+  // `runs show`/`runs winner`, com o texto único do motor (`separationHeadline`
+  // / `formatUncertaintyLines`) — a SPA não recalcula estatística.
+  const uncertainty = useMemo(() => {
+    if (running || (record.stages?.length ?? 0) === 0 || (record.contestants?.length ?? 0) === 0) return null;
+    try {
+      return runUncertainty(record as never);
+    } catch {
+      return null;
+    }
+  }, [record, running]);
+  const labelOf = (id: string): string =>
+    rows.find((r) => r.contestantId === id)?.label ?? record.contestants?.find((c) => c.id === id)?.label ?? id;
 
   const outcomes = record.competitorOutcomeCounts;
   const desfechos = outcomes
@@ -337,6 +356,29 @@ export function RunNarrative({ record, duelProgress }: RunNarrativeProps) {
           )}
           {outcome.text}
         </p>
+      )}
+
+      {uncertainty && (
+        <div className="mt-3 border-t border-border pt-3" data-run-uncertainty="">
+          <p className="text-sm leading-relaxed" data-run-separation="">
+            {uncertainty.separated ? (
+              <Trophy className="mr-1.5 inline size-4 text-primary" aria-hidden="true" />
+            ) : (
+              <Equal className="mr-1.5 inline size-4 text-muted-foreground" aria-hidden="true" />
+            )}
+            {separationHeadline(uncertainty, labelOf)}
+          </p>
+          <details className="mt-1.5">
+            <summary className="cursor-pointer text-[13px] text-primary underline-offset-4 hover:underline">
+              Intervalos de 95% e P(melhor) — texto do motor
+            </summary>
+            <ul className="mt-1.5 flex flex-col gap-0.5 text-[13px] leading-relaxed text-muted-foreground">
+              {formatUncertaintyLines(uncertainty, labelOf).map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
+            </ul>
+          </details>
+        </div>
       )}
 
       <div className="mt-4 border-t border-border pt-4">

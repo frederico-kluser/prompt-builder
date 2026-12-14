@@ -439,6 +439,20 @@ describe('P2 — dossiê de falhas e guardas', () => {
     expect(texto.length).toBeLessThanOrEqual(1600);
     expect(texto.length).toBe(dossie.chars);
     expect(dossie.truncated).toBe(true);
+    // Teto minúsculo (200 tokens = 800 chars) com vários casos: a truncagem dura
+    // corta o material e o RENDER devolve exatamente o mesmo texto (≤ teto).
+    const varios = buildFailureDossier({
+      mode: 'amplo',
+      groups: clusters,
+      casesPerGroup: 2,
+      includeReference: true,
+      maxLessonTokens: 200,
+    });
+    expect(varios.maxChars).toBe(800);
+    expect(varios.chars).toBeLessThanOrEqual(800);
+    expect(varios.rendered.length).toBe(varios.chars);
+    expect(renderFailureDossier(varios).length).toBe(varios.chars);
+    expect(varios.truncated).toBe(true);
     // Com folga e conteúdo curto, o dossiê não trunca.
     const pequenas = [
       failureStage(0, spec('curta 0', { expected: 'B', reference: 'gabarito curto 0' }), 'C', { explanation: 'explicação curta 0' }),

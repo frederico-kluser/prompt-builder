@@ -17,8 +17,10 @@
 import { BudgetLedger, isBudgetSignal, isControlSignal } from '../../budget.js';
 import { makeCallEstimator } from '../../estimate.js';
 import { getGateway, isFatalGatewayError, type OpenRouterGateway } from '../../openrouter.js';
-import { pairedSignificance } from '../../stats.js';
-import { GATE_ALPHA, bestOfKTest, resolveMinGain, winnersCurseInflation } from '../bestOfK.js';
+import { deltaDetectavelPp, nParaDeltaPp, pairedSignificance } from '../../stats.js';
+import { contentHash } from '../hash.js';
+import { GATE_ALPHA, GATE_SEED, bestOfKTest, resolveMinGain, winnersCurseInflation } from '../bestOfK.js';
+import { assessStopFutility, planLooks, type LookStop } from '../training/sequentialPolicy.js';
 import { shouldStopForPatience } from '../trainingPolicy.js';
 import { MIN_HOLDOUT_SCENARIOS, holdoutStrength } from '../../holdout.js';
 import type { CostRole, OpenRouterModel } from '../../types.js';
@@ -30,6 +32,8 @@ import type {
   JevIterationCandidate,
   JevIterationRecord,
   JevLintIssue,
+  JevLookRecord,
+  JevLooks,
   JevOwner,
   JevQuestionPolicy,
   JevRunRecord,
@@ -39,15 +43,23 @@ import type {
 } from './types.js';
 import { expectedList, hasGold } from './wire.js';
 import { isRunnable, MIN_TRAIN_LABELED } from './lint.js';
-import { jevComplianceView, shortModel, snapshotOf, withSpecId } from './config.js';
+import { jevComplianceView, shortModel, snapshotOf, usesNewTrainOperators, withSpecId } from './config.js';
 import { applyTemperature, type Dist } from './dist.js';
 import { aggregateReps, cellIndex, policyFor, scoreDist, scoreRun } from './scoring.js';
 import { fitQuestionPolicy, fitTemperature, type FitPoint } from './calibration.js';
 import { JevConfigError, lintResolved, runJev, type JevRunDeps } from './runner.js';
-import { buildJevDossier, type JevDossier } from './dossier.js';
-import { pickOperators } from './techniques.js';
-import { addExamples, proposeQuestionVariant, withQuestion } from './rewriter.js';
+import { buildJevDossier } from './dossier.js';
+import { pickOperators, operatorPickKey } from './techniques.js';
+import {
+  addExamples,
+  proposeQuestionVariant,
+  withConfusedPairCases,
+  withQuestion,
+  type JevProposerDossier,
+} from './rewriter.js';
 import { checkVariantContract } from './contract.js';
+import { addExamplesToQuestion, applyQuestionTransform, isJevTransformError, renameKeyQuestion, translateQuestion } from './transforms.js';
+import { JEV_SIGMA_PRIOR } from './estimate.js';
 
 export interface JevTrainDeps {
   apiKey: string;
@@ -138,6 +150,531 @@ function caseScores(
 function meanTokensIn(run: JevRunRecord, ctId: string): number | null {
   const cs = run.cells.filter((c) => c.contestantId === ctId && typeof c.tokensIn === 'number' && c.status !== 'skipped');
   return cs.length ? mean(cs.map((c) => c.tokensIn as number)) : null;
+}
+
+/** Junta runs de blocos (gate sequencial) numa visão única para dossiê/política. */
+function mergeRuns(runs: readonly JevRunRecord[]): JevRunRecord {
+  const first = runs[0]!;
+  const resolvedModels: Record<string, string[]> = {};
+  for (const r of runs) {
+    for (const [model, list] of Object.entries(r.resolvedModels ?? {})) {
+      const atual = resolvedModels[model] ?? [];
+      for (const v of list) if (!atual.includes(v)) atual.push(v);
+      resolvedModels[model] = atual;
+    }
+  }
+  return {
+    ...first,
+    id: runs.map((r) => r.id).join('+'),
+    cases: runs.flatMap((r) => r.cases),
+    cells: runs.flatMap((r) => r.cells),
+    incompleteCaseIds: [...new Set(runs.flatMap((r) => r.incompleteCaseIds))],
+    resolvedModels,
+  };
+}
+
+/**
+ * Id da variante. `specIdOf` usa `canonicalJson` (chaves ordenadas), então
+ * `option_order` — que só troca a ORDEM das opções — colidiria com o id da
+ * campeã e o runner acabaria usando a spec errada. Quando a ORDEM de um
+ * `choice` muda em relação à campeã, o id inclui a ordem das chaves (array no
+ * hash, que o `canonicalJson` preserva). Sem mudança de ordem, o id é o de
+ * sempre — config antigo continua com os MESMOS ids.
+ */
+function variantWithId(parent: JevSpec, child: JevSpec): JevSpec {
+  const base = withSpecId(child);
+  const ordemMudou = parent.questions.some((p) => {
+    if (p.type !== 'choice') return false;
+    const c = base.questions.find((x) => x.id === p.id);
+    if (!c || c.type !== 'choice') return false;
+    const pk = Object.keys(p.criteria);
+    const ck = Object.keys(c.criteria);
+    // Só é rotação se o CONJUNTO de opções é o mesmo (renomear/adicionar/remover
+    // chave já muda o hash canônico e não pode ganhar um id diferente do antigo).
+    const mesmoConjunto = pk.length === ck.length && pk.every((k) => ck.includes(k));
+    return mesmoConjunto && pk.join('\u0000') !== ck.join('\u0000');
+  });
+  if (!ordemMudou) return base;
+  const comOrdem = base.questions.map((q) => (q.type === 'choice' ? { ...q, __criteriaOrder: Object.keys(q.criteria) } : q));
+  const id = contentHash({ questions: comOrdem, stateView: base.stateView ?? null }).slice(0, 'sha256:'.length + 16);
+  return { ...base, id };
+}
+
+function fitPointsAcrossRuns(
+  runs: readonly JevRunRecord[],
+  spec: JevSpec,
+  ctId: string,
+  qid: string,
+  cases: readonly JevCase[],
+): FitPoint[] {
+  const out: FitPoint[] = [];
+  for (const run of runs) out.push(...fitPoints(run, spec, ctId, qid, cases));
+  return out;
+}
+
+function caseScoresAcrossRuns(
+  runs: readonly JevRunRecord[],
+  spec: JevSpec,
+  ctId: string,
+  cases: readonly JevCase[],
+  qids: readonly string[],
+  temps: Record<string, number>,
+): Map<string, CaseScore> {
+  const out = new Map<string, CaseScore>();
+  const queried = new Set(cases.map((c) => c.id));
+  for (const run of runs) {
+    const subset = run.cases.filter((c) => queried.has(c.id));
+    if (subset.length === 0) continue;
+    for (const [id, s] of caseScores(run, spec, ctId, subset, qids, temps)) out.set(id, s);
+  }
+  return out;
+}
+
+function meanTokensInRuns(runs: readonly JevRunRecord[], ctId: string): number | null {
+  const cs = runs.flatMap((r) => r.cells).filter((c) => c.contestantId === ctId && typeof c.tokensIn === 'number' && c.status !== 'skipped');
+  return cs.length ? mean(cs.map((c) => c.tokensIn as number)) : null;
+}
+
+// ---------------------------------------------------------------------------
+// J10 — gate sequencial com o CASO como unidade (sobre as primitivas da E2)
+// ---------------------------------------------------------------------------
+
+export interface JevLookEvaluationInput {
+  /** Valor da métrica (0–1) por caso revelado, alinhado por posição; null = sem nota. */
+  control: readonly (number | null)[];
+  candidates: readonly (readonly (number | null)[])[];
+  /** Acurácia (0–1) por caso revelado; ausente = usa a própria métrica. */
+  controlAcc?: readonly (number | null)[];
+  candidateAcc?: readonly (readonly (number | null)[])[];
+  stop: LookStop;
+  isFinal: boolean;
+  /** Ganho mínimo em p.p. (`train.minGainPp`). */
+  minGainPp: number;
+  /** Queda máxima de acurácia tolerada em p.p. (`train.maxAccuracyDropPp`). */
+  maxAccuracyDropPp: number;
+  /** Falhas não estatísticas que retêm a promoção (snapshot mudou, run parada). */
+  guardFailures?: readonly string[];
+  /** Guarda extra do melhor candidato (ex.: custo por request). */
+  bestGuards?: (bestIndex: number) => readonly string[];
+  /** Teto do B do Monte Carlo (laboratório); default = `stop.mcB`. */
+  mcB?: number;
+  /** Semente do Monte Carlo; default `GATE_SEED + stop.index`. */
+  seed?: number;
+}
+
+export interface JevLookEvaluation {
+  action: 'promote' | 'continue' | 'stop';
+  tested: boolean;
+  futility: boolean;
+  futilityOnly: boolean;
+  inconclusive: boolean;
+  bestIndex: number;
+  pAdjusted: number | null;
+  pRaw: number[];
+  pAdjustedAll: number[];
+  meanDiffPp: (number | null)[];
+  nEf: number[];
+  accuracyDeltaPp: number | null;
+  controlScorePp: number | null;
+  bestScorePp: number | null;
+  nPairs: number;
+  minGainPp: number;
+  alpha: number;
+  alphaCumulative: number;
+  mcB: number;
+  heldBy: string[];
+  futilityBestIndex?: number;
+  futilityBestGainPp?: number;
+}
+
+const isStatReason = (msg: string): boolean =>
+  msg.startsWith('p ajustado ') || msg.startsWith('ganho ') || msg.startsWith('pares insuficientes');
+
+/**
+ * Decide UMA parada do gate sequencial do treino de decisões (J10), com o CASO
+ * como unidade. Reaproveita as primitivas da E2:
+ *   - futilidade (`assessStopFutility`): se o limite superior de 95% do ganho
+ *     de TODO candidato fica abaixo de `minGainPp`, encerra `no-gain` sem gastar α;
+ *   - teste max-T (`bestOfKTest`) com o α_k pré-registrado da parada (`stop.alpha`)
+ *     e o B dimensionado (`stop.mcB`) — a família de paradas controla o FWER;
+ *   - guardas de hoje: ganho mínimo, acurácia (`maxAccuracyDropPp`), snapshot,
+ *     run parada e custo (via `bestGuards`).
+ *
+ * Retorna `promote` quando o melhor candidato passa em tudo; `continue` quando
+ * só a estatística ainda não alcançou o limiar (próxima parada acumula casos);
+ * `stop` quando a iteração encerra (futilidade, guarda dura, ou parada final).
+ */
+export function evaluateJevSequentialLook(input: JevLookEvaluationInput): JevLookEvaluation {
+  const controlVals = input.control.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+  const controlScorePp = controlVals.length ? 100 * mean(controlVals) : null;
+  const guardFailures = [...(input.guardFailures ?? [])];
+  const base: JevLookEvaluation = {
+    action: 'stop',
+    tested: false,
+    futility: false,
+    futilityOnly: false,
+    inconclusive: false,
+    bestIndex: -1,
+    pAdjusted: null,
+    pRaw: [],
+    pAdjustedAll: [],
+    meanDiffPp: [],
+    nEf: [],
+    accuracyDeltaPp: null,
+    controlScorePp,
+    bestScorePp: null,
+    nPairs: input.control.length,
+    minGainPp: input.minGainPp,
+    alpha: input.stop.alpha,
+    alphaCumulative: input.stop.alphaCumulative,
+    mcB: input.stop.mcB,
+    heldBy: [],
+  };
+
+  // 1) FUTILIDADE — não gasta α; nenhum candidato alcança o ganho mínimo.
+  if (input.candidates.length > 0) {
+    const scoresById: Record<string, readonly (number | null)[]> = { ctl: input.control };
+    input.candidates.forEach((c, i) => (scoresById[`c${i}`] = c));
+    const fut = assessStopFutility({
+      controlId: 'ctl',
+      candidateIds: input.candidates.map((_, i) => `c${i}`),
+      scoresById,
+      minGain: input.minGainPp,
+    });
+    if (fut.futile) {
+      const idx = fut.bestId && /^c\d+$/.test(fut.bestId) ? Number(fut.bestId.slice(1)) : -1;
+      const heldBy = [
+        `futilidade: o limite superior de 95% do ganho de todo candidato fica abaixo de ${input.minGainPp} p.p. (sem gastar α)`,
+        ...guardFailures,
+      ];
+      return {
+        ...base,
+        action: 'stop',
+        futility: true,
+        heldBy,
+        ...(idx >= 0 ? { futilityBestIndex: idx } : {}),
+        ...(fut.bestGainPp !== undefined ? { futilityBestGainPp: Number(fut.bestGainPp.toFixed(3)) } : {}),
+      };
+    }
+  }
+
+  // 2) PARADA "SÓ FUTILIDADE" — α_k inalcançável com o B máximo: não rejeita.
+  if (input.stop.futilityOnly) {
+    const heldBy = [...guardFailures];
+    if (input.isFinal) heldBy.push('parada só futilidade: α inalcançável com o B máximo (não tenta rejeitar)');
+    return {
+      ...base,
+      action: input.isFinal || guardFailures.length > 0 ? 'stop' : 'continue',
+      futilityOnly: true,
+      heldBy,
+    };
+  }
+
+  // 3) TESTE max-T da parada com o α_k pré-registrado + guardas de hoje.
+  const mcB = input.mcB ?? input.stop.mcB;
+  const seed = input.seed ?? GATE_SEED + input.stop.index;
+  const bk = bestOfKTest(input.control, input.candidates, { method: 'max-t', iterations: mcB, seed });
+  let bestIndex = -1;
+  bk.meanDiff.forEach((d, k) => {
+    if (Number.isFinite(d) && (bestIndex < 0 || d > bk.meanDiff[bestIndex])) bestIndex = k;
+  });
+  const nEfBest = bestIndex >= 0 ? bk.nEfetivo[bestIndex]! : 0;
+  const insufficient = bestIndex < 0 || nEfBest < 5;
+  const meanDiffPp = bk.meanDiff.map((d) => (Number.isFinite(d) ? Number((d * 100).toFixed(3)) : null));
+  const pAdjBest = bestIndex >= 0 ? bk.pAdjusted[bestIndex]! : null;
+  const gainBestPp = bestIndex >= 0 && Number.isFinite(bk.meanDiff[bestIndex]) ? Number((bk.meanDiff[bestIndex] * 100).toFixed(3)) : null;
+  const minGain = bestIndex >= 0 ? resolveMinGain(input.minGainPp, nEfBest).minGain : input.minGainPp;
+  const heldBy: string[] = [];
+  let accuracyDeltaPp: number | null = null;
+  if (bestIndex >= 0) {
+    const accC = input.controlAcc ?? input.control;
+    const accV = (input.candidateAcc ?? input.candidates)[bestIndex] ?? [];
+    const pares: [number, number][] = [];
+    for (let i = 0; i < Math.min(accC.length, accV.length); i += 1) {
+      const a = accC[i];
+      const b = accV[i];
+      if (typeof a === 'number' && Number.isFinite(a) && typeof b === 'number' && Number.isFinite(b)) pares.push([a, b]);
+    }
+    accuracyDeltaPp = pares.length ? 100 * mean(pares.map(([a, b]) => b - a)) : null;
+    if (insufficient) {
+      heldBy.push('pares insuficientes (< 5) para o teste');
+    } else {
+      if (pAdjBest !== null && pAdjBest > input.stop.alpha) heldBy.push(`p ajustado ${pAdjBest.toFixed(3)} > ${input.stop.alpha.toFixed(4)}`);
+      if (gainBestPp !== null && gainBestPp < minGain) heldBy.push(`ganho ${gainBestPp.toFixed(2)} p.p. < minGain ${minGain} p.p.`);
+      if (accuracyDeltaPp !== null && accuracyDeltaPp < -input.maxAccuracyDropPp) heldBy.push(`acurácia caiu ${accuracyDeltaPp.toFixed(2)} p.p. (> ${input.maxAccuracyDropPp})`);
+      if (input.bestGuards) {
+        for (const g of input.bestGuards(bestIndex)) if (!heldBy.includes(g)) heldBy.push(g);
+      }
+    }
+  } else {
+    heldBy.push('pares insuficientes (< 5) para o teste');
+  }
+  for (const g of guardFailures) if (!heldBy.includes(g)) heldBy.push(g);
+
+  const statsPass = !insufficient && heldBy.length === 0;
+  const hardHeld = heldBy.filter((m) => !isStatReason(m));
+  let action: JevLookEvaluation['action'];
+  let inconclusive = false;
+  if (statsPass) action = 'promote';
+  else if (input.isFinal) {
+    action = 'stop';
+    inconclusive = insufficient;
+  } else action = hardHeld.length > 0 ? 'stop' : 'continue';
+
+  return {
+    ...base,
+    action,
+    tested: true,
+    inconclusive,
+    bestIndex,
+    pAdjusted: pAdjBest,
+    pRaw: bk.pRaw,
+    pAdjustedAll: bk.pAdjusted,
+    meanDiffPp,
+    nEf: bk.nEfetivo,
+    accuracyDeltaPp: accuracyDeltaPp === null ? null : Number(accuracyDeltaPp.toFixed(3)),
+    bestScorePp: bestIndex >= 0 && controlScorePp !== null ? 100 * (mean(controlVals) + bk.meanDiff[bestIndex]!) : null,
+    minGainPp: minGain,
+    heldBy,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// J10 — poder do treino e ruído medido entre repetições (--dry-run)
+// ---------------------------------------------------------------------------
+
+/** Prior de σ por repetição do modo de decisões (o mesmo de `estimate.ts`). */
+export const JEV_REP_SIGMA_PRIOR = JEV_SIGMA_PRIOR;
+
+/**
+ * σ por repetição a partir do `flipRate` observado entre repetições.
+ *
+ * Aproximação binária conservadora: para um prompt com uso de erro por
+ * execução e, a probabilidade de as r execuções NÃO concordarem é
+ * 1 − [(1−e)^r + e^r]. Duas execuções de prompts idênticos discordam com
+ * f = 2e(1−e), que é a variância do diff pareado por execução; com r repetições
+ * a média reduz σ por √r. Em `choice` de >2 classes a conta é aproximada
+ * (o flipRate tende a superestimar a discordância binária — conservador).
+ */
+export function sigmaPerRepFromFlipRate(flipRate: number, repeats: number): number | null {
+  if (!Number.isFinite(flipRate) || flipRate < 0 || repeats < 2) return null;
+  const f = Math.min(1, flipRate);
+  const r = Math.floor(repeats);
+  let e: number;
+  if (r === 2) {
+    e = (1 - Math.sqrt(Math.max(0, 1 - 2 * f))) / 2;
+  } else {
+    const fMax = 1 - 2 * (0.5 ** r);
+    if (f >= fMax) e = 0.5;
+    else {
+      let lo = 0;
+      let hi = 0.5;
+      for (let i = 0; i < 60; i += 1) {
+        const mid = (lo + hi) / 2;
+        const fm = 1 - ((1 - mid) ** r + mid ** r);
+        if (fm < f) lo = mid;
+        else hi = mid;
+      }
+      e = (lo + hi) / 2;
+    }
+  }
+  return Math.sqrt(Math.max(0, 2 * e * (1 - e)));
+}
+
+export interface JevRepeatNoiseMeasurement {
+  sigmaPerRep: number;
+  /** `flipRate` médio ponderado por nScored das repetições medidas. */
+  flipRate: number;
+  /** Média ponderada das repetições das runs medidas. */
+  repeats: number;
+  runs: number;
+  nScored: number;
+}
+
+/**
+ * Mede o ruído entre repetições nas runs de decisão gravadas (J10): usa
+ * `metrics[ct].flipRate` de competidores de decisão com `nScored > 0` e
+ * `repeats ≥ 2`. Devolve `null` quando não há amostra suficiente.
+ */
+export function measureJevRepeatNoiseFromRuns(
+  runs: readonly JevRunRecord[],
+  opts: { modelId?: string; minScored?: number } = {},
+): JevRepeatNoiseMeasurement | null {
+  const minScored = Math.max(1, Math.floor(opts.minScored ?? 20));
+  let peso = 0;
+  let somaFlip = 0;
+  let somaSigma = 0;
+  let somaRep = 0;
+  const runIds = new Set<string>();
+  for (const run of runs) {
+    const repeats = run.config?.repeats ?? 1;
+    if (repeats < 2) continue;
+    for (const ct of run.contestants ?? []) {
+      if (ct.kind !== 'decision') continue;
+      if (opts.modelId && ct.modelId !== opts.modelId) continue;
+      const m = run.metrics?.[ct.id];
+      if (!m || typeof m.flipRate !== 'number' || !(m.nScored > 0)) continue;
+      const sigma = sigmaPerRepFromFlipRate(m.flipRate, repeats);
+      if (sigma === null) continue;
+      peso += m.nScored;
+      somaFlip += m.flipRate * m.nScored;
+      somaSigma += sigma * m.nScored;
+      somaRep += repeats * m.nScored;
+      runIds.add(run.id);
+    }
+  }
+  if (peso < minScored) return null;
+  return {
+    sigmaPerRep: somaSigma / peso,
+    flipRate: somaFlip / peso,
+    repeats: somaRep / peso,
+    runs: runIds.size,
+    nScored: peso,
+  };
+}
+
+export interface JevTrainPowerInput {
+  /** Casos de SELEÇÃO disponíveis (split `train`, antes de remover exemplos). */
+  nSelection: number;
+  repeats: number;
+  /** Menor ganho que se quer certificar (p.p.) — default: `train.minGainPp`. */
+  targetDeltaPp: number;
+  /** σ por repetição (pareado); ausente = prior JEV. */
+  sigmaPerRep?: number;
+  sigmaSource?: 'measured' | 'prior';
+  sigmaSamples?: number;
+  sigmaFlipRate?: number;
+  sigmaRuns?: number;
+  alpha?: number;
+  power?: number;
+  looks?: JevLooks;
+}
+
+export interface JevTrainPowerRow {
+  repeats: number;
+  sigmaD: number;
+  detectableDeltaPp: number | null;
+  nNeeded: number | null;
+}
+
+export interface JevTrainPowerAdvice {
+  nSelection: number;
+  repeats: number;
+  targetDeltaPp: number;
+  alpha: number;
+  power: number;
+  sigmaPerRep: number;
+  sigmaSource: 'measured' | 'prior';
+  sigmaSamples?: number;
+  sigmaFlipRate?: number;
+  sigmaRuns?: number;
+  detectableDeltaPp: number | null;
+  nNeeded: number | null;
+  byRepeats: JevTrainPowerRow[];
+  recommended: { repeats: number; n: number; detectableDeltaPp: number | null; nNeededForTarget: number | null } | null;
+  notes: string[];
+}
+
+/**
+ * Planejador de poder do `decisions train --dry-run` (J10): dado o nº de casos
+ * de seleção, `repeats` e o ruído por repetição (medido ou prior), mostra o
+ * menor ganho detectável e recomenda `repeats` + nº de casos.
+ *
+ * Com `train.looks` ligado, o α considerado é o da ÚLTIMA parada (as iniciais
+ * têm α menor e, portanto, limiar mais exigente); sem `looks`, α = 0,05.
+ */
+export function planJevTrainPower(input: JevTrainPowerInput): JevTrainPowerAdvice {
+  const nSelection = Math.max(0, Math.floor(input.nSelection));
+  const repeats = Math.min(5, Math.max(1, Math.round(input.repeats)));
+  const target = input.targetDeltaPp;
+  const power = input.power ?? 0.8;
+  const looksOn = input.looks !== undefined && input.looks !== 'off';
+  let alpha = input.alpha;
+  let looksNote: string | undefined;
+  if (alpha === undefined) {
+    if (looksOn) {
+      const plan = planLooks(nSelection, { sampling: { looks: input.looks } });
+      const ultima = plan.stops[plan.stops.length - 1];
+      alpha = ultima?.alpha ?? GATE_ALPHA;
+      if (plan.enabled && plan.stops.length > 1) {
+        looksNote = `train.looks ligado: α da última parada = ${alpha.toFixed(4)}; as paradas iniciais têm α menor (exigem mais evidência).`;
+      }
+    } else alpha = GATE_ALPHA;
+  }
+  const sigmaPerRep = Math.max(0, input.sigmaPerRep ?? JEV_REP_SIGMA_PRIOR);
+  const sigmaSource = input.sigmaSource ?? (input.sigmaPerRep !== undefined ? 'measured' : 'prior');
+  const byRepeats: JevTrainPowerRow[] = [];
+  for (let r = 1; r <= 5; r += 1) {
+    const sigmaD = sigmaPerRep / Math.sqrt(r);
+    const detectable = nSelection >= 1 ? Number(deltaDetectavelPp(nSelection, sigmaD, { alpha, power }).toFixed(2)) : null;
+    const nNeeded = target > 0 ? nParaDeltaPp(target, sigmaD, { alpha, power }) : null;
+    byRepeats.push({ repeats: r, sigmaD: Number(sigmaD.toFixed(4)), detectableDeltaPp: detectable, nNeeded });
+  }
+  const atual = byRepeats[repeats - 1]!;
+  let recommended: JevTrainPowerAdvice['recommended'] = null;
+  if (nSelection >= 1 && target > 0) {
+    const cabe = byRepeats.find((row) => row.nNeeded !== null && row.nNeeded <= nSelection);
+    if (cabe) {
+      recommended = {
+        repeats: cabe.repeats,
+        n: nSelection,
+        detectableDeltaPp: cabe.detectableDeltaPp,
+        nNeededForTarget: cabe.nNeeded,
+      };
+    } else {
+      const ultima = byRepeats[byRepeats.length - 1]!;
+      const n = ultima.nNeeded ?? nSelection;
+      recommended = {
+        repeats: ultima.repeats,
+        n,
+        detectableDeltaPp: Number(deltaDetectavelPp(n, ultima.sigmaD, { alpha, power }).toFixed(2)),
+        nNeededForTarget: ultima.nNeeded,
+      };
+    }
+  }
+  const notes: string[] = [];
+  if (sigmaSource === 'measured') {
+    notes.push(
+      `ruído medido entre repetições: flipRate médio ${((input.sigmaFlipRate ?? 0) * 100).toFixed(1)}% em ${input.sigmaRuns ?? 0} run(s) (n=${input.sigmaSamples ?? 0} casos pontuados) ⇒ σ por repetição = ${sigmaPerRep.toFixed(3)}; com r repetições, σd = σ/√r.`,
+    );
+  } else {
+    notes.push(
+      `sem histórico de repetições no data-dir: σ por repetição = prior JEV ${sigmaPerRep.toFixed(2)} (rode com repeats ≥ 2 para medir o flipRate real); com r repetições, σd = σ/√r.`,
+    );
+  }
+  if (nSelection >= 1) {
+    notes.push(
+      `com n=${nSelection} caso(s) de seleção e repeats=${repeats}: menor ganho detectável ≈ ${atual.detectableDeltaPp ?? '—'} p.p. (poder ${Math.round(power * 100)}%, α=${alpha.toFixed(4)} unilateral, σd=${atual.sigmaD.toFixed(3)}).`,
+    );
+  }
+  if (looksNote) notes.push(looksNote);
+  if (recommended) {
+    notes.push(
+      `recomendação: repeats=${recommended.repeats} e n=${recommended.n} para certificar ganho ≥ ${target} p.p.` +
+        (recommended.n > nSelection ? ` (faltam ${recommended.n - nSelection} caso(s) de treino no split de seleção).` : ' (com os casos atuais).'),
+    );
+  } else if (nSelection < 1) {
+    notes.push('sem casos de treino no split de seleção: não há o que planejar.');
+  } else if (!(target > 0)) {
+    notes.push('`minGainPp` = 0 não define um ganho-alvo de poder; defina `train.minGainPp` > 0 para a recomendação.');
+  }
+  return {
+    nSelection,
+    repeats,
+    targetDeltaPp: target,
+    alpha,
+    power,
+    sigmaPerRep: Number(sigmaPerRep.toFixed(4)),
+    sigmaSource,
+    ...(input.sigmaSamples !== undefined ? { sigmaSamples: input.sigmaSamples } : {}),
+    ...(input.sigmaFlipRate !== undefined ? { sigmaFlipRate: Number(input.sigmaFlipRate.toFixed(4)) } : {}),
+    ...(input.sigmaRuns !== undefined ? { sigmaRuns: input.sigmaRuns } : {}),
+    detectableDeltaPp: atual.detectableDeltaPp,
+    nNeeded: atual.nNeeded,
+    byRepeats,
+    recommended,
+    notes,
+  };
 }
 
 function contestantFor(spec: JevSpec, modelId: string, isControl: boolean): JevContestant {
@@ -305,6 +842,14 @@ export async function trainJev(resolved: ResolvedJevConfig, deps: JevTrainDeps):
   const usados = new Set<string>();
   const parada = (run: JevRunRecord): JevSessionRecord['stoppedReason'] | undefined =>
     run.stoppedReason === 'budget' ? 'budget' : run.stoppedReason === 'cancelled' ? 'cancelled' : undefined;
+  /**
+   * `train.looks` liga o gate sequencial (caso como unidade). Ausente/`'off'` =
+   * gate de hoje. `j10` liga os operadores novos/ordem determinísticos→proponente
+   * e a rotação de exemplos — falso para config antigo, que fica idêntico ao de
+   * antes da J10 (incluindo o picker e o `add_examples`).
+   */
+  const looksEnabled = t.looks !== undefined && t.looks !== 'off';
+  const j10 = looksEnabled || usesNewTrainOperators(t.operators);
 
   try {
     // 4) Ciclo 0 (baseline): original em train ∪ calib, só perguntas-alvo.
@@ -339,9 +884,13 @@ export async function trainJev(resolved: ResolvedJevConfig, deps: JevTrainDeps):
     // 5) Ciclos.
     for (let it = 1; it <= t.iterations && !session.stoppedReason; it++) {
       const gastoAntes = ledger.spentUsd;
-      const dossies: Record<string, JevDossier | null> = {};
+      const dossies: Record<string, JevProposerDossier | null> = {};
       for (const qid of t.targetQuestions) {
-        dossies[qid] = buildJevDossier(championRun!.run, champion, championRun!.ctId, qid, trainCases);
+        const base = buildJevDossier(championRun!.run, champion, championRun!.ctId, qid, trainCases);
+        // J10: o proponente recebe, além do resumo, 2 casos de treino de cada
+        // um dos 3 pares mais confundidos (o config determinístico antigo nem
+        // chega a montar o prompt; ele não usa proponente).
+        dossies[qid] = withConfusedPairCases(base, { run: championRun!.run, spec: champion, contestantId: championRun!.ctId, qid, trainCases });
       }
       const tipos = Object.fromEntries(champion.questions.map((q) => [q.id, q.type]));
       const picks = pickOperators({
@@ -357,24 +906,59 @@ export async function trainJev(resolved: ResolvedJevConfig, deps: JevTrainDeps):
             .map((q) => [q.id, Object.values((q as { criteria: Record<string, unknown> }).criteria).some((v) => v === null || (typeof v === 'string' && v.trim().split(/\s+/).length <= 1))]),
         ),
         types: tipos,
+        ...(j10 ? { j10: true, questionSpecs: champion.questions, ...(champion.stateView ? { stateView: champion.stateView } : {}) } : {}),
       });
       const candidatos: JevIterationCandidate[] = [];
       const aceitos: JevSpec[] = [];
       const exemplosIter = new Set<string>();
       let porSlot = 1;
       for (const pk of picks) {
-        usados.add(`${pk.operatorId}\u0000${pk.questionId}`);
+        usados.add(operatorPickKey(pk));
         const rotulo = `c${it}.${candidatos.length + 1}-${pk.operatorId}-${pk.questionId}`;
         let filha: JevSpec | null = null;
         let motivo: string | undefined;
+        const q = champion.questions.find((x) => x.id === pk.questionId)!;
+        const origemDeterministica = {
+          kind: 'deterministic' as const,
+          parentId: champion.id,
+          operatorId: pk.operatorId,
+          iteration: it,
+        };
+        const origemProponente = {
+          kind: 'rewriter' as const,
+          parentId: champion.id,
+          operatorId: pk.operatorId,
+          iteration: it,
+        };
         if (pk.operatorId === 'add_examples') {
-          const r = addExamples(champion, pk.questionId, trainCases, porSlot++);
-          if (r) {
-            filha = { ...r.spec, label: rotulo, origin: { ...r.spec.origin!, iteration: it } };
-            r.exampleCaseIds.forEach((id) => exemplosIter.add(id));
-          } else motivo = 'sem casos de treino para exemplos';
+          if (j10) {
+            // J10: núcleo da J4 (ordem rotacionada por seed; só casos do train).
+            const r = addExamplesToQuestion(q, { perSlot: porSlot++, seed: it }, { stateView: champion.stateView, cases: trainCases });
+            if (r.changed && r.exampleCaseIds?.length) {
+              filha = withQuestion(champion, r.question, { ...origemDeterministica, exampleCaseIds: r.exampleCaseIds });
+              r.exampleCaseIds.forEach((id) => exemplosIter.add(id));
+            } else motivo = r.warnings?.[0] ?? 'sem casos de treino para exemplos';
+          } else {
+            // Caminho anterior à J10 (config antigo gera o mesmo record).
+            const r = addExamples(champion, pk.questionId, trainCases, porSlot++);
+            if (r) {
+              filha = { ...r.spec, label: rotulo, origin: { ...r.spec.origin!, iteration: it } };
+              r.exampleCaseIds.forEach((id) => exemplosIter.add(id));
+            } else motivo = 'sem casos de treino para exemplos';
+          }
+        } else if (j10 && pk.operatorId === 'untrusted_guard') {
+          const r = applyQuestionTransform(q, 'untrusted_guard', {}, { stateView: champion.stateView });
+          if (r.changed) filha = withQuestion(champion, r.question, origemDeterministica);
+          else motivo = r.warnings?.[0] ?? 'campo untrusted já protegido ou ausente';
+        } else if (j10 && pk.operatorId === 'option_order') {
+          const r = applyQuestionTransform(q, 'option_order', { rotation: pk.rotation ?? 1 }, { stateView: champion.stateView });
+          if (r.changed) filha = withQuestion(champion, r.question, origemDeterministica);
+          else motivo = 'rotação não altera a pergunta';
+        } else if (j10 && pk.operatorId === 'project_state') {
+          const r = applyQuestionTransform(q, 'project_state', pk.params ?? {}, { stateView: champion.stateView });
+          if (r.changed && r.stateView) filha = withSpecId({ ...champion, stateView: r.stateView, origin: origemDeterministica });
+          else motivo = 'projeção não altera o estado';
         } else if (t.rewriterModelId) {
-          const q = champion.questions.find((x) => x.id === pk.questionId)!;
           try {
             const r = await proposeQuestionVariant({
               question: q,
@@ -384,21 +968,38 @@ export async function trainJev(resolved: ResolvedJevConfig, deps: JevTrainDeps):
               ctx: { apiKey: deps.apiKey, gateway, sink: ledger, ...(deps.signal ? { signal: deps.signal } : {}) },
             });
             if (r.ok) {
-              filha = withQuestion(champion, r.question, { kind: 'rewriter', parentId: champion.id, operatorId: pk.operatorId, iteration: it });
-              filha = { ...filha, label: rotulo };
+              const p = r.proposal;
+              if (p.kind === 'question') {
+                filha = withQuestion(champion, p.question, origemProponente);
+              } else if (p.kind === 'rename_key') {
+                // O proponente sugere os nomes; o núcleo H1 aplica e preserva o keyMap.
+                const core = renameKeyQuestion(q, { map: p.map });
+                if (core.changed) filha = withQuestion(champion, core.question, origemProponente);
+                else motivo = 'rename_key: o mapa não mudou as chaves';
+              } else {
+                // O proponente sugere a tradução; o núcleo H4 aplica (chaves/keyMap intactos).
+                const payload = {
+                  ...(p.instructions !== undefined ? { instructions: p.instructions } : {}),
+                  ...(p.criteria !== undefined ? { criteria: p.criteria } : {}),
+                };
+                const core = translateQuestion(q, { questions: { [q.id]: payload } });
+                if (core.changed) filha = withQuestion(champion, core.question, origemProponente);
+                else motivo = 'translate_spec: tradução idêntica à pergunta';
+              }
             } else motivo = r.reason;
           } catch (err) {
             // Onda 2 (cli#3): 401/402 é falha de CONTA, fatal em todo papel —
             // o reescritor não pode degradá-la a "variante a menos".
             if (isControlSignal(err) || isFatalGatewayError(err)) throw err;
-            motivo = `proponente falhou: ${(err as Error).message}`.slice(0, 300);
+            motivo = isJevTransformError(err) ? err.message.slice(0, 300) : `proponente falhou: ${(err as Error).message}`.slice(0, 300);
           }
         } else motivo = 'sem rewriterModelId';
         if (!filha) {
           candidatos.push({ specId: '', label: rotulo, operatorId: pk.operatorId, status: 'proposal-failed', ...(motivo ? { reason: motivo } : {}) });
           continue;
         }
-        filha = withSpecId(filha);
+        filha = { ...filha, label: rotulo };
+        filha = variantWithId(champion, filha);
         const ok = checkVariantContract(champion, filha, { targetQuestions: t.targetQuestions, cases: trainCases, modelId });
         if (!ok.ok) {
           candidatos.push({ specId: filha.id, label: rotulo, operatorId: pk.operatorId, status: 'rejected-local', reason: ok.reason });
@@ -441,100 +1042,306 @@ export async function trainJev(resolved: ResolvedJevConfig, deps: JevTrainDeps):
 
       // Avaliação intercalada: campeã (carry) + variantes, train ∪ calib, só alvo.
       const campeaCarry: JevSpec = { ...champion, label: `campea-c${it}` };
-      const { run, cts } = await avaliar([campeaCarry, ...aceitos], it, t.targetQuestions, avaliados);
-      const drift = snapshot0 !== undefined && (run.resolvedModels[modelId] ?? []).some((m) => m !== snapshot0);
-      const paradaRun = parada(run);
-
-      // T por competidor no calib (só com a métrica brier-cal).
-      const temps = cts.map((ct, i) => {
-        const spec = i === 0 ? campeaCarry : aceitos[i - 1];
-        if (t.metric !== 'brier-cal') return {} as Record<string, number>;
-        return Object.fromEntries(t.targetQuestions.map((qid) => [qid, fitTemperature(fitPoints(run, spec, ct.id, qid, calibCases))]));
-      });
-      // Gate SÓ no train, SEM os casos que viraram exemplo nesta iteração (A2.6).
-      const ids = trainCases.filter((c) => !exemplosIter.has(c.id) && !run.incompleteCaseIds.includes(c.id)).map((c) => c.id).sort();
-      const casos = trainCases.filter((c) => ids.includes(c.id));
-      const porCt = cts.map((ct, i) => caseScores(run, i === 0 ? campeaCarry : aceitos[i - 1], ct.id, casos, t.targetQuestions, temps[i]));
-      const valor = (m: Map<string, CaseScore>, id: string): number | null => {
-        const s = m.get(id);
-        if (!s) return null;
-        return t.metric === 'accuracy' ? s.acc : s.score;
-      };
-      const ctrlVec = ids.map((id) => valor(porCt[0], id));
-      const varVecs = porCt.slice(1).map((m) => ids.map((id) => valor(m, id)));
-      const bk = bestOfKTest(ctrlVec, varVecs, { method: 'max-t' });
-      const wc = winnersCurseInflation(ctrlVec, varVecs);
-      let melhor = -1;
-      bk.meanDiff.forEach((d, k) => {
-        if (Number.isFinite(d) && (melhor < 0 || d > bk.meanDiff[melhor])) melhor = k;
-      });
-      const ctrlVals = ctrlVec.filter((x): x is number => x !== null);
-      const heldBy: string[] = [];
-      let decision: JevIterationRecord['gate']['decision'] = 'held';
-      let accDelta: number | null = null;
-      let minGainPp = t.minGainPp;
-      if (melhor < 0 || bk.nEfetivo[melhor] < 5) {
-        decision = 'inconclusive';
-        heldBy.push('pares insuficientes (< 5) para o teste');
-      } else {
-        minGainPp = resolveMinGain(t.minGainPp, bk.nEfetivo[melhor]).minGain;
-        const accC = ids.map((id) => porCt[0].get(id)?.acc ?? null);
-        const accV = ids.map((id) => porCt[melhor + 1].get(id)?.acc ?? null);
-        const pares = accC.map((a, i) => [a, accV[i]]).filter((p): p is [number, number] => p[0] !== null && p[1] !== null);
-        accDelta = pares.length ? 100 * mean(pares.map(([a, b]) => b - a)) : null;
-        if (bk.pAdjusted[melhor] > GATE_ALPHA) heldBy.push(`p ajustado ${bk.pAdjusted[melhor].toFixed(3)} > ${GATE_ALPHA}`);
-        if (bk.meanDiff[melhor] * 100 < minGainPp) heldBy.push(`ganho ${(bk.meanDiff[melhor] * 100).toFixed(2)} p.p. < minGain ${minGainPp} p.p.`);
-        if (accDelta !== null && accDelta < -t.maxAccuracyDropPp) heldBy.push(`acurácia caiu ${accDelta.toFixed(2)} p.p. (> ${t.maxAccuracyDropPp})`);
-        if (t.maxCostIncreasePct !== undefined) {
-          const a = meanTokensIn(run, cts[0].id);
-          const b = meanTokensIn(run, cts[melhor + 1].id);
-          if (a && b && ((b - a) / a) * 100 > t.maxCostIncreasePct) heldBy.push(`custo por request +${(((b - a) / a) * 100).toFixed(1)}% > ${t.maxCostIncreasePct}%`);
-        }
-        if (drift) heldBy.push('snapshot do modelo mudou durante a sessão');
-        if (paradaRun) heldBy.push(`run parada (${paradaRun}) — ciclo incompleto`);
-        decision = heldBy.length ? 'held' : 'promoted';
+      const looksIds = trainCases.filter((c) => !exemplosIter.has(c.id)).map((c) => c.id).sort();
+      const looksPlan = looksEnabled && t.looks !== undefined ? planLooks(looksIds.length, { sampling: { looks: t.looks } }) : null;
+      if (looksPlan && looksPlan.issues.length > 0) {
+        throw new JevConfigError(`train.looks inválido: ${looksPlan.issues.join('; ')}`, []);
       }
-      const rec: JevIterationRecord = {
-        iteration: it,
-        runId: run.id,
-        controlSpecId: champion.id,
-        candidates: candidatos,
-        gate: {
-          metric: t.metric,
-          controlScorePp: ctrlVals.length ? 100 * mean(ctrlVals) : null,
-          ...(melhor >= 0 ? { bestSpecId: aceitos[melhor].id, bestScorePp: ctrlVals.length ? 100 * (mean(ctrlVals) + bk.meanDiff[melhor]) : null } : {}),
-          meanDiffPp: bk.meanDiff.map((d) => (Number.isFinite(d) ? Number((d * 100).toFixed(3)) : null)),
-          pRaw: bk.pRaw,
-          pAdjusted: bk.pAdjusted,
-          minGainPp,
-          ...(accDelta !== null ? { accuracyDeltaPp: Number(accDelta.toFixed(3)) } : {}),
-          winnersCurseInflationPp: Number((wc.inflation * 100).toFixed(3)),
-          excludedExampleCaseIds: [...exemplosIter].sort(),
-          nPairs: ids.length,
-          decision,
-          ...(heldBy.length ? { heldBy } : {}),
-        },
-        costUsd: ledger.spentUsd - gastoAntes,
-        ...(run.resolvedModels[modelId]?.[0] ? { resolvedModel: run.resolvedModels[modelId][0] } : {}),
-      };
+      const sequential = Boolean(looksPlan && looksPlan.enabled && looksPlan.stops.length > 0);
+      let rec: JevIterationRecord;
+      let decision: JevIterationRecord['gate']['decision'] = 'held';
+      let drift = false;
+      let paradaRun: JevSessionRecord['stoppedReason'];
+      let promotedSpec: JevSpec | null = null;
+      let promotedRun: { run: JevRunRecord; ctId: string } | null = null;
+      let keptRun: { run: JevRunRecord; ctId: string } | null = null;
+      let eventGainPp: number | null = null;
+      let eventPAdjusted: number | null = null;
+
+      if (!sequential) {
+        // GATE DE HOJE (fixed-n) — preservado para configs sem `train.looks`.
+        const { run, cts } = await avaliar([campeaCarry, ...aceitos], it, t.targetQuestions, avaliados);
+        drift = snapshot0 !== undefined && (run.resolvedModels[modelId] ?? []).some((m) => m !== snapshot0);
+        paradaRun = parada(run);
+
+        // T por competidor no calib (só com a métrica brier-cal).
+        const temps = cts.map((ct, i) => {
+          const spec = i === 0 ? campeaCarry : aceitos[i - 1]!;
+          if (t.metric !== 'brier-cal') return {} as Record<string, number>;
+          return Object.fromEntries(t.targetQuestions.map((qid) => [qid, fitTemperature(fitPoints(run, spec, ct.id, qid, calibCases))]));
+        });
+        // Gate SÓ no train, SEM os casos que viraram exemplo nesta iteração (A2.6).
+        const ids = trainCases.filter((c) => !exemplosIter.has(c.id) && !run.incompleteCaseIds.includes(c.id)).map((c) => c.id).sort();
+        const casos = trainCases.filter((c) => ids.includes(c.id));
+        const porCt = cts.map((ct, i) => caseScores(run, i === 0 ? campeaCarry : aceitos[i - 1]!, ct.id, casos, t.targetQuestions, temps[i]!));
+        const valor = (m: Map<string, CaseScore>, id: string): number | null => {
+          const s = m.get(id);
+          if (!s) return null;
+          return t.metric === 'accuracy' ? s.acc : s.score;
+        };
+        const ctrlVec = ids.map((id) => valor(porCt[0]!, id));
+        const varVecs = porCt.slice(1).map((m) => ids.map((id) => valor(m, id)));
+        const bk = bestOfKTest(ctrlVec, varVecs, { method: 'max-t' });
+        const wc = winnersCurseInflation(ctrlVec, varVecs);
+        let melhor = -1;
+        bk.meanDiff.forEach((d, k) => {
+          if (Number.isFinite(d) && (melhor < 0 || d > bk.meanDiff[melhor]!)) melhor = k;
+        });
+        const ctrlVals = ctrlVec.filter((x): x is number => x !== null);
+        const heldBy: string[] = [];
+        let accDelta: number | null = null;
+        let minGainPp = t.minGainPp;
+        if (melhor < 0 || bk.nEfetivo[melhor]! < 5) {
+          decision = 'inconclusive';
+          heldBy.push('pares insuficientes (< 5) para o teste');
+        } else {
+          minGainPp = resolveMinGain(t.minGainPp, bk.nEfetivo[melhor]!).minGain;
+          const accC = ids.map((id) => porCt[0]!.get(id)?.acc ?? null);
+          const accV = ids.map((id) => porCt[melhor + 1]!.get(id)?.acc ?? null);
+          const pares = accC.map((a, i) => [a, accV[i]]).filter((p): p is [number, number] => p[0] !== null && p[1] !== null);
+          accDelta = pares.length ? 100 * mean(pares.map(([a, b]) => b - a)) : null;
+          if (bk.pAdjusted[melhor]! > GATE_ALPHA) heldBy.push(`p ajustado ${bk.pAdjusted[melhor]!.toFixed(3)} > ${GATE_ALPHA}`);
+          if (bk.meanDiff[melhor]! * 100 < minGainPp) heldBy.push(`ganho ${(bk.meanDiff[melhor]! * 100).toFixed(2)} p.p. < minGain ${minGainPp} p.p.`);
+          if (accDelta !== null && accDelta < -t.maxAccuracyDropPp) heldBy.push(`acurácia caiu ${accDelta.toFixed(2)} p.p. (> ${t.maxAccuracyDropPp})`);
+          if (t.maxCostIncreasePct !== undefined) {
+            const a = meanTokensIn(run, cts[0]!.id);
+            const b = meanTokensIn(run, cts[melhor + 1]!.id);
+            if (a && b && ((b - a) / a) * 100 > t.maxCostIncreasePct) heldBy.push(`custo por request +${(((b - a) / a) * 100).toFixed(1)}% > ${t.maxCostIncreasePct}%`);
+          }
+          if (drift) heldBy.push('snapshot do modelo mudou durante a sessão');
+          if (paradaRun) heldBy.push(`run parada (${paradaRun}) — ciclo incompleto`);
+          decision = heldBy.length ? 'held' : 'promoted';
+        }
+        rec = {
+          iteration: it,
+          runId: run.id,
+          controlSpecId: champion.id,
+          candidates: candidatos,
+          gate: {
+            metric: t.metric,
+            controlScorePp: ctrlVals.length ? 100 * mean(ctrlVals) : null,
+            ...(melhor >= 0 ? { bestSpecId: aceitos[melhor]!.id, bestScorePp: ctrlVals.length ? 100 * (mean(ctrlVals) + bk.meanDiff[melhor]!) : null } : {}),
+            meanDiffPp: bk.meanDiff.map((d) => (Number.isFinite(d) ? Number((d * 100).toFixed(3)) : null)),
+            pRaw: bk.pRaw,
+            pAdjusted: bk.pAdjusted,
+            minGainPp,
+            ...(accDelta !== null ? { accuracyDeltaPp: Number(accDelta.toFixed(3)) } : {}),
+            winnersCurseInflationPp: Number((wc.inflation * 100).toFixed(3)),
+            excludedExampleCaseIds: [...exemplosIter].sort(),
+            nPairs: ids.length,
+            decision,
+            ...(heldBy.length ? { heldBy } : {}),
+          },
+          costUsd: ledger.spentUsd - gastoAntes,
+          ...(run.resolvedModels[modelId]?.[0] ? { resolvedModel: run.resolvedModels[modelId][0] } : {}),
+        };
+        if (decision === 'promoted') {
+          promotedSpec = aceitos[melhor]!;
+          promotedRun = { run, ctId: cts[melhor + 1]!.id };
+        } else keptRun = { run, ctId: cts[0]!.id };
+        eventGainPp = melhor >= 0 && Number.isFinite(bk.meanDiff[melhor]) ? Number((bk.meanDiff[melhor] * 100).toFixed(3)) : null;
+        eventPAdjusted = melhor >= 0 ? bk.pAdjusted[melhor]! : null;
+      } else {
+        // J10 — GATE SEQUENCIAL (caso como unidade): avalia blocos de casos de
+        // seleção (o calib vai no 1º bloco p/ a temperatura T), decide em cada
+        // parada pré-registrada e para cedo em promoção ou futilidade.
+        const stops = looksPlan!.stops;
+        const ids = looksIds;
+        const caseById = new Map(trainCases.map((c) => [c.id, c]));
+        const blockRuns: JevRunRecord[] = [];
+        let cts: JevContestant[] = [];
+        let revealed = 0;
+        let alphaSpent = 0;
+        const looks: JevLookRecord[] = [];
+        let ev: JevLookEvaluation | null = null;
+        let finalBlock: JevRunRecord | null = null;
+        let finalCts: JevContestant[] = [];
+        let finalRevealed = 0;
+        let finalVectors: { control: (number | null)[]; variants: (number | null)[][] } = { control: [], variants: [] };
+        let finalHeldBy: string[] = [];
+        let fullEval = false;
+        for (let s = 0; s < stops.length; s += 1) {
+          const stop = stops[s]!;
+          const targetCount = Math.min(ids.length, stop.n);
+          const newIds = ids.slice(revealed, targetCount);
+          const evaluateIds = new Set(newIds);
+          if (s === 0 && !calibIsTrain) for (const c of calibCases) evaluateIds.add(c.id);
+          if (evaluateIds.size > 0) {
+            const { run: blockRun, cts: blockCts } = await avaliar([campeaCarry, ...aceitos], it, t.targetQuestions, (c) => evaluateIds.has(c.id));
+            blockRuns.push(blockRun);
+            cts = blockCts;
+          }
+          revealed = targetCount;
+          if (blockRuns.length === 0) {
+            ev = null;
+            break;
+          }
+          const driftNow = snapshot0 !== undefined && blockRuns.some((r) => (r.resolvedModels[modelId] ?? []).some((m) => m !== snapshot0));
+          const paradaNow = blockRuns.map((r) => parada(r)).find(Boolean) as JevSessionRecord['stoppedReason'] | undefined;
+          const temps = cts.map((ct, i) => {
+            const spec = i === 0 ? campeaCarry : aceitos[i - 1]!;
+            if (t.metric !== 'brier-cal') return {} as Record<string, number>;
+            return Object.fromEntries(t.targetQuestions.map((qid) => [qid, fitTemperature(fitPointsAcrossRuns(blockRuns, spec, ct.id, qid, calibCases))]));
+          });
+          const revealedCases = ids
+            .slice(0, revealed)
+            .map((id) => caseById.get(id))
+            .filter((c): c is JevCase => Boolean(c));
+          const porCt = cts.map((ct, i) => caseScoresAcrossRuns(blockRuns, i === 0 ? campeaCarry : aceitos[i - 1]!, ct.id, revealedCases, t.targetQuestions, temps[i]!));
+          const valor = (m: Map<string, CaseScore>, id: string): number | null => {
+            const sc = m.get(id);
+            if (!sc) return null;
+            return t.metric === 'accuracy' ? sc.acc : sc.score;
+          };
+          const ctrlVec = revealedCases.map((c) => valor(porCt[0]!, c.id));
+          const varVecs = porCt.slice(1).map((m) => revealedCases.map((c) => valor(m, c.id)));
+          const ctrlAcc = revealedCases.map((c) => porCt[0]!.get(c.id)?.acc ?? null);
+          const varAcc = porCt.slice(1).map((m) => revealedCases.map((c) => m.get(c.id)?.acc ?? null));
+          const guardFailures = [
+            ...(driftNow ? ['snapshot do modelo mudou durante a sessão'] : []),
+            ...(paradaNow ? [`run parada (${paradaNow}) — ciclo incompleto`] : []),
+          ];
+          const maxCost = t.maxCostIncreasePct;
+          const bestGuards =
+            maxCost === undefined
+              ? undefined
+              : (bestIdx: number): string[] => {
+                  const a = meanTokensInRuns(blockRuns, cts[0]!.id);
+                  const b = meanTokensInRuns(blockRuns, cts[bestIdx + 1]!.id);
+                  return a && b && ((b - a) / a) * 100 > maxCost ? [`custo por request +${(((b - a) / a) * 100).toFixed(1)}% > ${maxCost}%`] : [];
+                };
+          const e = evaluateJevSequentialLook({
+            control: ctrlVec,
+            candidates: varVecs,
+            controlAcc: ctrlAcc,
+            candidateAcc: varAcc,
+            stop,
+            isFinal: s === stops.length - 1,
+            minGainPp: t.minGainPp,
+            maxAccuracyDropPp: t.maxAccuracyDropPp,
+            ...(guardFailures.length ? { guardFailures } : {}),
+            ...(bestGuards ? { bestGuards } : {}),
+          });
+          ev = e;
+          if (e.tested) alphaSpent += stop.alpha;
+          const lookBest = e.futility && e.futilityBestIndex !== undefined ? e.futilityBestIndex : e.bestIndex;
+          const lookGain = e.futility
+            ? e.futilityBestGainPp ?? null
+            : e.bestIndex >= 0
+              ? e.meanDiffPp[e.bestIndex] ?? null
+              : null;
+          const outcome: JevLookRecord['outcome'] =
+            e.action === 'promote' ? 'promote' : e.futility ? 'no-gain' : e.action === 'continue' ? 'continue' : e.inconclusive ? 'inconclusive' : 'held';
+          looks.push({
+            look: s,
+            nSelection: stop.n,
+            t: stop.t,
+            alpha: stop.alpha,
+            alphaCumulative: stop.alphaCumulative,
+            mcB: stop.mcB,
+            futilityOnly: stop.futilityOnly,
+            nRevealed: revealed,
+            outcome,
+            tested: e.tested,
+            ...(e.futility ? { futility: true } : {}),
+            ...(e.pAdjusted !== null ? { pAdjusted: e.pAdjusted } : {}),
+            ...(lookGain !== null ? { gainPp: lookGain } : {}),
+            ...(lookBest >= 0 && aceitos[lookBest] ? { bestSpecId: aceitos[lookBest]!.id } : {}),
+            alphaSpent,
+          });
+          if (e.action === 'continue') continue;
+          finalBlock = blockRuns[blockRuns.length - 1]!;
+          finalCts = cts;
+          finalRevealed = revealed;
+          finalVectors = { control: ctrlVec, variants: varVecs };
+          finalHeldBy = e.heldBy;
+          fullEval = s === stops.length - 1;
+          if (e.action === 'promote') {
+            decision = 'promoted';
+            promotedSpec = aceitos[e.bestIndex]!;
+            promotedRun = { run: mergeRuns(blockRuns), ctId: cts[e.bestIndex + 1]!.id };
+            eventGainPp = e.meanDiffPp[e.bestIndex] ?? null;
+            eventPAdjusted = e.pAdjusted;
+          } else {
+            decision = e.inconclusive ? 'inconclusive' : 'held';
+            if (finalHeldBy.length === 0) finalHeldBy = ['parada encerrou sem promoção'];
+            eventGainPp = lookGain;
+            eventPAdjusted = e.pAdjusted;
+          }
+          break;
+        }
+        const r = finalBlock ?? blockRuns[0]!;
+        const evFinal = ev ?? ({
+          action: 'stop',
+          tested: false,
+          futility: false,
+          futilityOnly: false,
+          inconclusive: false,
+          bestIndex: -1,
+          pAdjusted: null,
+          pRaw: [],
+          pAdjustedAll: [],
+          meanDiffPp: [],
+          nEf: [],
+          accuracyDeltaPp: null,
+          controlScorePp: null,
+          bestScorePp: null,
+          nPairs: 0,
+          minGainPp: t.minGainPp,
+          alpha: stops[0]!.alpha,
+          alphaCumulative: stops[0]!.alphaCumulative,
+          mcB: stops[0]!.mcB,
+          heldBy: ['nenhuma parada produziu avaliação'],
+        } as JevLookEvaluation);
+        const wc = winnersCurseInflation(finalVectors.control, finalVectors.variants);
+        const finalBest = evFinal.futility && evFinal.futilityBestIndex !== undefined ? -1 : evFinal.bestIndex;
+        drift = snapshot0 !== undefined && blockRuns.some((x) => (x.resolvedModels[modelId] ?? []).some((m) => m !== snapshot0));
+        paradaRun = blockRuns.map((x) => parada(x)).find(Boolean) as JevSessionRecord['stoppedReason'] | undefined;
+        rec = {
+          iteration: it,
+          runId: r.id,
+          controlSpecId: champion.id,
+          candidates: candidatos,
+          gate: {
+            metric: t.metric,
+            controlScorePp: evFinal.controlScorePp,
+            ...(finalBest >= 0 && aceitos[finalBest] ? { bestSpecId: aceitos[finalBest]!.id, bestScorePp: evFinal.bestScorePp } : {}),
+            meanDiffPp: evFinal.tested ? evFinal.meanDiffPp : [],
+            pRaw: evFinal.tested ? evFinal.pRaw : [],
+            pAdjusted: evFinal.tested ? evFinal.pAdjustedAll : [],
+            minGainPp: evFinal.minGainPp,
+            ...(evFinal.accuracyDeltaPp !== null ? { accuracyDeltaPp: evFinal.accuracyDeltaPp } : {}),
+            winnersCurseInflationPp: Number((wc.inflation * 100).toFixed(3)),
+            excludedExampleCaseIds: [...exemplosIter].sort(),
+            nPairs: finalRevealed,
+            decision,
+            ...(finalHeldBy.length && decision !== 'promoted' ? { heldBy: finalHeldBy } : {}),
+          },
+          looks,
+          costUsd: ledger.spentUsd - gastoAntes,
+          ...(r.resolvedModels[modelId]?.[0] ? { resolvedModel: r.resolvedModels[modelId][0] } : {}),
+        };
+        if (decision !== 'promoted' && fullEval) keptRun = { run: mergeRuns(blockRuns), ctId: finalCts[0]!.id };
+      }
+
+      // Pós-decisão (comum aos dois gates): campeã, paciência, evento e save.
       session.iterations.push(rec);
-      if (decision === 'promoted') {
-        const nova = aceitos[melhor];
-        champion = { ...nova, label: `campea-c${it}` };
-        championRun = { run, ctId: cts[melhor + 1].id };
+      if (decision === 'promoted' && promotedSpec && promotedRun) {
+        champion = { ...promotedSpec, label: `campea-c${it}` };
+        championRun = promotedRun;
         session.championSpec = champion;
         streak = 0;
       } else {
         streak += 1;
-        championRun = { run, ctId: cts[0].id };
+        if (keptRun) championRun = keptRun;
       }
       deps.emit?.({
         type: 'jev.iteration.gated',
         sessionId,
         iteration: it,
         decision,
-        gainPp: melhor >= 0 && Number.isFinite(bk.meanDiff[melhor]) ? Number((bk.meanDiff[melhor] * 100).toFixed(3)) : null,
-        pAdjusted: melhor >= 0 ? bk.pAdjusted[melhor] : null,
+        gainPp: eventGainPp,
+        pAdjusted: eventPAdjusted,
         costUsd: rec.costUsd,
       });
       await salvarSessao();

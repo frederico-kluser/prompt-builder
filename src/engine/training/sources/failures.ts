@@ -43,6 +43,7 @@ import {
   recordLessonOutcomes,
   selectDossierLessons,
   validateProponentPrompt,
+  type DeclaredRestrictions,
   type FailureCluster,
   type FailurePending,
   type LessonMemoryState,
@@ -106,15 +107,15 @@ export function installFailureLessonMemory(seed: number, state: LessonMemoryStat
 /**
  * `true` quando a fonte `failures` deve emitir `original`/`carry`:
  *   • `candidates.sources` explícito SEM `techniques` E com `failures` como
- *     primeira fonte não-`techniques`; ou
- *   • `candidates.sources` ausente (seletor/injeção direta): a fonte assume a
- *     régua, pois sem outra fonte base ninguém mais a forneceria.
+ *     primeira fonte não-`techniques`.
  * Com `techniques` na lista (ou `demos` antes de `failures`), NÃO emite: o
- * controle vem da outra fonte e ids `original`/`carry` nunca duplicam.
+ * controle vem da outra fonte e ids `original`/`carry` nunca duplicam. Sem
+ * lista explícita (seletor de perfil), quem assume a régua é a `demos`
+ * (mesma convenção da P1); `failures` não tem seletor de perfil.
  */
 export function failuresOwnsControl(config: Pick<TrainingConfig, 'candidates'> | undefined): boolean {
   const ids = config?.candidates?.sources;
-  if (!Array.isArray(ids) || ids.length === 0) return true;
+  if (!Array.isArray(ids) || ids.length === 0) return false;
   if (ids.includes('techniques')) return false;
   const primeiraNaoTechniques = ids.find((id) => id !== 'techniques');
   return primeiraNaoTechniques === FAILURES_SOURCE_ID;
@@ -273,6 +274,7 @@ function buildRequests(
   currentPrompt: string,
   clusters: readonly FailureCluster[],
   memory: LessonMemoryState,
+  restrictions: DeclaredRestrictions,
 ): ProponentRequest[] {
   const slots = Math.max(0, Math.floor(input.slots ?? 0));
   if (slots < 1) return [];
@@ -281,12 +283,6 @@ function buildRequests(
   const eligible = clusters.filter((c) => {
     const lesson = memory.lessons[c.key];
     return !lesson || lessonRetained(lesson);
-  });
-  const restrictions = declaredRestrictionsOf({
-    basePrompt: currentPrompt,
-    scenarios: trainingScenariosOf(input),
-    labeledScenarios: input.labeledScenarios,
-    contracts: cfg.contracts,
   });
   const includeReference = cfg.lessonsIncludeReference === true;
   const maxLessonTokens = cfg.maxLessonTokens;
@@ -434,7 +430,15 @@ async function proposeFailures(input: CandidateSourceInput): Promise<CandidateDr
   // 5) Monta e dispara as chamadas do proponente em paralelo (o limitador
   //    global do gateway cuida da concorrência; sem cap local).
   const currentPrompt = currentPromptOf(input, cfg);
-  const requests = buildRequests(input, cfg, currentPrompt, clusters, memory);
+  // Restrições declaradas (formato/rótulos/idioma/contrato): mesma leitura no
+  // prompt do proponente e na validação da reescrita.
+  const restrictions = declaredRestrictionsOf({
+    basePrompt: currentPrompt,
+    scenarios: trainScenarios,
+    labeledScenarios: input.labeledScenarios,
+    contracts: cfg.contracts,
+  });
+  const requests = buildRequests(input, cfg, currentPrompt, clusters, memory, restrictions);
   if (requests.length === 0) {
     putMemory(seed, { ...memory, pending: undefined });
     return drafts;
@@ -458,12 +462,6 @@ async function proposeFailures(input: CandidateSourceInput): Promise<CandidateDr
 
   const draftsOut = [...drafts];
   const pending: FailurePending[] = [];
-  const restrictions = declaredRestrictionsOf({
-    basePrompt: currentPrompt,
-    scenarios: trainScenarios,
-    labeledScenarios: input.labeledScenarios,
-    contracts: cfg.contracts,
-  });
   settled.forEach((result, idx) => {
     const req = requests[idx];
     if (result.status === 'rejected') {

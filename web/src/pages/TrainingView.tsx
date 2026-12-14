@@ -9,6 +9,7 @@ import {
   fetchSession,
   markSessionInterrupted,
   openSessionStream,
+  resumeSession,
   fetchRun,
   getLiveRun,
   subscribeRunLive,
@@ -29,8 +30,10 @@ import {
   holdoutSkipReasonOf,
   reevalRunIdsOf,
   sessionConfirmationText,
+  sessionOutcomeText,
   sessionRecommendationOf,
 } from '../../../src/engine/sessionDecision.js';
+import { sessionResumeRefusal } from '../../../src/engine/sessionResume.js';
 import {
   SmoothTabs,
   SmoothTabsList,
@@ -382,6 +385,12 @@ export function TrainingView() {
   const [cancelRequested, setCancelRequested] = useState(false);
   // IMPL-023: o treino 'running' aberto aqui roda em OUTRA aba (ou sem Web Locks).
   const [ownership, setOwnership] = useState<'elsewhere' | 'unsupported' | null>(null);
+  // D6 — retomada de sessão: teto da continuação (editável), chamada em voo e erro.
+  const [resumeBudget, setResumeBudget] = useState('');
+  const [resuming, setResuming] = useState(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
+  // Re-assina o stream depois de Retomar (a sessão vira 'running' nesta aba).
+  const [sessionEpoch, setSessionEpoch] = useState(0);
 
   // Efeito A: eventos da SESSAO (iteracoes, snapshot, fim).
   useEffect(() => {
@@ -454,7 +463,7 @@ export function TrainingView() {
       cancelled = true;
       close();
     };
-  }, [sessionId]);
+  }, [sessionId, sessionEpoch]);
 
   // Efeito B: assina o run da ITERACAO CORRENTE e dobra os eventos (applyEvent).
   useEffect(() => {
@@ -623,6 +632,11 @@ export function TrainingView() {
   // de `sessions show`/`sessions winner` (empate técnico diz Δ, IC, P e o n
   // sugerido; nunca "vencedor" sem evidência). Só com a sessão encerrada.
   const recommendation = session.status !== 'running' ? sessionRecommendationOf(session) : null;
+  // E1/W2 — resultado da sessão SEM promoção com plano de rigor: "sem ganho
+  // detectável acima de X pp" ou "sem poder para concluir", com o texto que o
+  // motor gravou (`sessionOutcomeText`; a tela não recalcula nada). Ausente em
+  // sessão sem plano/alvo (o texto de `main` continua igual).
+  const outcomeText = session.status !== 'running' ? sessionOutcomeText(session) : undefined;
 
   // IMPL-002: gate de cada rodada — ganho bruto × corrigido × p ajustado (max-T).
   // web-code#18: a run PAGA da re-avaliação limpa fica alcançável pelo link.
@@ -640,6 +654,37 @@ export function TrainingView() {
       ? { text: best.systemPrompt, source: 'champion' as const, label: `Campeão da rodada ${best.iteration + 1}` }
       : { text: session.config.basePrompt ?? '', source: 'base' as const, label: 'Prompt base' };
     downloadScenarioPack(buildScenarioPack({ theme: session.config.theme, prompt, scenarios: packScenarios }));
+  }
+
+  // D6 — a MESMA regra do CLI/MCP (`src/engine/sessionResume.ts`): só sessão
+  // interrompida/cancelada/sem orçamento/com erro, com estado (`session-resume@1`)
+  // e o MESMO contrato de juiz do início. Concluída/antiga não mostra Retomar.
+  const resumable = Boolean(session.resumeState && sessionResumeRefusal(session as never) === null);
+  const cfgBudget = Number((session.config as { budgetUsd?: number }).budgetUsd);
+  const restante = Number.isFinite(cfgBudget)
+    ? Math.max(0, cfgBudget - (session.totalCostUsd ?? 0) - (session.costLedger?.pendingUsd ?? 0))
+    : 0;
+  const budgetDefault = restante > 0 ? restante.toFixed(2) : Number.isFinite(cfgBudget) ? Math.max(cfgBudget, 5).toFixed(2) : '5.00';
+
+  async function retomar() {
+    if (!session || resuming) return;
+    setResuming(true);
+    setResumeError(null);
+    try {
+      const raw = (resumeBudget || budgetDefault).replace(',', '.');
+      const budget = Number(raw);
+      if (!Number.isFinite(budget) || budget <= 0) {
+        throw new Error('Informe o teto da retomada em US$ (maior que zero).');
+      }
+      await resumeSession(session.id, { budgetUsd: budget });
+      setSessionEpoch((n) => n + 1);
+      const s = await fetchSession(session.id).catch(() => null);
+      if (s) setSession(sessionSnapshot(s));
+    } catch (e) {
+      setResumeError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setResuming(false);
+    }
   }
 
   return (
@@ -690,6 +735,24 @@ export function TrainingView() {
             <FileBarChart aria-hidden="true" />
             Relatório de ciclos
           </Button>
+          {resumable && (
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1 text-[12px] text-muted-foreground">
+                Teto US$
+                <Input
+                  aria-label="Teto da retomada (US$)"
+                  className="h-8 w-24"
+                  inputMode="decimal"
+                  value={resumeBudget || budgetDefault}
+                  onChange={(e) => setResumeBudget(e.target.value)}
+                  disabled={resuming}
+                />
+              </label>
+              <Button size="sm" data-testid="session-resume" onClick={() => void retomar()} disabled={resuming}>
+                {resuming ? 'Retomando…' : 'Retomar'}
+              </Button>
+            </div>
+          )}
           {cancellable && (
             <div className="ml-auto">
               <CancelHoldButton
@@ -708,6 +771,11 @@ export function TrainingView() {
       {session.status === 'error' && session.error && (
         <Banner tone="error" className="mt-4">
           <strong>Treino falhou:</strong> {session.error}
+        </Banner>
+      )}
+      {resumeError && (
+        <Banner tone="error" className="mt-4">
+          <strong>Não foi possível retomar:</strong> {resumeError}
         </Banner>
       )}
       <StopBanner
@@ -750,6 +818,11 @@ export function TrainingView() {
       {gates.length > 0 && (
         <Banner tone={session.holdout?.regressed ? 'error' : 'neutral'} className="mt-4">
           {gates.join(' · ')}
+        </Banner>
+      )}
+      {outcomeText && (
+        <Banner tone="neutral" className="mt-4">
+          <strong>Resultado:</strong> <span data-testid="session-outcome">{outcomeText}</span>
         </Banner>
       )}
       {recommendation && (

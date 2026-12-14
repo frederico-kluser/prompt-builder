@@ -3,10 +3,22 @@
 // quais competidores são eliminados (`drop`) dos blocos seguintes.
 //
 // Fonte única: `web/src/engine/blockPolicy.ts` é SHIM (re-export). As tasks E2
-// (gate sequencial) e E6 (compare/vary com parada) registram as políticas reais
-// em `resolveBlockPolicy`; nesta task só existe `single-block`, que preserva o
-// comportamento de `main` byte a byte (um bloco com todas as etapas e nenhum
-// evento novo).
+// (gate sequencial, via o adaptador do trainer) e E6 (compare/vary com parada)
+// registram as políticas reais em `resolveBlockPolicy`; sem config de parada
+// devolve `single-block`, que preserva o comportamento de `main` byte a byte
+// (um bloco com todas as etapas e nenhum evento novo).
+//
+// E6 (`compare`/`vary` com `rigor`/`sampling.looks`): os blocos são as paradas
+// pré-registradas da E2 (`planLooks` + `buildSequentialLayout`), com o mesmo α
+// cumulativo da fronteira conjunta. Em cada parada (não na última), a política
+// encerra quando:
+//   1. o líder se separa de TODOS os rivais (teste pareado bilateral com max-T
+//      entre os rivais, ao α_k da parada — ver `uncertainty.ts`); ou
+//   2. por FUTILIDADE quando o limite superior de 95% do ganho do líder contra
+//      algum rival, projetado para o teto de cenários, fica abaixo do mínimo
+//      detectável no teto (os empatados não podem mais se separar); não gasta α.
+// Sem `rigor` (e sem `looks` explícito) a política é `single-block`, idêntica à
+// de `main`; `rigor: 'rapido'` tem 1 parada e também cai em `single-block`.
 //
 // Os blocos são listas de ÍNDICES de etapa (o `StageSpec` não tem id tipado), e
 // a união dos blocos tem de particionar `0..stageCount-1` exatamente uma vez.
@@ -17,6 +29,17 @@
 // células das etapas seguintes em `StageRecord.skippedContestants[id] =
 // 'eliminated'`; a etapa continua valendo para os demais.
 
+import { GATE_ALPHA } from './bestOfK.js';
+import { buildSequentialLayout, type LookPlan, type LookStop } from './training/sequentialPolicy.js';
+import {
+  SEPARATION_MC_B,
+  SEPARATION_MC_B_MAX,
+  SEPARATION_SEED,
+  analyzeLeaderSeparation,
+  assessSeparationFutility,
+  pickLeaderId,
+} from './uncertainty.js';
+import type { PairScore } from '../stats.js';
 import type { RunConfig, StageRecord, Verdict } from '../types.js';
 
 /** Decisão de uma política depois de um bloco. */
@@ -26,6 +49,12 @@ export interface BlockDecision {
   action: BlockAction;
   /** Ids de competidor que NÃO rodam nos blocos seguintes (eliminação). */
   drop?: string[];
+  /**
+   * E6 — motivo da parada antecipada (auditoria/testes): separação do líder em
+   * relação a todos os rivais, ou futilidade no teto de cenários. O
+   * orquestrador lê só `action`/`drop`; o campo é aditivo.
+   */
+  reason?: 'separation' | 'futility';
 }
 
 /**
@@ -87,13 +116,238 @@ export const singleBlockPolicy: BlockPolicy = {
   afterBlock: () => ({ action: 'continue' }),
 };
 
+// ---------------------------------------------------------------------------
+// E6 — política de parada de compare/vary (rigor → paradas da E2)
+// ---------------------------------------------------------------------------
+
+/** Id da política de parada de compare/vary (blocos = paradas pré-registradas). */
+export const COMPARE_STOP_POLICY_ID = 'compare-separation';
+
+/** Config lida por `compareBlockPolicy` (subconjunto de `RunConfig`). */
+export interface CompareStopConfig {
+  mode?: string;
+  rigor?: RunConfig['rigor'];
+  sampling?: RunConfig['sampling'];
+}
+
+interface CompareStopState {
+  plan: LookPlan;
+  blocks: number[][];
+  stageCount: number;
+}
+
+/** Opções internas (injeção de teste; a config do usuário não expõe). */
+export interface CompareBlockPolicyOptions {
+  /** B do max-T da parada (default: o `mcB` da parada, com teto de 20.000). */
+  separationIterations?: number;
+  /** Seed do max-T da parada (default: fixa, soma o índice da parada). */
+  separationSeed?: number;
+  /** Força o `alphaLast` da futilidade (default: α da última parada do plano). */
+  alphaLast?: number;
+}
+
 /**
- * Política efetiva de uma run. Hoje sempre `single-block`; as tasks E2 e E6
- * registram aqui as políticas novas (por `config.sampling`, `config.rigor` etc.)
- * sem precisar editar o orquestrador.
+ * `true` quando compare/vary pedem paradas: `sampling.looks` explícito (auto ou
+ * lista; `'off'` desliga) ou perfil de rigor confirmatório (`padrao`+). Com
+ * `rigor: 'rapido'` (1 parada) a política é `single-block` — comportamento de
+ * `main` byte a byte. `sampling.looks`/`spending` continuam sendo do treino nos
+ * parsers; em compare/vary as paradas vêm do perfil (`rigor`).
  */
-export function resolveBlockPolicy(_config: RunConfig): BlockPolicy {
-  return singleBlockPolicy;
+export function wantsCompareStops(config: CompareStopConfig): boolean {
+  if (config.mode === 'training') return false;
+  if (config.sampling?.looks !== undefined) return config.sampling.looks !== 'off';
+  return config.rigor !== undefined && config.rigor !== 'rapido';
+}
+
+/** Config de `planLooks` para compare/vary (paradas sobre TODOS os cenários). */
+function compareLooksConfig(config: CompareStopConfig): {
+  sampling: { looks: NonNullable<RunConfig['sampling']>['looks']; spending: 'obf' | 'pocock' };
+  rigor?: RunConfig['rigor'];
+} {
+  const explicit = config.sampling?.looks;
+  const looks = explicit !== undefined ? explicit : 'auto';
+  const spending = config.sampling?.spending === 'pocock' ? 'pocock' : 'obf';
+  return {
+    sampling: { looks, spending },
+    ...(config.rigor !== undefined ? { rigor: config.rigor } : {}),
+  };
+}
+
+/** Competidores ativos (não eliminados) que aparecem na evidência do bloco. */
+function activeContestantIds(evidence: BlockEvidence): string[] {
+  const out: string[] = [];
+  const add = (id: unknown): void => {
+    if (typeof id === 'string' && id.length > 0 && !out.includes(id)) out.push(id);
+  };
+  for (const id of Object.keys(evidence.scoreByContestant ?? {})) add(id);
+  for (const byId of Object.values(evidence.scoreByScenario ?? {})) {
+    for (const id of Object.keys(byId ?? {})) add(id);
+  }
+  // Competidor sem veredito também é ativo: se não aparece na nota, não pode ser
+  // ignorado na decisão de "separado de todos" (ficaria um rival invisível).
+  for (const st of evidence.stages ?? []) {
+    for (const r of st.responses ?? []) add((r as { contestantId?: unknown }).contestantId);
+  }
+  const eliminados = new Set(evidence.eliminatedContestantIds ?? []);
+  return out.filter((id) => !eliminados.has(id));
+}
+
+/** Cenários (etapas completas) alinhados: nota 0..1 por competidor; ausente = null. */
+function blockScoresById(
+  evidence: BlockEvidence,
+  ids: readonly string[],
+): { scenarioIndices: number[]; scoresById: Record<string, PairScore[]> } {
+  const scenarioIndices = [...evidence.completedStages].sort((a, b) => a - b);
+  const scoresById: Record<string, PairScore[]> = {};
+  for (const id of ids) {
+    scoresById[id] = scenarioIndices.map((idx) => evidence.scoreByScenario[idx]?.[id] ?? null);
+  }
+  return { scenarioIndices, scoresById };
+}
+
+/** α da última parada (o teste do teto de cenários); sem parada, α = 0,05. */
+function lastStopAlpha(stops: readonly LookStop[]): number {
+  for (let i = stops.length - 1; i >= 0; i -= 1) {
+    const a = stops[i]?.alpha;
+    if (typeof a === 'number' && a > 0) return a;
+  }
+  return GATE_ALPHA;
+}
+
+/**
+ * Cenários restantes até o teto: etapas dos blocos depois do atual que AINDA
+ * podem ser avaliadas (exclui etapa já com erro/incomplete/early-stop/julgada).
+ */
+function remainingScenarios(
+  state: CompareStopState | null,
+  evidence: BlockEvidence,
+  stageCount: number,
+): number {
+  const byIndex = new Map<number, BlockStageLike>();
+  for (const st of evidence.stages ?? []) byIndex.set(st.index, st);
+  let indices: number[] = [];
+  if (state) {
+    for (let bi = evidence.blockIndex + 1; bi < state.blocks.length; bi += 1) {
+      indices.push(...(state.blocks[bi] ?? []));
+    }
+  } else {
+    const last = Math.max(
+      ...(evidence.blockStages ?? []),
+      ...(evidence.completedStages ?? []),
+      -1,
+    );
+    for (let i = last + 1; i < stageCount; i += 1) indices.push(i);
+  }
+  let n = 0;
+  for (const idx of indices) {
+    const st = byIndex.get(idx);
+    if (!st) {
+      n += 1;
+      continue;
+    }
+    if (st.error || st.incomplete || st.skipped || st.judge) continue;
+    n += 1;
+  }
+  return n;
+}
+
+/**
+ * Decisão de UMA parada de compare/vary. Devolve `continue` no último bloco
+ * (a run termina naturalmente; nada a pular e o record não ganha
+ * `stoppedAfterBlock`); nos blocos intermediários, `stop` com `reason`.
+ */
+export function decideCompareStop(
+  evidence: BlockEvidence,
+  state: CompareStopState | null,
+  stageCount: number,
+  opts: CompareBlockPolicyOptions = {},
+): BlockDecision {
+  if (evidence.blockIndex >= evidence.blocksTotal - 1) return { action: 'continue' };
+  const stops = state?.plan.stops ?? [];
+  const stop = stops[evidence.blockIndex];
+  const ids = activeContestantIds(evidence);
+  if (ids.length === 0) return { action: 'continue' };
+  const { scoresById } = blockScoresById(evidence, ids);
+  const leaderId = pickLeaderId(ids, scoresById);
+  if (leaderId === null) return { action: 'continue' };
+  const rivals = ids.filter((id) => id !== leaderId);
+  if (rivals.length === 0) return { action: 'continue' };
+
+  // 1) SEPARAÇÃO DO LÍDER — teste pareado bilateral com max-T entre os rivais,
+  // ao α_k pré-registrado da parada. Parada "só futilidade" (α_k inalcançável
+  // com o B máximo) não tenta rejeitar.
+  if (!stop?.futilityOnly) {
+    const suggested = stop?.mcB && stop.mcB > 0 ? stop.mcB : SEPARATION_MC_B;
+    const iterations = Math.min(SEPARATION_MC_B_MAX, Math.max(SEPARATION_MC_B, suggested));
+    const sep = analyzeLeaderSeparation({
+      ids,
+      scoresById,
+      leaderId,
+      alpha: stop?.alpha ?? GATE_ALPHA,
+      iterations: opts.separationIterations ?? iterations,
+      seed: opts.separationSeed ?? SEPARATION_SEED + (stop?.index ?? evidence.blockIndex),
+    });
+    if (sep.separated) return { action: 'stop', reason: 'separation' };
+  }
+
+  // 2) FUTILIDADE — o limite superior de 95% do ganho do líder contra algum
+  // rival, projetado para o teto de cenários, fica abaixo do mínimo detectável
+  // no teto: os empatados não podem mais se separar (não gasta α).
+  const futureScenarios = remainingScenarios(state, evidence, stageCount);
+  const alphaLast = opts.alphaLast ?? lastStopAlpha(stops);
+  const fut = assessSeparationFutility({
+    scoresById,
+    leaderId,
+    rivalIds: rivals,
+    futureScenarios,
+    alphaLast,
+  });
+  if (fut.futile) return { action: 'stop', reason: 'futility' };
+  return { action: 'continue' };
+}
+
+/**
+ * Política de compare/vary com paradas da E2. `plan(stageCount)` resolve as
+ * paradas sobre TODOS os cenários (compare/vary não têm holdout) e guarda o
+ * plano para `afterBlock`; plano inválido é erro claro (nunca roda pela metade).
+ */
+export function compareBlockPolicy(
+  config: CompareStopConfig,
+  opts: CompareBlockPolicyOptions = {},
+): BlockPolicy {
+  const looksCfg = compareLooksConfig(config);
+  let state: CompareStopState | null = null;
+  return {
+    id: COMPARE_STOP_POLICY_ID,
+    plan(stageCount: number): number[][] {
+      if (!Number.isInteger(stageCount) || stageCount < 0) return [];
+      if (stageCount === 0) {
+        state = null;
+        return [];
+      }
+      const layout = buildSequentialLayout(stageCount, 1, looksCfg);
+      if (layout.plan.issues.length > 0) {
+        throw new Error(`sampling.looks inválido: ${layout.plan.issues.join('; ')}`);
+      }
+      state = { plan: layout.plan, blocks: layout.blocks.map((b) => [...b]), stageCount };
+      return state.blocks.map((b) => [...b]);
+    },
+    afterBlock(evidence: BlockEvidence): BlockDecision {
+      return decideCompareStop(evidence, state, state?.stageCount ?? evidence.stages.length, opts);
+    },
+  };
+}
+
+/**
+ * Política efetiva de uma run:
+ *   • treino: `single-block` (o trainer injeta a política de seleção da E2/F4);
+ *   • compare/vary com `rigor` confirmatório ou `sampling.looks` explícito:
+ *     `compare-separation` (paradas da E2 + separação/futilidade);
+ *   • demais casos: `single-block` (comportamento de `main` byte a byte).
+ */
+export function resolveBlockPolicy(config: RunConfig): BlockPolicy {
+  if (!wantsCompareStops(config)) return singleBlockPolicy;
+  return compareBlockPolicy(config);
 }
 
 /**
@@ -210,12 +464,16 @@ export function buildBlockEvidence(input: BlockEvidenceInput): BlockEvidence {
 
   for (const st of completas) {
     const base = st.referenceJudge?.verdictByContestant ?? st.judge?.verdictByContestant ?? {};
+    // E4 — cenário com repetições (train/vary): a NOTA é a média das reps; o
+    // veredito categórico segue no `verdictByScenario` só como diagnóstico.
+    const medias = st.referenceJudge?.meanScoreByContestant ?? st.judge?.meanScoreByContestant ?? {};
     const vereditos: Record<string, Verdict> = {};
     const notas: Record<string, number> = {};
     for (const [id, v] of Object.entries(base)) {
       if (!conhecidos.has(id)) continue;
       vereditos[id] = v;
-      const nota = verdictScore(v);
+      const media = medias[id];
+      const nota = typeof media === 'number' && Number.isFinite(media) ? media : verdictScore(v);
       notas[id] = nota;
       somaPorCompetidor[id] = (somaPorCompetidor[id] ?? 0) + nota;
       contagemPorCompetidor[id] = (contagemPorCompetidor[id] ?? 0) + 1;

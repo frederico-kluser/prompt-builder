@@ -54,3 +54,8 @@ as variantes são exatamente as que você escreveu:
 ```bash
 prompt-builder runs winner <runId> --prompt-only > melhor.md
 ```
+
+Com `rigor`, `vary` ganha as paradas da E2 e `runs show` mostra IC95, grupo de
+empate e `P(melhor)` como no `compare`; `sampling.repeats` faz cada cenário
+responder m vezes; `sampling.estimator: "ppi"` usa ouro parcial (`docs
+uncertainty`, `docs rigor`, `docs ppi`).

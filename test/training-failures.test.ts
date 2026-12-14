@@ -32,8 +32,10 @@ vi.mock('../src/storage.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../src/storage.js')>();
   return {
     ...actual,
+    // Guarda a REFERÊNCIA: `loadRun` só é chamado depois que a sessão termina,
+    // quando o record da run já está final; clonar a cada save custava caro.
     saveRun: async (run: { id: string }) => {
-      runStore.set(run.id, JSON.parse(JSON.stringify(run)));
+      runStore.set(run.id, run);
     },
     saveSession: async () => undefined,
     loadRun: async (id: string) => (runStore.get(id) as never) ?? null,
@@ -41,7 +43,9 @@ vi.mock('../src/storage.js', async (importOriginal) => {
 });
 
 import { BudgetLedger, isBudgetSignal, isControlSignal } from '../src/budget.js';
-import { createGateway, type FetchLike, type OpenRouterGateway } from '../src/openrouter.js';
+import { createGateway, type ChatCompletionParams, type FetchLike, type OpenRouterGateway } from '../src/openrouter.js';
+import { roleTimeoutMs } from '../src/roleLimits.js';
+import { MAX_TOKENS_REWRITER } from '../src/engine/callCaps.js';
 import { noSleep } from './fakeOpenRouter.js';
 import {
   contestantsFromDrafts,
@@ -60,7 +64,6 @@ import {
   resetFailureLessonMemory,
 } from '../src/engine/training/sources/failures.js';
 import {
-  emptyLessonMemory,
   type FailureRunLike,
   type FailureStageLike,
   type LessonMemoryState,
@@ -235,8 +238,9 @@ describe('P2 — registro da fonte e posse do controle', () => {
     expect(failuresOwnsControl(configDe(['techniques', 'failures']))).toBe(false);
     expect(failuresOwnsControl(configDe(['demos', 'failures']))).toBe(false);
     expect(failuresOwnsControl(configDe(['techniques']))).toBe(false);
-    // Sem lista explícita (seletor/injeção): assume a régua.
-    expect(failuresOwnsControl({ candidates: undefined })).toBe(true);
+    // Sem lista explícita (seletor de perfil): quem assume a régua é a `demos`
+    // (convenção da P1); `failures` não tem seletor de perfil.
+    expect(failuresOwnsControl({ candidates: undefined })).toBe(false);
   });
 
   it('emite `original`/`carry` (com `source: ""`, sem candidateSource) só quando é dona da régua', async () => {
@@ -645,7 +649,9 @@ describe('P2 — cenário 3: memória de lições com contadores', () => {
     );
     mem = failureLessonMemoryOf(seed)!;
     expect(mem.lessons['par:B → C']).toMatchObject({ helped: 1, hurt: 1 });
-    expect(mem.lessons['par:A → B']).toMatchObject({ helped: 0, hurt: 2 });
+    // A→B já estava negativa e não entrou no dossiê da iteração 2 (nem no amplo):
+    // não é testada de novo, logo o contador dela NÃO sobe.
+    expect(mem.lessons['par:A → B']).toMatchObject({ helped: 0, hurt: 1 });
   });
 
   it('gate que não promove ninguém credita `atrapalhou` em todas as lições testadas; nova descoberta não zera contador', async () => {
@@ -752,6 +758,167 @@ describe('P2 — contaminação: texto de caso copiado para o prompt é retido p
 });
 
 // ===========================================================================
+// 7b. Papel `rewriter`, timeout de roleTimeoutMs e guardas do dossiê na fonte
+// ===========================================================================
+
+describe('P2 — proponente no papel `rewriter`, com timeout de roleTimeoutMs', () => {
+  it('envia role rewriter, modelo do otimizador, maxTokens do reescritor, timeout do papel e ctx', async () => {
+    const llm = createFailuresBankLlm({ seed: 'papel', effectPp: 0 });
+    const real = gatewayDe(llm);
+    const captured: ChatCompletionParams[] = [];
+    // Espião no gateway INJETADO (a fonte chama `input.gateway.chatCompletion`).
+    const spy = {
+      chatCompletion: (params: ChatCompletionParams) => {
+        captured.push(params);
+        return real.chatCompletion(params);
+      },
+    } as unknown as OpenRouterGateway;
+    const { run, specs } = runTrintaFalhas();
+    await failuresSource.propose(
+      inputDe(llm, {
+        seed: 501,
+        slots: 2,
+        gateway: spy,
+        config: configDe(['techniques', 'failures'], { timeoutMs: 5_000 }),
+        previousRun: run as unknown as RunRecord,
+        trainScenarios: specs,
+      }),
+    );
+    expect(captured).toHaveLength(2);
+    for (const p of captured) {
+      expect(p.role).toBe('rewriter');
+      expect(p.modelId).toBe('fake/opt');
+      expect(p.maxTokens).toBe(MAX_TOKENS_REWRITER);
+      // `config.timeoutMs=5000` não encurta o piso do papel (180 s).
+      expect(p.timeoutMs).toBe(roleTimeoutMs('rewriter', 5_000));
+      expect(p.timeoutMs).toBe(180_000);
+      expect(p.messages[0]?.role).toBe('system');
+      expect(p.messages[1]?.role).toBe('user');
+    }
+    // reasoning.rewriter = 'off' ⇒ piso de 120 s e degrau repassado ao corpo.
+    const llm2 = createFailuresBankLlm({ seed: 'papel2', effectPp: 0 });
+    const real2 = gatewayDe(llm2);
+    const captured2: ChatCompletionParams[] = [];
+    const spy2 = {
+      chatCompletion: (params: ChatCompletionParams) => {
+        captured2.push(params);
+        return real2.chatCompletion(params);
+      },
+    } as unknown as OpenRouterGateway;
+    await failuresSource.propose(
+      inputDe(llm2, {
+        seed: 502,
+        slots: 1,
+        gateway: spy2,
+        config: configDe(['techniques', 'failures'], { timeoutMs: 5_000, reasoning: { rewriter: 'off' } }),
+        previousRun: run as unknown as RunRecord,
+        trainScenarios: specs,
+      }),
+    );
+    expect(captured2).toHaveLength(1);
+    expect(captured2[0].reasoningLevel).toBe('off');
+    expect(captured2[0].timeoutMs).toBe(roleTimeoutMs('rewriter', 5_000, 'off'));
+    expect(captured2[0].timeoutMs).toBe(120_000);
+    // `ctx.signal` e `ctx.sink` são repassados (cancelamento e custo no ponto único).
+    const ac = new AbortController();
+    const ledger = new BudgetLedger();
+    const llm3 = createFailuresBankLlm({ seed: 'papel3', effectPp: 0 });
+    const real3 = gatewayDe(llm3);
+    const captured3: ChatCompletionParams[] = [];
+    const spy3 = {
+      chatCompletion: (params: ChatCompletionParams) => {
+        captured3.push(params);
+        return real3.chatCompletion(params);
+      },
+    } as unknown as OpenRouterGateway;
+    await failuresSource.propose(
+      inputDe(llm3, {
+        seed: 503,
+        slots: 1,
+        gateway: spy3,
+        ctx: { signal: ac.signal, sink: ledger },
+        previousRun: run as unknown as RunRecord,
+        trainScenarios: specs,
+      }),
+    );
+    expect(captured3[0].signal).toBe(ac.signal);
+    expect(captured3[0].sink).toBe(ledger);
+    expect(ledger.byRole.rewriter.calls).toBe(1);
+  });
+});
+
+describe('P2 — guardas do dossiê na fonte: GEPA só no amplo, gabarito atrás da flag, teto de tokens', () => {
+  it('lições GEPA vão só para o amplo; `lessonsIncludeReference` controla o `<gabarito>`; `maxLessonTokens` limita o material', async () => {
+    const llm = createFailuresBankLlm({ seed: 'guardas', effectPp: 0 });
+    const { run, specs } = runTrintaFalhas();
+    const runRef: FailureRunLike = {
+      stages: run.stages.map((st) => ({
+        ...st,
+        spec: { ...(st.spec as StageSpec), reference: 'GABARITO-P2-SECRETO' },
+      })),
+    };
+    // lessonsIncludeReference default (false): gabarito fica de fora; GEPA só no amplo.
+    await failuresSource.propose(
+      inputDe(llm, {
+        seed: 601,
+        slots: 3,
+        lessons: 'LIÇÃO-GEPA-DA-ITERACAO',
+        previousRun: runRef as unknown as RunRecord,
+        trainScenarios: specs,
+      }),
+    );
+    const users = llm.proponentUsers();
+    expect(users).toHaveLength(3);
+    expect(users[0]).not.toContain('LIÇÃO-GEPA-DA-ITERACAO');
+    expect(users[1]).not.toContain('LIÇÃO-GEPA-DA-ITERACAO');
+    expect(users[2]).toContain('LIÇÃO-GEPA-DA-ITERACAO');
+    for (const u of users) {
+      expect(u).not.toContain('GABARITO-P2-SECRETO');
+      expect(u).toContain('<esperado>'); // o `expected` é a definição da falha: sempre presente
+    }
+    // lessonsIncludeReference = true: o gabarito entra nos casos.
+    const llm2 = createFailuresBankLlm({ seed: 'guardas2', effectPp: 0 });
+    await failuresSource.propose(
+      inputDe(llm2, {
+        seed: 602,
+        slots: 3,
+        config: configDe(['techniques', 'failures'], { lessonsIncludeReference: true }),
+        previousRun: runRef as unknown as RunRecord,
+        trainScenarios: specs,
+      }),
+    );
+    expect(llm2.proponentUsers().every((u) => u.includes('<gabarito>GABARITO-P2-SECRETO</gabarito>'))).toBe(true);
+    // maxLessonTokens: textos gigantes são truncados no teto do dossiê (200 tokens = 800 chars).
+    const gigante = 'Z'.repeat(4000);
+    const runGigante: FailureRunLike = {
+      stages: run.stages.map((st) => ({
+        ...st,
+        responses: [{ contestantId: 'original', text: gigante, status: 'ok' }],
+        referenceJudge: {
+          ...(st.referenceJudge ?? {}),
+          explanationByContestant: { original: gigante },
+        },
+      })),
+    };
+    const llm3 = createFailuresBankLlm({ seed: 'guardas3', effectPp: 0 });
+    await failuresSource.propose(
+      inputDe(llm3, {
+        seed: 603,
+        slots: 3,
+        config: configDe(['techniques', 'failures'], { maxLessonTokens: 200 }),
+        previousRun: runGigante as unknown as RunRecord,
+        trainScenarios: specs,
+      }),
+    );
+    for (const u of llm3.proponentUsers()) {
+      expect(u).not.toContain(gigante);
+      // Base + instruções + material limitado a 800 chars: o prompt não estoura.
+      expect(u.length).toBeLessThan(4_000);
+    }
+  });
+});
+
+// ===========================================================================
 // 8. BudgetExceeded no proponente sobe como controle
 // ===========================================================================
 
@@ -827,7 +994,6 @@ describe('P2 — banco do otimizador com efeito de grupo (números gravados)', (
   let ms = 0;
 
   beforeAll(async () => {
-    baseline = JSON.parse(readFileSync(BASELINE_PATH, 'utf8')) as BaselineDoc;
     const t0 = performance.now();
     bench = await runFailuresBench({ sessions: SESSIONS, h0Sessions: H0_SESSIONS });
     ms = performance.now() - t0;
@@ -838,6 +1004,7 @@ describe('P2 — banco do otimizador com efeito de grupo (números gravados)', (
       atual.falhas = bench;
       writeFileSync(BASELINE_PATH, `${JSON.stringify(atual, null, 2)}\n`);
     }
+    baseline = JSON.parse(readFileSync(BASELINE_PATH, 'utf8')) as BaselineDoc;
   }, 180_000);
 
   it('roda a grade em tempo razoável e é determinístico (mesma seed ⇒ mesmo JSON)', () => {

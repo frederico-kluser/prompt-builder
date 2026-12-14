@@ -7,8 +7,8 @@
 // `exemplos` em `test/fixtures/optimizer-bench-baseline.json` (preservando
 // `celulas`/`reduzido`/`falhas` de outras tasks).
 //
-//   npx tsx scripts/demos-bench.ts                      # grade completa (100/célula) + grava o fixture
-//   npx tsx scripts/demos-bench.ts --sessions 10        # grade reduzida (não grava)
+//   npx tsx scripts/demos-bench.ts                      # grade completa (200/célula) + grava o fixture
+//   npx tsx scripts/demos-bench.ts --sessions 4         # grade reduzida (não grava)
 //   npx tsx scripts/demos-bench.ts --only demos-n50-e20 # uma célula (diagnóstico)
 //   npx tsx scripts/demos-bench.ts --no-write           # não grava o fixture
 //
@@ -18,7 +18,8 @@
 //
 // Células em paralelo (um processo filho por célula, como o `optimizer:bench`):
 // a sessão `demos` gasta ~6 candidatos × 35 cenários × 2 iterações; rodar as 4
-// células em paralelo levou a grade completa para ~2–3 min nesta máquina.
+// células em paralelo levou a grade completa (200/célula) para ~5,5 min nesta
+// máquina.
 
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -58,7 +59,7 @@ function parseOnly(raw: string | undefined): DemosBenchCell[] | undefined {
 }
 
 function table(cells: readonly DemosBenchCellMetrics[]): string {
-  const head = 'célula             sessões  descoberta  prom.falsa  chamadas  competidor  iterações';
+    const head = 'célula             sessões  descoberta  prom.falsa  chamadas  competidor  iterações';
   const lines = [head, '-'.repeat(head.length)];
   for (const c of cells) {
     lines.push(
@@ -193,6 +194,9 @@ async function main(): Promise<number> {
 
   const only = parseOnly(values.only);
   const cells = only ?? demosBenchGrid();
+  if (values['write-baseline'] && cells.length !== demosBenchGrid().length) {
+    throw new Error('--write-baseline exige a grade completa (sem --only)');
+  }
   const isFullGrade =
     !only &&
     sessions === DEMOS_BENCH_FULL_SESSIONS &&

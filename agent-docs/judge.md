@@ -25,8 +25,9 @@ Regras:
 
 - O campo `spec` **não** carrega bandas nem modelo: `model`, `autoBand` e
   `hitlBand` continuam em `judging.decision` (a política de bandas calibradas é
-  da J7). `decisionModelId`/`autoBand`/`hitlBand`/`rubricQuestions` seguem
-  valendo exatamente como antes.
+  da J7 — ver `docs judge-policy`; a sombra é `docs judge-audit`).
+  `decisionModelId`/`autoBand`/`hitlBand`/`rubricQuestions` seguem valendo
+  exatamente como antes.
 - `{ "path": "…" }` é lido pelo CLI e substituído pelo objeto validado antes do
   parse. A SPA e a API HTTP **não leem arquivo**: aceitam o objeto inline (a
   SPA avisa e descarta `{ path }` no import).
@@ -60,8 +61,8 @@ segundo formato de pergunta.
 | `id` | sim | id estável (`builtin@1`, `minha-spec@1`, …); letras, dígitos, `_`, `.`, `@`, `-` |
 | `contractText` | sim | texto da escala de veredito; entra no hash do contrato |
 | `stateView` | sim | projeção do estado do veredito (`{ fields: [{ from, as, maxChars?, untrusted? }] }`) |
-| `verdict.form` | sim | forma de derivação; hoje só `choice-keymap` (as formas `binary-pair` e `score-levels` entram na J4) |
-| `verdict.questions[]` | sim | perguntas (cada uma `JevQuestionSpec` com `id`); em `choice-keymap`, exatamente 1 `choice` |
+| `verdict.form` | sim | forma de derivação: `choice-keymap` (a da `builtin@1`), `binary-pair` (H6) ou `score-levels` (H9) — ver abaixo |
+| `verdict.questions[]` | sim | perguntas (cada uma `JevQuestionSpec` com `id`): `choice-keymap` = 1 `choice`; `binary-pair` = 2 `noul`; `score-levels` = 1 `score` de 3 níveis |
 | `criteria.enabled` | sim | liga/desliga o checklist da rubrica (ver precedência acima) |
 | `criteria.max` | sim | máximo de critérios decompostos (0–24; `builtin@1` usa 6) |
 | `criteria.qidPrefix` | sim | prefixo do id gerado (`criterio_` → `criterio_1`, `criterio_2`, …) |
@@ -90,6 +91,22 @@ motor continua trabalhando com o veredito interno. Regras:
   probabilidades. As probabilidades são remapeadas para o veredito interno no
   motivo/diagnóstico; `confidence` (ou pTop, sem ele) decide a banda.
 
+### Formas `binary-pair` e `score-levels` (J4)
+
+As duas formas alternativas mudam a pergunta, não o veredito interno (que
+continua `resolve`/`parcial`/`nao`):
+
+| Forma | Perguntas | Derivação | Confiança da banda |
+|---|---|---|---|
+| `binary-pair` (H6) | exatamente 2 `noul`, nesta ordem: "alcança plenamente o resultado?" e "acerta o essencial?" | (sim, sim) = `resolve`; (não, sim) = `parcial`; (não, não) = `nao`; **(sim, não) é inconsistência e ESCALA** (`escalate`, sem veredito inventado) | a **menor** das duas certezas (`p` da resposta declarada de cada `noul`) |
+| `score-levels` (H9) | exatamente 1 `score` de 3 níveis (`0` = `nao`, `1` = `parcial`, `2` = `resolve`) | nível declarado (`level` do LLM; senão o argmax das probabilidades; senão o `score` arredondado) | `confidence` da API ou pTop (máx. das probabilidades de nível) |
+
+`choice-keymap` segue sendo a forma da `builtin@1` e a única com `keyMap` de
+opções. A validação recusa quantidade/tipo de pergunta incompatíveis com a
+forma (ex.: `binary-pair` com 3 perguntas ou com `choice`) citando o caminho do
+campo. As specs candidatas H1–H9 de `test/fixtures/judge-specs/` são exemplos
+dessas formas.
+
 Exemplo de spec própria (arquivo `minha-spec.json`), com chaves renomeadas:
 
 ```json snippet
@@ -97,60 +114,39 @@ Exemplo de spec própria (arquivo `minha-spec.json`), com chaves renomeadas:
   "format": "judge-spec@1",
   "id": "minha-spec@1",
   "contractText": "Escala: resolve = atende plenamente; parcial = atende em parte; nao = não atende.",
-  "stateView": {
-    "fields": [
-      { "from": "tarefa", "as": "tarefa" },
-      { "from": "contexto", "as": "contexto" },
-      { "from": "rubrica", "as": "rubrica" },
-      { "from": "referencia", "as": "referencia" },
-      { "from": "resposta_candidato", "as": "resposta_candidato", "untrusted": true }
-    ]
-  },
-  "verdict": {
-    "form": "choice-keymap",
-    "questions": [
-      {
-        "id": "verdict",
-        "type": "choice",
-        "instructions": "{{contract}} Decida o veredito da RESPOSTA CANDIDATA.",
-        "criteria": {
-          "atende_plenamente": { "what": "Alcança plenamente o resultado." },
-          "atende_em_parte": { "what": "Acerta o essencial, falta parte." },
-          "nao_atende": { "what": "Erra o ponto central ou não responde." }
-        },
-        "keyMap": {
-          "atende_plenamente": "resolve",
-          "atende_em_parte": "parcial",
-          "nao_atende": "nao"
-        }
-      }
-    ]
-  },
+  "stateView": { "fields": [
+    { "from": "tarefa", "as": "tarefa" }, { "from": "contexto", "as": "contexto" },
+    { "from": "rubrica", "as": "rubrica" }, { "from": "referencia", "as": "referencia" },
+    { "from": "resposta_candidato", "as": "resposta_candidato", "untrusted": true }
+  ] },
+  "verdict": { "form": "choice-keymap", "questions": [{
+    "id": "verdict", "type": "choice",
+    "instructions": "{{contract}} Decida o veredito da RESPOSTA CANDIDATA.",
+    "criteria": {
+      "atende_plenamente": { "what": "Alcança plenamente o resultado." },
+      "atende_em_parte": { "what": "Acerta o essencial, falta parte." },
+      "nao_atende": { "what": "Erra o ponto central ou não responde." }
+    },
+    "keyMap": { "atende_plenamente": "resolve", "atende_em_parte": "parcial", "nao_atende": "nao" }
+  }] },
   "criteria": {
-    "enabled": true,
-    "max": 6,
-    "qidPrefix": "criterio_",
+    "enabled": true, "max": 6, "qidPrefix": "criterio_",
     "instructions": "Critério {{i}} da rubrica: \"{{item}}\". A resposta satisfaz este critério?",
     "labels": { "true": "Satisfaz.", "false": "Não satisfaz." }
   },
   "duel": {
     "question": {
-      "id": "vencedor",
-      "type": "choice",
+      "id": "vencedor", "type": "choice",
       "instructions": "Qual resposta é MELHOR para a tarefa?",
       "criteria": { "a_melhor": "A é melhor.", "b_melhor": "B é melhor.", "empate": "Empate." },
       "keyMap": { "a_melhor": "A", "b_melhor": "B", "empate": "tie" }
     },
-    "stateView": {
-      "fields": [
-        { "from": "tarefa", "as": "tarefa" },
-        { "from": "contexto", "as": "contexto" },
-        { "from": "rubrica", "as": "rubrica" },
-        { "from": "referencia", "as": "referencia" },
-        { "from": "resposta_a", "as": "resposta_a", "untrusted": true },
-        { "from": "resposta_b", "as": "resposta_b", "untrusted": true }
-      ]
-    }
+    "stateView": { "fields": [
+      { "from": "tarefa", "as": "tarefa" }, { "from": "contexto", "as": "contexto" },
+      { "from": "rubrica", "as": "rubrica" }, { "from": "referencia", "as": "referencia" },
+      { "from": "resposta_a", "as": "resposta_a", "untrusted": true },
+      { "from": "resposta_b", "as": "resposta_b", "untrusted": true }
+    ] }
   }
 }
 ```
@@ -204,6 +200,7 @@ listwise (etapas sem gabarito) usa a mesma spec de veredito do pointwise.
 prompt-builder judge spec show --id builtin@1
 prompt-builder judge spec export --id builtin@1 -o spec.json
 prompt-builder judge spec validate spec.json
+prompt-builder judge spec derive --from builtin@1 --apply rename_key,untrusted_guard -o spec.json
 ```
 
 - `show [--id]`: imprime a definição embutida (default `builtin@1`) e o hash;
@@ -217,10 +214,26 @@ prompt-builder judge spec validate spec.json
   keyMap: "resolve" aparece 2 vezes`; `criteria.instructions` sem `{{item}}`;
   `duel.question.keyMap` sem `A`/`B`/`tie`; `id` de `builtin@1` com conteúdo
   alterado.
+- `derive --from <id|arquivo> --apply <lista> [--params <arq>] [--id <id>] [-o <arq>]`:
+  gera uma spec **candidata** compondo transformações puras (sem rede/LLM, nada
+  gasto): `rename_key` (H1), `untrusted_guard` (H2), `option_order` (H3),
+  `translate_spec` (H4), `split_binary` (H6), `project_state` (H7),
+  `add_examples` (H8) e `as_score` (H9); H5 é `criteria.enabled: false` (não é
+  transformação). `--params` é um JSON por transformação (com uma só, pode ser o
+  bloco dela); em `add_examples`, `bank` lê só o `cases.jsonl` do banco (o split
+  `train`; `injection.jsonl` nunca). `--id` define o id da derivada (default
+  `<origem>.<transformações>`); o resultado é validado antes de gravar. Saída:
+  `{ from, applied, changedTransforms, changes[], id, format, hash, spec }`
+  (`hash` = `hashJudgeSpec`). Transformação desconhecida/`--apply` vazio/`--params`
+  inválido = exit 2; spec derivada inválida = exit 3; não reescreve a origem.
 - Erros de uso (id embutido desconhecido, arquivo ausente no `validate`) saem
   com 2; spec inválida/JSON inválido/campo inválido de config saem com 3
   (`judge_spec.invalid`, `judge_spec.invalid_json`, `judge_spec.not_found`).
   `--json` traz `error.details.issues` com todos os caminhos.
+
+O banco do juiz e o ajuste de bandas não ficam em `judge spec`: `judge bench
+build|run|show` está em `docs calibration`; `judge bench fit` e
+`judging.decision.policy`, em `docs judge-policy`.
 
 ## Exemplo completo (arena-config, validado por `config validate`)
 
@@ -239,99 +252,40 @@ prompt-builder judge spec validate spec.json
     "engine": "decision",
     "decision": {
       "model": "liquid/d1.3-ultra",
-      "spec": {
-        "format": "judge-spec@1",
-        "id": "minha-spec@1",
-        "contractText": "Escala: resolve = atende plenamente; parcial = atende em parte; nao = não atende.",
-        "stateView": {
-          "fields": [
-            { "from": "tarefa", "as": "tarefa" },
-            { "from": "contexto", "as": "contexto" },
-            { "from": "rubrica", "as": "rubrica" },
-            { "from": "referencia", "as": "referencia" },
-            { "from": "resposta_candidato", "as": "resposta_candidato", "untrusted": true }
-          ]
-        },
-        "verdict": {
-          "form": "choice-keymap",
-          "questions": [
-            {
-              "id": "verdict",
-              "type": "choice",
-              "instructions": "{{contract}} Decida o veredito da RESPOSTA CANDIDATA.",
-              "criteria": {
-                "atende_plenamente": "Alcança plenamente o resultado.",
-                "atende_em_parte": "Acerta o essencial, falta parte.",
-                "nao_atende": "Erra o ponto central ou não responde."
-              },
-              "keyMap": {
-                "atende_plenamente": "resolve",
-                "atende_em_parte": "parcial",
-                "nao_atende": "nao"
-              }
-            }
-          ]
-        },
-        "criteria": {
-          "enabled": true,
-          "max": 6,
-          "qidPrefix": "criterio_",
-          "instructions": "Critério {{i}} da rubrica: \"{{item}}\". A resposta satisfaz este critério?",
-          "labels": { "true": "Satisfaz.", "false": "Não satisfaz." }
-        },
-        "duel": {
-          "question": {
-            "id": "vencedor",
-            "type": "choice",
-            "instructions": "Qual resposta é MELHOR para a tarefa?",
-            "criteria": { "a_melhor": "A é melhor.", "b_melhor": "B é melhor.", "empate": "Empate." },
-            "keyMap": { "a_melhor": "A", "b_melhor": "B", "empate": "tie" }
-          },
-          "stateView": {
-            "fields": [
-              { "from": "tarefa", "as": "tarefa" },
-              { "from": "contexto", "as": "contexto" },
-              { "from": "resposta_a", "as": "resposta_a", "untrusted": true },
-              { "from": "resposta_b", "as": "resposta_b", "untrusted": true }
-            ]
-          }
-        }
-      }
+      "spec": "builtin@1",
+      "shadow": "judge-only",
+      "shadowRate": 0.25
     }
   }
 }
 ```
 
-Para usar a spec acima de um arquivo em vez de inline, troque `"spec": { … }`
-por `"spec": { "path": "minha-spec.json" }` (caminho relativo ao próprio
-arena-config) e rode `prompt-builder compare --config arena.json --budget 0.5`:
-o CLI lê e valida o arquivo antes do parse. O mesmo arquivo pode ir por
-`--judge-spec minha-spec.json`.
+Para usar uma spec própria, troque `"spec": "builtin@1"` pelo objeto inline da
+seção "O formato `judge-spec@1`", por `{ "path": "minha-spec.json" }` (relativo ao
+arena-config; o CLI lê e valida antes do parse) ou pela flag `--judge-spec`.
 
 ## Notas de fronteira
 
-- Formas `binary-pair` e `score-levels` estão no TIPO (para a J4 implementar em
-  `derive.ts`), mas **não** são aceitas nesta versão: `validate` as recusa com
-  `verdict.form`.
-- Fórmula de banda (auto/hitl/abstain), modelo default, cascata e painel LLM
-  continuam fora da spec (J6/J7). `autoBand` e `hitlBand` são política do juiz,
-  não da definição.
+- `verdict.form` tem três formas implementadas: `choice-keymap`, `binary-pair` e
+  `score-levels`. Fórmula de banda (auto/hitl/abstain), modelo default, cascata,
+  painel LLM e política calibrada continuam fora da spec: `autoBand`/`hitlBand`
+  são política do juiz (J6/J7), não da definição.
 - `untrusted: true` no `stateView` é declarativo: a frase de proteção nas
-  `instructions` é a hipótese H2 (J4). O lint do modo de decisões continua
-  cobrando (`state.untrusted_inert`) e a `builtin@1` mantém o comportamento de
-  `main`.
+  `instructions` vem da transformação `untrusted_guard` (H2) — a `builtin@1`
+  mantém o comportamento de `main` (sem a frase). O lint do modo de decisões
+  continua cobrando (`state.untrusted_inert`).
 - A spec embutida é imutável: não edite `builtin@1`; crie outra id. O arquivo
   `agent-docs/config.md` não cresce — o contrato de `judging.decision` que
   mudou nesta versão está aqui (anexo declarado em `CONFIG_DOC_ANNEXES`).
 
 ## Júri de modelos de decisão (J6)
 
-`judging.decision.panel` (no RunConfig cru: `decisionJudge.panel`; flag
-`--judge-panel`) coloca 2 a 5 modelos de decisão no lugar do juiz único. Cada
-membro recebe a MESMA requisição/spec em paralelo (mesmo estado e perguntas; só
-o modelo muda), com o papel de custo do caminho (`judge` no pointwise/listwise;
-`duel` nas ordens de duelo). O acordo entre os vereditos DECLARADOS decide —
-nunca probabilidade nem argmax.
+`judging.decision.panel` (RunConfig: `decisionJudge.panel`; flag `--judge-panel`)
+troca o juiz único por 2 a 5 modelos de decisão. Cada membro recebe a MESMA
+requisição/spec em paralelo (mesmo estado e perguntas; só o modelo muda), com o
+papel de custo do caminho (`judge` pointwise/listwise; `duel` nas ordens de
+duelo). O acordo entre os vereditos DECLARADOS decide — nunca probabilidade nem
+argmax.
 
 ### Contrato do painel
 
@@ -339,12 +293,12 @@ nunca probabilidade nem argmax.
 |---|---|
 | tamanho | 2 a 5 ids |
 | ids | snapshots distintos, não vazios, sem alias `~`/`…-latest` |
-| principal | o PRIMEIRO id (`panel[0]`) é o modelo principal; `model`/`decisionModelId` só valem sem júri (diferença gera aviso no pré-voo) |
+| principal | o PRIMEIRO id (`panel[0]`); `model`/`decisionModelId` só valem sem júri (diferença gera aviso no pré-voo) |
 | agregação | `judging.decision.aggregation`: `unanimous` (default) ou `majority`; sem `panel` é ignorada |
 
-`aggregateJury(cells, mode)` (`src/engine/judgeJury.ts`, puro) usa só os votos
-DECLARADOS; membro que falha, recusa ou devolve resposta fora do contrato (banda
-`failed`) não vota:
+`aggregateJury(cells, mode)` (`src/engine/judgeJury.ts`, puro) usa só votos
+DECLARADOS; membro que falha, recusa ou devolve resposta fora do contrato
+(banda `failed`) não vota:
 
 | Votos válidos | `unanimous` | `majority` |
 |---|---|---|
@@ -353,78 +307,43 @@ DECLARADOS; membro que falha, recusa ou devolve resposta fora do contrato (banda
 | maioria estrita, sem unanimidade | `hitl` (escala) | `auto` |
 | sem maioria (`2-2`, `1-1-1`, …) | `abstain` (escala) | `abstain` (escala) |
 
-"Maioria estrita" = mais da metade dos votos válidos; "todos iguais" considera
-os votos válidos (um membro que falhou não impede o `auto` dos válidos). Fora
-de `auto` a célula escala ao painel LLM (`judgeModelIds`) como hoje; se a
-escalada falhar, fica o veredito da MAIORIA (quando há) — senão, erro honesto
-(`verdictErrorByContestant`), nunca veredito inventado. Listwise e ordens de
-duelo usam o mesmo agregador (`A`/`B`/`tie` no duelo; a maioria é mantida se o
-fallback LLM falhar).
+"Maioria estrita" = mais da metade dos votos válidos; "todos iguais" olha os
+válidos (membro que falhou não impede o `auto`). Fora de `auto` a célula escala
+ao painel LLM (`judgeModelIds`); se a escalada falhar, fica o veredito da
+MAIORIA (quando há) — senão, erro honesto (`verdictErrorByContestant`), nunca
+veredito inventado. Listwise e duelo usam o mesmo agregador (`A`/`B`/`tie` no
+duelo).
 
-### Record e motivo
+### Record, LGPD e limite de perguntas
 
 - `decisionByContestant[id].members[]`: um item por membro CONFIGURADO, na ordem
-  do painel, com `modelId`, `verdict` (declarado, quando votou), `confidence`
-  (opaco da API), `band`, `failure` (`refusal` | `invalid_output` |
-  `judge_failed` | `lgpd`) e `motivo` determinístico.
-- O `motivo` da célula cita o placar: `Júri (unanimous): 3 de 3: resolve ·
-  unanimidade · banda auto`; em divergência, `2 de 3: resolve · 1 de 3: parcial`.
-- `judgeVotesByContestant` recebe um voto por membro EFETIVO na banda `auto`
-  (a UI mostra a concordância; membro retirado por LGPD não entra).
-- Sem `panel`: nenhum campo novo — a célula não tem `members` e o contrato/hash
-  ficam iguais aos de main.
+  do painel, com `modelId`, `verdict` (declarado), `confidence` (opaco),
+  `band`, `failure` (`refusal` | `invalid_output` | `judge_failed` | `lgpd`) e
+  `motivo` determinístico. O `motivo` cita o placar: `Júri (unanimous): 3 de 3:
+  resolve · unanimidade · banda auto`; divergência: `2 de 3: resolve · 1 de 3:
+  parcial`. `judgeVotesByContestant` recebe um voto por membro EFETIVO na banda
+  `auto`. Sem `panel`, nenhum campo novo (contrato/hash iguais aos de main).
+- **LGPD:** em área sensível, membro sem rota ZDR SAI do júri com aviso no
+  pré-voo; fica em `members[]` com `failure: 'lgpd'` e o motivo cita a exclusão.
+  Com < 2 liberados o júri é cancelado e vale o caminho atual: juiz único se o
+  principal tem rota; `decisionFallback` (`reason: 'lgpd'`) se não tem. O
+  contrato/hash pinam o painel CONFIGURADO; o efetivo aparece em `members[]`.
+- **Limite de perguntas:** o pré-voo valida `veredito + critérios` contra o
+  perfil do modelo (`mediaProfileFor`): Liquid 128 · Clef 64 · Google 1.000 ·
+  Drex 16 · genérico 16 (conservador). Excesso = exit 3
+  `config.judge_question_limit` citando modelo/limite. `rubricQuestions: false`
+  (ou `criteria.enabled: false`) deixa só o veredito.
+- **Custo/estimativa:** cada membro é uma chamada de decisão (o custo unitário
+  do júri é a SOMA dos membros); `src/estimate.ts`/`--dry-run` multiplicam as
+  chamadas pelo tamanho do júri efetivo nos três caminhos; `point` = decisão +
+  p×painel. O papel no ledger é `judge` (duelo: `duel`).
 
-### Custo e estimativa
+Exemplo: `"decision": { "panel": ["liquid/d1.3-ultra", "baseten/bison-1",
+"cloudflare/clef-2"], "aggregation": "majority" }`; flags `--judge-panel
+id1,id2[,id3]` (o primeiro é o principal) e `--judge-aggregation
+unanimous|majority`. No formulário, painel e agregação têm seletor próprio
+(Juízes › Júri do juiz de decisão); `runs reproduce`/`config export` preservam
+painel e agregação.
 
-Cada membro é uma chamada de decisão; o custo unitário do júri é a SOMA dos
-membros (preços podem diferir). `src/estimate.ts` e o `--dry-run` multiplicam
-`assumptions.decisionCalls` pelo tamanho do júri efetivo nos três caminhos
-(pointwise/listwise, duelo e reavaliação/holdout); o `point` continua = decisão
-+ p×painel LLM. O papel no ledger é `judge` no julgamento e `duel` nas ordens
-de duelo.
-
-### LGPD
-
-Em área sensível, membro sem rota ZDR elegível SAI do júri com aviso no pré-voo
-(`Júri efetivo: 2 membros (...)`); ele fica em `members[]` com
-`failure: 'lgpd'` e o motivo da célula cita a exclusão. A estimativa usa o júri
-efetivo. Com menos de 2 membros liberados, o júri é cancelado e vale o caminho
-atual: juiz único se o principal tem rota; `decisionFallback` (`reason:
-'lgpd'`) se o principal também não tem. O contrato/hash pinam o painel
-CONFIGURADO; o efetivo aparece em `members[]` e no aviso do pré-voo.
-
-### Limite de perguntas por fornecedor
-
-O juiz envia `perguntas do veredito + critérios decompostos`; o pré-voo valida
-contra o perfil do modelo (padrão de `mediaProfileFor`):
-
-| Perfil | Limite por requisição |
-|---|---|
-| Liquid (`liquid/d1*`) | 128 |
-| Clef (`cloudflare/clef*`) | 64 |
-| Google (`google/gemini*decision*`) | 1.000 |
-| Drex (`*drex*`) | 16 |
-| genérico (demais) | 16 (conservador) |
-
-Com rubrica pinada vale o máximo real de itens (`criteria.max` limita); com
-cenário gerado, o pior caso `criteria.max`. Excesso = exit 3
-`config.judge_question_limit`, citando o modelo e o limite. `rubricQuestions:
-false` (ou `criteria.enabled: false`) deixa só o veredito (1 pergunta).
-
-### Exemplo (fragmento de arena-config)
-
-```json snippet
-{
-  "judging": {
-    "engine": "decision",
-    "decision": {
-      "panel": ["liquid/d1.3-ultra", "baseten/bison-1", "cloudflare/clef-2"],
-      "aggregation": "majority"
-    }
-  }
-}
-```
-
-Flags: `--judge-panel id1,id2[,id3]` (o primeiro é o principal) e
-`--judge-aggregation unanimous|majority`; o painel é só-JSON na tela até a W2.
-`runs reproduce`/`config export` preservam o painel e a agregação na vista arena.
+Sombra do juiz (J8): `docs judge-audit`.
+Bandas calibradas (J7): `docs judge-policy`.

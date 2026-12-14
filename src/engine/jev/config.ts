@@ -19,6 +19,7 @@ import type {
   JevCase,
   JevContestant,
   JevLintIssue,
+  JevLooks,
   JevMode,
   JevOperatorId,
   JevQuestionSpec,
@@ -30,6 +31,7 @@ import { DEFAULT_BANDS, DEFAULT_SCORE_TOLERANCE, DEFAULT_TARGET_PRECISION } from
 import { assignSplits, datasetHash, parseJevDataset, splitCounts } from './dataset.js';
 import { isPlainObject } from './wire.js';
 import { DECISION_MODEL_DEFAULT } from '../judgeEngine.js';
+import { looksSchema } from '../training/sequentialPolicy.js';
 
 export const JEV_CONFIG_FORMAT = 'jev-config@1';
 /**
@@ -38,8 +40,29 @@ export const JEV_CONFIG_FORMAT = 'jev-config@1';
  * J14. Fonte única em src/engine/judgeEngine.ts (o juiz usa o mesmo).
  */
 export const DEFAULT_DECISION_MODEL = DECISION_MODEL_DEFAULT;
-/** Operadores da v1 do treino (crítica C/1c): os demais ficam para depois. */
+/**
+ * Operadores da v1 do treino (crítica C/1c): continuam sendo o DEFAULT
+ * quando `train.operators` está ausente — um config antigo gera o mesmo
+ * record de antes também na J10.
+ */
 export const JEV_TRAIN_OPERATORS_V1: readonly JevOperatorId[] = ['add_examples', 'add_not_for', 'describe_option', 'literalize'];
+/** J10 — operadores novos, ligados apenas quando listados em `train.operators`. */
+export const JEV_TRAIN_OPERATORS_NEW: readonly JevOperatorId[] = ['project_state', 'rename_key', 'translate_spec', 'untrusted_guard', 'option_order'];
+/** Todos os operadores disponíveis no treino de decisões (v1 + J10). */
+export const JEV_TRAIN_OPERATORS_AVAILABLE: readonly JevOperatorId[] = [...JEV_TRAIN_OPERATORS_V1, ...JEV_TRAIN_OPERATORS_NEW];
+/** Operadores adiados — seguem fora do treino até a task dona. */
+export const JEV_TRAIN_OPERATORS_DEFERRED: readonly JevOperatorId[] = ['structure_rubric', 'add_exit', 'polarity_align', 'rewrite_levels'];
+/**
+ * Transformações da J4 que MUDAM o tipo/forma da pergunta (H6/H9). Ficam fora
+ * do treino de decisões: quebrariam quem consome a resposta; são só do juiz.
+ */
+export const JEV_TRAIN_OPERATORS_JUDGE_ONLY = ['split_binary', 'as_score'] as const;
+/** Operadores que precisam do proponente LLM (papel `rewriter`). */
+export const JEV_TRAIN_OPERATORS_PROPOSER: readonly JevOperatorId[] = ['add_not_for', 'describe_option', 'literalize', 'rename_key', 'translate_spec'];
+/** `true` se a lista usa algum operador introduzido pela J10. */
+export function usesNewTrainOperators(ops: readonly string[]): boolean {
+  return ops.some((o) => (JEV_TRAIN_OPERATORS_NEW as readonly string[]).includes(o));
+}
 /** Abaixo disto o `calib` vira o próprio `train` (com aviso) — não há casos para separar. */
 export const MIN_CASES_FOR_CALIB_SPLIT = 60;
 
@@ -98,18 +121,27 @@ const llmSchema = z.strictObject({
   maxTokens: z.number().int().positive().max(64_000).optional(),
 });
 
-const OPERATORS = [
+/**
+ * Enum de entrada de `train.operators`: inclui os disponíveis, os adiados e os
+ * SÓ-DO-JUIZ (`split_binary`/`as_score`), para o resolve recusar estes últimos
+ * com mensagem própria ("operador só do juiz", exit 3) em vez de "enum inválido".
+ */
+const OPERATORS_INPUT = [
   'add_examples',
   'add_not_for',
   'describe_option',
   'literalize',
-  'structure_rubric',
   'project_state',
+  'rename_key',
+  'translate_spec',
+  'untrusted_guard',
+  'option_order',
+  'structure_rubric',
   'add_exit',
   'polarity_align',
   'rewrite_levels',
-  'rename_key',
-  'translate_spec',
+  'split_binary',
+  'as_score',
 ] as const;
 
 const trainSchema = z.strictObject({
@@ -121,11 +153,16 @@ const trainSchema = z.strictObject({
   metric: z.enum(['brier-cal', 'accuracy']).optional(),
   minGainPp: z.number().min(0).max(100).optional(),
   maxAccuracyDropPp: z.number().min(0).max(100).optional(),
-  operators: z.array(z.enum(OPERATORS)).min(1).optional(),
+  operators: z.array(z.enum(OPERATORS_INPUT)).min(1).optional(),
   patience: z.number().int().min(1).max(10).optional(),
   targetPrecision: z.number().min(0.5).max(1).optional(),
   maxCostIncreasePct: z.number().min(0).optional(),
   allowExitOption: z.boolean().optional(),
+  /**
+   * J10 — gate sequencial com o CASO como unidade (E2): `'auto'`, `'off'` ou
+   * lista crescente de casos de seleção. Ausente/`'off'` = gate de hoje.
+   */
+  looks: looksSchema.optional(),
 });
 
 export const jevConfigSchema = z.strictObject({
@@ -348,17 +385,28 @@ export function resolveJevConfig(cfg: JevConfigFile, opts: ResolveOptions = {}):
   if (mode === 'compare' && contestants.length < 2) {
     err('mode.compare', 'modo compare exige ao menos 2 competidores (variantes, modelos de decisão ou LLMs).');
   }
+  let opsResolved: JevOperatorId[] = [...JEV_TRAIN_OPERATORS_V1];
   if (mode === 'train') {
     if (!cfg.train) err('mode.train', 'modo train exige o bloco `train`.', 'train');
     if ((cfg.models.decision?.length ?? 0) > 1) err('mode.train', 'modo train evolui a definição para UM modelo de decisão.', 'models.decision');
     if (cfg.models.llm?.length) err('mode.train', 'modo train não aceita LLMs como competidores (compare-os depois, com a campeã).', 'models.llm');
     if (cfg.variants?.length) err('mode.train', 'modo train gera as próprias variantes: remova `variants`.', 'variants');
-    const ops = cfg.train?.operators ?? JEV_TRAIN_OPERATORS_V1;
-    const fora = ops.filter((o) => !JEV_TRAIN_OPERATORS_V1.includes(o));
-    if (fora.length) err('train.operators', `operadores ainda não disponíveis nesta versão: ${fora.join(', ')} (v1: ${JEV_TRAIN_OPERATORS_V1.join(', ')}).`, 'train.operators');
-    const needsRewriter = ops.some((o) => o !== 'add_examples');
+    const opsRaw: readonly string[] = cfg.train?.operators ?? JEV_TRAIN_OPERATORS_V1;
+    // H6/H9 mudam o tipo/forma da pergunta: quebrariam quem consome a resposta.
+    const soJuiz = opsRaw.filter((o) => (JEV_TRAIN_OPERATORS_JUDGE_ONLY as readonly string[]).includes(o));
+    if (soJuiz.length) {
+      err(
+        'train.operators',
+        `operador só do juiz: ${soJuiz.join(', ')} — muda o tipo/forma da pergunta e quebraria quem consome a resposta; use \`judge spec derive\`.`,
+        'train.operators',
+      );
+    }
+    const fora = opsRaw.filter((o) => !(JEV_TRAIN_OPERATORS_JUDGE_ONLY as readonly string[]).includes(o) && !JEV_TRAIN_OPERATORS_AVAILABLE.includes(o as JevOperatorId));
+    if (fora.length) err('train.operators', `operadores ainda não disponíveis nesta versão: ${fora.join(', ')} (disponíveis: ${JEV_TRAIN_OPERATORS_AVAILABLE.join(', ')}).`, 'train.operators');
+    opsResolved = opsRaw.filter((o): o is JevOperatorId => JEV_TRAIN_OPERATORS_AVAILABLE.includes(o as JevOperatorId));
+    const needsRewriter = opsResolved.some((o) => JEV_TRAIN_OPERATORS_PROPOSER.includes(o));
     if (needsRewriter && !cfg.train?.rewriterModelId) {
-      err('train.rewriter', 'operadores com proponente (add_not_for/describe_option/literalize) exigem `train.rewriterModelId`.', 'train.rewriterModelId');
+      err('train.rewriter', `operadores com proponente (${JEV_TRAIN_OPERATORS_PROPOSER.join('/')}) exigem \`train.rewriterModelId\`.`, 'train.rewriterModelId');
     }
   } else if (cfg.train) {
     warn('train.ignored', `bloco \`train\` ignorado no modo ${mode}.`);
@@ -438,10 +486,11 @@ export function resolveJevConfig(cfg: JevConfigFile, opts: ResolveOptions = {}):
             metric: cfg.train?.metric ?? 'brier-cal',
             minGainPp: cfg.train?.minGainPp ?? 1,
             maxAccuracyDropPp: cfg.train?.maxAccuracyDropPp ?? 2,
-            operators: [...(cfg.train?.operators ?? JEV_TRAIN_OPERATORS_V1)],
+            operators: [...opsResolved],
             patience: cfg.train?.patience ?? 2,
             targetPrecision,
             ...(cfg.train?.maxCostIncreasePct !== undefined ? { maxCostIncreasePct: cfg.train.maxCostIncreasePct } : {}),
+            ...(cfg.train?.looks !== undefined ? { looks: cfg.train.looks as JevLooks } : {}),
           },
         }
       : {}),

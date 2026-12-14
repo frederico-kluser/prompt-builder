@@ -31,9 +31,26 @@ import { JUDGE_CONTRACT_TEXT } from './refJudge';
 import {
   judgeStageListwiseDecision,
   judgeStageReferenceDecision,
+  judgeStageShadowJudgeOnly,
   decisionJudgeContractText,
+  decisionJudgePolicyDiagnostics,
+  decisionJudgeShadowPolicy,
   decisionJudgeSpecIdentity,
+  type DecisionReferenceJudgeResult,
 } from './decisionJudge';
+import { autoBandCoverageOf } from './judgeSpec';
+import {
+  aggregateShadowAudit,
+  buildShadowCell,
+  expectedReferenceText,
+  expectedVerdictOf,
+  planShadowStage,
+  shadowConfigOf,
+  shadowStageAudit,
+  type ShadowStagePlan,
+} from './judgeShadow';
+// E5 — bloco `ppi` (ouro parcial, PPI++): espelho do Node (fonte única em src/engine/ppi).
+import { ppiBlockFromRecord } from './ppi';
 import {
   contractDrift,
   judgeContractAudit,
@@ -80,10 +97,19 @@ import {
   resolveBlockPolicy,
   type BlockPolicy,
 } from './blockPolicy';
+// E4 — repetições por cenário em train/vary (espelho do Node; fonte única em
+// src/engine/repeats.ts, shim em ./repeats).
+import {
+  aggregateStageDuels,
+  aggregateJudgeResults,
+  aggregateReferenceJudgeReps,
+  responseRep,
+  responsesOfRep,
+} from './repeats';
 import { contestantsFromConfig } from './normalize';
 import { AUDITABLE_ROLES, gatewayErrorFields, isFatalGatewayError, listModels, reconcileAtRunEnd } from './openrouter';
 import { enforceRunCompliance } from '../lgpd';
-import { BudgetLedger, isControlSignal, RunCancelled, toControlSignal } from './budget';
+import { BudgetLedger, desligarCacheExato, isControlSignal, RunCancelled, toControlSignal } from './budget';
 import { estimateInputFromConfig, estimateRunCost, makeCallEstimator } from './estimate';
 import { reasoningLevelForRole } from '../modelCaps';
 import { roleTimeoutMs } from './roleLimits';
@@ -106,6 +132,11 @@ import {
 import type {
   CallFinishSignals,
   Contestant,
+  JudgeAuditCell,
+  JudgeShadowAuditMode,
+  JudgeResult,
+  ReferenceJudgeResult,
+  RigorPlan,
   RunConfig,
   RunCtx,
   RunPhase,
@@ -113,6 +144,8 @@ import type {
   StageIncompleteReason,
   StageRecord,
   StageSpec,
+  StageDuels,
+  ShadowBand,
   ReasoningLevel,
 } from './types';
 
@@ -240,6 +273,8 @@ export interface StartRunOpts {
   blockPolicy?: BlockPolicy;
   /** F5 — record da tentativa anterior na RETOMADA (restaura blocos completos/parada). */
   resumeFrom?: RunRecord;
+  /** E1 — plano de rigor resolvido (espelho do Node): vai para `RunRecord.plan`. */
+  plan?: RigorPlan;
 }
 
 /**
@@ -293,6 +328,31 @@ function compareContestants(config: RunConfig): Contestant[] {
   return contestants;
 }
 
+/**
+ * J8 (espelho do Node) — `shadow: 'off'` (ou `shadowRate` sem modo ativo) é o
+ * default: o record fica IDÊNTICO ao de `main`, sem campo inativo.
+ */
+function configSemSombraInativa(config: RunConfig): RunConfig {
+  const dj = config.decisionJudge;
+  if (!dj) return config;
+  const ativa = dj.shadow === 'judge-only' || dj.shadow === 'pipeline';
+  if (ativa) return config;
+  return configSemSombra(config);
+}
+
+/** J8 — cópia do config SEM a sombra (base das portas do trabalho REAL). */
+function configSemSombra(config: RunConfig): RunConfig {
+  const dj = config.decisionJudge;
+  if (!dj) return config;
+  if (dj.shadow === undefined && dj.shadowRate === undefined) return config;
+  const { shadow: _shadow, shadowRate: _shadowRate, ...resto } = dj;
+  if (Object.keys(resto).length === 0) {
+    const { decisionJudge: _dj, ...semDj } = config;
+    return semDj as RunConfig;
+  }
+  return { ...config, decisionJudge: resto };
+}
+
 function buildRecord(config: RunConfig, opts: StartRunOpts): RunRecord {
   const runId = opts.runId ?? randomUUID();
   const concurrency = Math.max(1, config.concurrency ?? 8);
@@ -311,7 +371,7 @@ function buildRecord(config: RunConfig, opts: StartRunOpts): RunRecord {
   return {
     id: runId,
     status: 'running',
-    config: { ...noIntervalo, concurrency, timeoutMs },
+    config: { ...configSemSombraInativa(noIntervalo), concurrency, timeoutMs },
     mode: config.mode,
     contestants,
     stages: [],
@@ -330,6 +390,7 @@ function buildRecord(config: RunConfig, opts: StartRunOpts): RunRecord {
     sessionId: opts.sessionId,
     iteration: opts.iteration,
     parentRunId: opts.parentRunId,
+    ...(opts.plan ? { plan: opts.plan } : {}),
   };
 }
 
@@ -346,6 +407,14 @@ interface RunState {
   ledger?: BudgetLedger;
   /** Grupo de fase em curso — vira `stoppedAtPhase` se um sinal de controle subir. */
   phase?: RunPhase;
+  /**
+   * D6 — cancela o timer de gravação periódica. O `runLoop` agenda um save
+   * 'relaxed' a cada 800 ms; se a run sai por exceção (Cancelar/abort), esse
+   * timer sobrevivia e podia gravar o record ANTIGO depois da retomada
+   * (sobrescrevendo o record retomado no IndexedDB). O Node já limpava no
+   * `finally` do `executeRun`; o espelho web não limpava.
+   */
+  cancelSave?: () => void;
 }
 
 /**
@@ -400,6 +469,9 @@ async function executeRun(
       });
     }
   } catch (err) {
+    // D6: antes de gravar o desfecho, mata o timer periódico — um save atrasado
+    // do record da tentativa anterior não pode sobrescrever a retomada.
+    state.cancelSave?.();
     // IMPL-074: concilia as pendentes (menos no Cancelar: sai na hora).
     const cancelou = isControlSignal(err) && err.benchControl !== 'budget';
     if (state.ledger && !cancelou) await reconcileAtRunEnd(state.ledger, apiKey);
@@ -436,6 +508,7 @@ async function executeRun(
       emitEvent({ type: 'run.error', runId: record.id, error: record.error });
     }
   } finally {
+    state.cancelSave?.();
     runControllers.delete(record.id);
     opts.signal?.removeEventListener('abort', onParentAbort);
     // IMPL-081 (espelho do Node): run CONCLUÍDA não tem o que retomar — o
@@ -514,6 +587,37 @@ export async function resumeRun(runId: string, apiKey: string, opts: StartRunOpt
   return { runId, record };
 }
 
+/**
+ * D6 — retomada de run FILHA de sessão de treino (o trainer chama, não o
+ * `resumeRun` público): a validação de quem pode retomar é da SESSÃO
+ * (`sessionResumeRefusal`), não da run isolada; aqui o record é reconstruído
+ * com o journal do IndexedDB e `resumeFrom` para o F5 restaurar blocos já
+ * completos. Aguarda o `executeRun` e devolve o record final.
+ */
+export async function resumeRunToCompletion(
+  prev: RunRecord,
+  apiKey: string,
+  opts: StartRunOpts = {},
+): Promise<RunRecord> {
+  const entries = await loadIdbCallJournal(prev.id);
+  const record = buildRecord(prev.config, { ...opts, runId: prev.id });
+  record.startedAt = prev.startedAt;
+  record.resume = resumeInfoFor(prev, entries.length);
+  const callJournal = new CallJournal({
+    store: idbCallJournalStore(prev.id),
+    entries,
+    onError: (err) =>
+      console.warn(`[bench ${prev.id}] journal de chamadas: falhou ao gravar (a retomada pagaria de novo):`, err),
+  });
+  return executeRun(record, apiKey, {
+    ...opts,
+    runId: prev.id,
+    callJournal,
+    budgetUsd: opts.budgetUsd ?? resumeBudgetUsd(prev),
+    resumeFrom: prev,
+  });
+}
+
 async function runLoop(
   record: RunRecord,
   apiKey: string,
@@ -563,6 +667,12 @@ async function runLoop(
     }
     lastSave = Date.now();
     await saveRun(record);
+  };
+  state.cancelSave = () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
   };
 
   await saveRun(record);
@@ -644,6 +754,9 @@ async function runLoop(
   const jaPagoPorPapel = journal?.loadedUsdByRole() ?? {};
   const descontarJournal = <E extends { byRole: Record<string, number> }>(e: E): E =>
     Object.keys(jaPagoPorPapel).length > 0 ? { ...e, byRole: discountByRole(e.byRole, jaPagoPorPapel) } : e;
+  // J8 (espelho do Node): as portas do trabalho REAL projetam SEM a sombra; a
+  // sombra é grupo próprio, executada por último e a primeira a ser cortada.
+  let configParaEstimar = configSemSombra(record.config);
   const estimar = (
     contestants: ReadonlyArray<{ id: string; reasoningLevel?: ReasoningLevel }>,
     stagesReais?: number,
@@ -651,13 +764,13 @@ async function runLoop(
     descontarJournal(estimateRunCost(
       estimateInputFromConfig(
         (stagesReais !== undefined
-          ? { ...record.config, stages: Math.max(1, stagesReais) }
-          : record.config) as never,
+          ? { ...configParaEstimar, stages: Math.max(1, stagesReais) }
+          : configParaEstimar) as never,
         contestants.length > 0
           ? {
               contestantIds: contestants.map((c) => c.id),
               contestantReasoningLevels: contestants.map(
-                (c) => c.reasoningLevel ?? record.config.reasoning?.competitor,
+                (c) => c.reasoningLevel ?? configParaEstimar.reasoning?.competitor,
               ),
             }
           : {},
@@ -667,6 +780,27 @@ async function runLoop(
       { unknownPrice: 'worst-case' },
     ));
   let est = estimar(record.contestants);
+
+  // === E4 — REPETIÇÕES POR CENÁRIO (`sampling.repeats`, train/vary) ===
+  // Espelho do Node: resolve o m pelo MESMO plano do estimador (ruído F3 +
+  // custo/teto); `'auto'` vira número no config do record e o plano vai em
+  // `record.repeatsPlan`; m > 1 desliga o cache exato de vereditos daqui para
+  // baixo. m = 1 não toca nada (record/comportamento idênticos ao de main).
+  const e4Requested = record.config.mode !== 'compare' ? record.config.sampling?.repeats : undefined;
+  let e4m = 1;
+  if (e4Requested !== undefined) {
+    e4m = Math.max(1, Math.floor(est.assumptions.repeats || 1));
+    if (e4Requested === 'auto') {
+      record.config = {
+        ...record.config,
+        sampling: { ...(record.config.sampling ?? {}), repeats: e4m },
+      };
+      configParaEstimar = configSemSombra(record.config);
+      est = estimar(record.contestants);
+      if (est.assumptions.repeatsPlan) record.repeatsPlan = est.assumptions.repeatsPlan;
+    }
+    if (e4m > 1) desligarCacheExato(ledger);
+  }
 
   /** Cancelamento: a raiz da run (ou a sessão, via ledger) abortou => controle. */
   const throwIfCancelled = (): void => {
@@ -818,6 +952,12 @@ async function runLoop(
   const referenceJudging =
     record.config.referenceJudging ??
     (record.config.mode !== 'compare' || Boolean(record.config.competitorConfigs?.length));
+  // E5 — ouro parcial (PPI++): espelho do Node. Só muda com `sampling.estimator:
+  // 'ppi'`: na sombra `pipeline`, o veredito do juiz nos itens com ouro usa
+  // gabarito de IA (o mesmo procedimento dos itens sem ouro) — a referência
+  // humana é ignorada e o gabarito de IA da fase 1.5 é reusado quando já existe.
+  const ppiAtivo =
+    record.config.sampling?.estimator === 'ppi' && record.config.mode !== 'training';
 
   // === FASE 1: cenarios. Cria todos os slots e emite stage.generating ANTES
   // da geracao (a UI cria um slot por stageIndex a partir deste evento). ===
@@ -1112,27 +1252,50 @@ async function runLoop(
 
     try {
       // Competidores em paralelo — SEM cap local; o limitador global throttla.
+      // E4 — em train/vary com `sampling.repeats` > 1 cada competidor responde
+      // m vezes por cenário (amostras novas; cache de vereditos já desligado).
+      const usaReps = e4m > 1;
       const respSettled = await Promise.allSettled(
         ativos.map(async (contestant) => {
-          const response = await runCompetitor({
-            apiKey,
-            contestantId: contestant.id,
-            modelId: contestant.modelId,
-            systemPrompt: contestant.systemPrompt,
-            stage: stageSpec,
-            timeoutMs: record.config.timeoutMs,
-            retries: 1,
-            maxOutputTokens: record.config.maxOutputTokens,
-            // compare-llms: temperatura/reasoning da tripla de identidade.
-            // Prioridade do reasoning: override do contestant, senao o do papel.
-            // Temperatura: override do contestant, senao a do modelo sob teste
-            // (variation/training aplicam a mesma a TODAS as variantes).
-            temperature:
-              contestant.temperature ??
-              ('temperature' in record.config ? record.config.temperature : undefined),
-            reasoningLevel: contestant.reasoningLevel ?? record.config.reasoning?.competitor,
-            ctx,
-          });
+          const correr = () =>
+            runCompetitor({
+              apiKey,
+              contestantId: contestant.id,
+              modelId: contestant.modelId,
+              systemPrompt: contestant.systemPrompt,
+              stage: stageSpec,
+              timeoutMs: record.config.timeoutMs,
+              retries: 1,
+              maxOutputTokens: record.config.maxOutputTokens,
+              // compare-llms: temperatura/reasoning da tripla de identidade.
+              // Prioridade do reasoning: override do contestant, senao o do papel.
+              // Temperatura: override do contestant, senao a do modelo sob teste
+              // (variation/training aplicam a mesma a TODAS as variantes).
+              temperature:
+                contestant.temperature ??
+                ('temperature' in record.config ? record.config.temperature : undefined),
+              reasoningLevel: contestant.reasoningLevel ?? record.config.reasoning?.competitor,
+              ctx,
+            });
+          if (usaReps) {
+            // E4 — m respostas (rep = 0..m−1) na MESMA etapa/cenário. Controle
+            // (orçamento/cancelamento) no meio sobe: etapa inteira incomplete.
+            for (let rep = 0; rep < e4m; rep += 1) {
+              const resp = await correr();
+              const comRep = { ...resp, rep };
+              stageRecord.responses.push(comRep);
+              record.competitorOutcomeCounts = countCompetitorOutcomes(record.stages);
+              syncLedger(record, ledger);
+              if (record.costByContestant) {
+                record.costByContestant[contestant.id] =
+                  (record.costByContestant[contestant.id] ?? 0) + comRep.costUsd;
+              }
+              scheduleSave();
+              emitEvent({ type: 'competitor.finished', runId, stageIndex: i, response: comRep });
+            }
+            return undefined;
+          }
+          const response = await correr();
 
           stageRecord.responses.push(response);
           // Bloqueio (defesa do gateway) ≠ recusa do modelo ≠ erro de infra —
@@ -1158,6 +1321,15 @@ async function runLoop(
       if (rejeitada?.status === 'rejected') throw rejeitada.reason;
       // Cancelou enquanto as respostas chegavam: nem começa o julgamento.
       throwIfCancelled();
+      if (usaReps) {
+        // Ordem determinística: contestant × rep (espelho do Node).
+        const ordem = new Map(ativos.map((c, idx) => [c.id, idx]));
+        stageRecord.responses.sort(
+          (a, b) =>
+            (ordem.get(a.contestantId) ?? 0) - (ordem.get(b.contestantId) ?? 0) ||
+            responseRep(a) - responseRep(b),
+        );
+      }
       // IMPL-069: estado de SEGURANÇA das respostas nos cenários do conjunto
       // de guarda (vazamento do system prompt / recusa / recusa excessiva).
       // F5: `record.contestants` (não só os ativos) — `stageSecurity` só busca
@@ -1193,18 +1365,44 @@ async function runLoop(
       // Sem gabarito: juiz LISTWISE classico (compare antigo / fallback). ===
       emitEvent({ type: 'stage.judging', runId, stageIndex: i });
       try {
-        if (stageSpec.reference?.trim()) {
+        // E5 — com `estimator: 'ppi'` os itens com `expected` vão SEMPRE para o
+        // julgamento por referência: o `expected` decide por ground-truth antes
+        // de qualquer juiz LLM (mesmo sem reference gerada na fase 1.5).
+        if (stageSpec.reference?.trim() || (ppiAtivo && stageSpec.expected !== undefined)) {
           // Pointwise: cada resposta classificada isoladamente contra o
           // gabarito (resolve/parcial/nao) — base do judge-score.
-          const refJudge = await julgarPorReferencia({
-            stage: stageSpec,
-            responses: stageRecord.responses,
-            contestants: ativos,
-            apiKey,
-            reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
-            timeoutMs: tempoPapel.judge,
-            ctx,
-          });
+          // E4 — com m > 1 cada repetição é um "round" (uma resposta por
+          // contestant) julgado contra o MESMO gabarito/rótulo; a agregação dá
+          // a média do cenário + `verdictsByRep`. m = 1 usa o caminho de sempre.
+          const ids = ativos.map((c) => c.id);
+          let refJudge: ReferenceJudgeResult;
+          if (usaReps) {
+            const reps: ReferenceJudgeResult[] = [];
+            for (let rep = 0; rep < e4m; rep += 1) {
+              reps.push(
+                await julgarPorReferencia({
+                  stage: stageSpec,
+                  responses: responsesOfRep(stageRecord.responses, rep, ids),
+                  contestants: ativos,
+                  apiKey,
+                  reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
+                  timeoutMs: tempoPapel.judge,
+                  ctx,
+                }),
+              );
+            }
+            refJudge = aggregateReferenceJudgeReps(reps, ids);
+          } else {
+            refJudge = await julgarPorReferencia({
+              stage: stageSpec,
+              responses: stageRecord.responses,
+              contestants: ativos,
+              apiKey,
+              reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
+              timeoutMs: tempoPapel.judge,
+              ctx,
+            });
+          }
           // Defesa em profundidade: veredito que chegou DEPOIS do Cancelar
           // pode ter sido degradado por um abort ('parcial' inventado) —
           // descarta e deixa a etapa incompleta.
@@ -1226,13 +1424,14 @@ async function runLoop(
             ativos.map((c) => c.id),
             seedFromId(stageSpec.question),
           );
+          // E4 — ranking pela MÉDIA do cenário quando há repetições; sem média,
+          // a regra de sempre.
+          const notaDoRanking = (id: string): number =>
+            refJudge.meanScoreByContestant?.[id] ?? VERDICT_SCORE[refJudge.verdictByContestant[id]];
           const ranked = [...ativos]
             .filter((c) => refJudge.verdictByContestant[c.id] !== undefined)
             .sort(
-              (a, b) =>
-                VERDICT_SCORE[refJudge.verdictByContestant[b.id]] -
-                  VERDICT_SCORE[refJudge.verdictByContestant[a.id]] ||
-                (ordemCega.get(a.id) ?? 0) - (ordemCega.get(b.id) ?? 0),
+              (a, b) => notaDoRanking(b.id) - notaDoRanking(a.id) || (ordemCega.get(a.id) ?? 0) - (ordemCega.get(b.id) ?? 0),
             )
             .map((c) => c.id);
           stageRecord.judge = {
@@ -1249,18 +1448,40 @@ async function runLoop(
             inconclusive: refJudge.inconclusive,
             };
           } else {
-            const listwise = await julgarListwise({
-              apiKey,
-              stage: stageSpec,
-              responses: stageRecord.responses,
-              timeoutMs: tempoPapel.judge,
-              passes: record.config.judgePasses,
-              // web-code#2: o esforço do juiz ia só para o pointwise — o
-              // listwise (default do compare por modelos na SPA) rodava sem ele
-              // enquanto o contrato gravado dizia o contrário. Espelho do Node.
-              reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
-              ctx,
-            });
+            // E4 — fallback listwise com m repetições: cada round é julgado e o
+            // resultado agregado pela média do cenário (+ `verdictsByRep`).
+            let listwise: JudgeResult;
+            if (usaReps) {
+              const ids = ativos.map((c) => c.id);
+              const rodadas: JudgeResult[] = [];
+              for (let rep = 0; rep < e4m; rep += 1) {
+                rodadas.push(
+                  await julgarListwise({
+                    apiKey,
+                    stage: stageSpec,
+                    responses: responsesOfRep(stageRecord.responses, rep, ids),
+                    timeoutMs: tempoPapel.judge,
+                    passes: record.config.judgePasses,
+                    reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
+                    ctx,
+                  }),
+                );
+              }
+              listwise = aggregateJudgeResults(rodadas, ids);
+            } else {
+              listwise = await julgarListwise({
+                apiKey,
+                stage: stageSpec,
+                responses: stageRecord.responses,
+                timeoutMs: tempoPapel.judge,
+                passes: record.config.judgePasses,
+                // web-code#2: o esforço do juiz ia só para o pointwise — o
+                // listwise (default do compare por modelos na SPA) rodava sem ele
+                // enquanto o contrato gravado dizia o contrário. Espelho do Node.
+                reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
+                ctx,
+              });
+            }
             throwIfCancelled();
             stageRecord.judge = listwise;
           }
@@ -1571,10 +1792,26 @@ async function runLoop(
     // "sem evidência": `judgeScoreFromVerdicts` o tira do numerador E do
     // denominador — nunca conta como 'nao'.
     record.judgeScoreByContestant = Object.fromEntries(
-      record.contestants.map((c) => [
-        c.id,
-        judgeScoreFromVerdicts(stagesComRef.map((s) => s.referenceJudge!.verdictByContestant[c.id])),
-      ]),
+      record.contestants.map((c) => {
+        // E4 — com `sampling.repeats` o judge-score é a média das MÉDIAS por
+        // cenário (um valor por cenário). Sem `meanScoreByContestant` (m=1 /
+        // records antigos), o caminho de sempre — byte a byte.
+        if (stagesComRef.some((s) => typeof s.referenceJudge?.meanScoreByContestant?.[c.id] === 'number')) {
+          const notas = stagesComRef
+            .map((s) => {
+              const media = s.referenceJudge?.meanScoreByContestant?.[c.id];
+              if (typeof media === 'number' && Number.isFinite(media)) return media;
+              const v = s.referenceJudge?.verdictByContestant?.[c.id];
+              return v === undefined ? undefined : VERDICT_SCORE[v];
+            })
+            .filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+          return [c.id, notas.length > 0 ? (notas.reduce((a, b) => a + b, 0) / notas.length) * 100 : 0];
+        }
+        return [
+          c.id,
+          judgeScoreFromVerdicts(stagesComRef.map((s) => s.referenceJudge!.verdictByContestant[c.id])),
+        ];
+      }),
     );
   }
 
@@ -1625,29 +1862,48 @@ async function runLoop(
       const dueloSettled = await Promise.allSettled(
         stagesParaDuelo.map(async (st) => {
           try {
-            st.duels = await runStageDuels({
-              stage: st.spec!,
-              responses: st.responses,
-              contestants: ativosFinais,
-              judgeModelId: record.config.judgeModelIds[0],
-              // Juiz de decisão do duelo (default em todos os modos).
-              judgeEngine: record.config.judgeEngine === 'llm' ? 'llm' : 'decision',
-              decisionJudge: record.config.decisionJudge,
-              duelists: finalistas,
-              topK: finalistas.length,
-              verdictByContestant: st.referenceJudge?.verdictByContestant,
-              // Etapa ground-truth (F1.4): vereditos deterministicos viram
-              // scores de oraculo — os duelos decidem sem LLM.
-              oracleScoresByContestant:
-                st.spec?.expected !== undefined
-                  ? oracleScoresFromVerdicts(st.referenceJudge?.verdictByContestant)
-                  : undefined,
-              apiKey,
-              // IMPL-079: duelo tem esforço PRÓPRIO (default low) — não mais o do juiz.
-              reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'duel'),
-              timeoutMs: tempoPapel.duel,
-              ctx,
-            });
+            // E4 — com m > 1 cada repetição vira um ROUND de duelo (os mesmos
+            // finalistas); os pares são agregados por maioria (um duelo por par/
+            // cenário). Etapa com rótulo/oráculo não chama LLM e usa a MÉDIA.
+            const oracleBase =
+              st.spec?.expected !== undefined
+                ? {
+                    ...(oracleScoresFromVerdicts(st.referenceJudge?.verdictByContestant) ?? {}),
+                    ...(st.referenceJudge?.meanScoreByContestant ?? {}),
+                  }
+                : undefined;
+            const oracleScores =
+              oracleBase && Object.keys(oracleBase).length > 0 ? oracleBase : undefined;
+            const repsDuel =
+              e4m > 1 && oracleScores === undefined && Boolean(st.spec?.reference?.trim()) ? e4m : 1;
+            const idsFinais = ativosFinais.map((c) => c.id);
+            const rodadasDuelo: StageDuels[] = [];
+            for (let rep = 0; rep < repsDuel; rep += 1) {
+              rodadasDuelo.push(
+                await runStageDuels({
+                  stage: st.spec!,
+                  responses:
+                    repsDuel > 1 ? responsesOfRep(st.responses, rep, idsFinais) : st.responses,
+                  contestants: ativosFinais,
+                  judgeModelId: record.config.judgeModelIds[0],
+                  // Juiz de decisão do duelo (default em todos os modos).
+                  judgeEngine: record.config.judgeEngine === 'llm' ? 'llm' : 'decision',
+                  decisionJudge: record.config.decisionJudge,
+                  duelists: finalistas,
+                  topK: finalistas.length,
+                  verdictByContestant: st.referenceJudge?.verdictByContestant,
+                  // Etapa ground-truth (F1.4): vereditos deterministicos viram
+                  // scores de oraculo — os duelos decidem sem LLM.
+                  oracleScoresByContestant: oracleScores,
+                  apiKey,
+                  // IMPL-079: duelo tem esforço PRÓPRIO (default low) — não mais o do juiz.
+                  reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'duel'),
+                  timeoutMs: tempoPapel.duel,
+                  ctx,
+                }),
+              );
+            }
+            st.duels = repsDuel > 1 ? aggregateStageDuels(rodadasDuelo) : rodadasDuelo[0]!;
             // IMPL-015: duelo com saida do juiz cortada fica SEM resultado
             // (failedDuels, nunca empate) — e o evento o torna visivel.
             const duelosCortados = cutDuels(st.duels);
@@ -1910,6 +2166,25 @@ async function runLoop(
       },
       verbosity: verbosityReport(verbositySamples(rows), sondas ? { probes: sondas } : undefined),
     };
+    // J7 (espelho do Node) — política de bandas: registra a política resolvida +
+    // a cobertura `auto` OBSERVADA na run. Só com `policy` configurada.
+    if (
+      record.config.judgeEngine !== 'llm' &&
+      record.config.decisionJudge?.policy !== undefined &&
+      record.config.decisionJudge.policy !== 'default'
+    ) {
+      const bandasObservadas: (string | undefined)[] = [];
+      for (const st of record.stages) {
+        if (st.skipped || st.incomplete || st.error) continue;
+        for (const c of Object.values(st.referenceJudge?.decisionByContestant ?? {})) bandasObservadas.push(c.band);
+        for (const c of Object.values(st.judge?.decisionByContestant ?? {})) bandasObservadas.push(c.band);
+      }
+      const policyDiag = decisionJudgePolicyDiagnostics(
+        record.config.decisionJudge,
+        autoBandCoverageOf(bandasObservadas),
+      );
+      if (policyDiag) record.judgeDiagnostics = { ...record.judgeDiagnostics, policy: policyDiag };
+    }
     if (drift.changed) {
       const detail = `judge.contract.changed: ${drift.message}`;
       log(runId, detail);
@@ -1946,6 +2221,380 @@ async function runLoop(
     if (isControlSignal(err)) throw err;
     // Diagnostico e SUPORTE, nunca derruba a finalizacao.
     log(runId, `diagnostico do juiz falhou (ignorado): ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  // === J8 — SOMBRA DO JUIZ (auditoria contínua; espelho do Node) ===
+  // Por ÚLTIMO e em ledger FORK próprio: nunca entra em placar, médias, gate,
+  // cache de vereditos ou finais. Corte por orçamento marca `judgeAudit.truncated`
+  // sem tocar etapa real; `BudgetExceeded`/`RunCancelled` sobem como CONTROLE.
+  const shadowCfg = shadowConfigOf(record.config.decisionJudge);
+  if (shadowCfg.mode !== 'off') {
+    const shadowMode: JudgeShadowAuditMode = shadowCfg.mode;
+    const shadowRate = shadowCfg.rate;
+    const sombraLedger = ledger.fork();
+    // Cache de vereditos DESLIGADO na sombra: não lê nem polui o cache real.
+    desligarCacheExato(sombraLedger);
+    const sombraCtx: RunCtx = { ...ctx, sink: sombraLedger };
+    const sombraEst = estimateRunCost(
+      estimateInputFromConfig(record.config, {
+        contestantIds: record.contestants.map((c) => c.id),
+        contestantReasoningLevels: record.contestants.map(
+          (c) => c.reasoningLevel ?? record.config.reasoning?.competitor,
+        ),
+      }),
+      catalogo,
+      { unknownPrice: 'worst-case' },
+    ).shadow;
+    const unitCellUsd = sombraEst?.perCellJudgeUsd ?? 0;
+    const unitGabaritoUsd = sombraEst?.perStageGabaritoUsd ?? 0;
+
+    const planos: ShadowStagePlan[] = [];
+    for (const st of record.stages) {
+      if (st.skipped || st.incomplete || st.error || !st.spec || st.spec.expected === undefined) continue;
+      const sources = {
+        ...(st.judge?.verdictSourceByContestant ?? {}),
+        ...(st.referenceJudge?.verdictSourceByContestant ?? {}),
+      };
+      const plano = planShadowStage({
+        stageIndex: st.index,
+        stage: st.spec,
+        responses: st.responses,
+        verdictSources: sources,
+        rate: shadowRate,
+      });
+      if (plano) planos.push(plano);
+    }
+    const eligibleCells = planos.reduce((s, p) => s + p.eligibleContestantIds.length, 0);
+    const eligibleStages = planos.length;
+    const contestantDe = new Map(record.contestants.map((c) => [c.id, c]));
+    const stagePorIndice = new Map(record.stages.map((s) => [s.index, s]));
+    const celulas: JudgeAuditCell[] = [];
+    let stagesAudited = 0;
+    let truncated = false;
+    let truncatedAtStage: number | undefined;
+    let controlError: unknown;
+    let judgeCalls = 0;
+    let gabCalls = 0;
+    const custoAte = (): { usd: number; judge: number; gab: number } => ({
+      usd: sombraLedger.spentUsd,
+      judge: sombraLedger.byRole.judge.calls,
+      gab: sombraLedger.byRole.gabarito.calls,
+    });
+
+    for (const plano of planos) {
+      const stRecord = stagePorIndice.get(plano.stageIndex);
+      if (!stRecord || plano.cells.length === 0) continue;
+      const scenarioIdx = Math.floor(plano.stageIndex / repeats);
+      // E5 — espelho do Node: com `estimator: 'ppi'` a sombra usa gabarito de
+      // IA (mesmo procedimento dos sem ouro), ignorando a referência humana;
+      // reusa o gabarito de IA da fase 1.5 quando já existe (sem ppi, regra de
+      // sempre).
+      const refEtapa = plano.stage.reference?.trim();
+      const refGeradaPorIA = gabaritoCalls.has(scenarioIdx);
+      const baseRef = ppiAtivo ? (refGeradaPorIA ? refEtapa : undefined) : refEtapa;
+      const reusarBase = ppiAtivo ? Boolean(baseRef) : Boolean(baseRef && !refGeradaPorIA);
+      const precisaGabarito = shadowMode === 'pipeline' && !reusarBase;
+      const projected = plano.cells.length * unitCellUsd + (precisaGabarito ? unitGabaritoUsd : 0);
+      try {
+        throwIfCancelled();
+      } catch (err) {
+        if (isControlSignal(err)) {
+          truncated = true;
+          truncatedAtStage = plano.stageIndex;
+          controlError = err;
+          break;
+        }
+        throw err;
+      }
+      if (projected > 0 && !ledger.canAfford(projected)) {
+        truncated = true;
+        truncatedAtStage = plano.stageIndex;
+        stRecord.judgeAudit = shadowStageAudit({
+          mode: shadowMode,
+          sampled: plano.cells.length,
+          cells: [],
+          costUsd: 0,
+          calls: 0,
+          truncated: true,
+        });
+        log(runId, `sombra do juiz cortada por orçamento na etapa ${plano.stageIndex + 1}`);
+        break;
+      }
+      const antes = custoAte();
+      const responses = plano.cells.map((c) => c.response);
+      const contestants = plano.cells.map(
+        (c) => contestantDe.get(c.contestantId) ?? { id: c.contestantId, label: c.contestantId, modelId: c.contestantId },
+      );
+      let cellsDaEtapa: JudgeAuditCell[] = [];
+      let gabaritoMatched: boolean | undefined;
+      try {
+        if (shadowMode === 'judge-only') {
+          if (judgeEngine === 'decision') {
+            const res = await judgeStageShadowJudgeOnly({
+              stage: plano.stage,
+              responses,
+              contestants,
+              decisionJudge: record.config.decisionJudge,
+              apiKey,
+              reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
+              timeoutMs: tempoPapel.judge,
+              ctx: sombraCtx,
+            });
+            cellsDaEtapa = plano.cells.map((c) => {
+              const dc = res.decisionByContestant?.[c.contestantId];
+              const verdict = dc?.verdict;
+              const band: ShadowBand = dc?.band ?? 'failed';
+              const failure =
+                verdict !== undefined
+                  ? undefined
+                  : res.decisionFallback
+                    ? 'decision_fallback'
+                    : dc?.failure ?? (dc?.band === 'failed' ? 'judge_failed' : 'no_verdict');
+              return buildShadowCell({
+                stageIndex: plano.stageIndex,
+                contestantId: c.contestantId,
+                expected: c.expected,
+                mode: 'judge-only',
+                ...(verdict !== undefined ? { shadow: verdict } : {}),
+                band,
+                ...(failure ? { failure } : {}),
+                ...(dc?.members ? { members: dc.members } : {}),
+              });
+            });
+          } else {
+            const semRotulo: StageSpec = {
+              ...plano.stage,
+              expected: undefined,
+              labelSet: undefined,
+              reference: expectedReferenceText(plano.stage.expected!),
+            };
+            const res = await judgeStageReference({
+              stage: semRotulo,
+              responses,
+              contestants,
+              judgeModelIds: record.config.judgeModelIds,
+              apiKey,
+              reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
+              timeoutMs: tempoPapel.judge,
+              ctx: sombraCtx,
+            });
+            cellsDaEtapa = plano.cells.map((c) => {
+              const verdict = res.verdictByContestant[c.contestantId];
+              const failure =
+                verdict !== undefined
+                  ? undefined
+                  : res.verdictErrorByContestant?.[c.contestantId]?.kind ?? 'no_verdict';
+              return buildShadowCell({
+                stageIndex: plano.stageIndex,
+                contestantId: c.contestantId,
+                expected: c.expected,
+                mode: 'judge-only',
+                ...(verdict !== undefined ? { shadow: verdict } : {}),
+                band: 'llm',
+                ...(failure ? { failure } : {}),
+              });
+            });
+          }
+        } else {
+          const semRotuloBase: StageSpec = {
+            ...plano.stage,
+            expected: undefined,
+            labelSet: undefined,
+          };
+          let stagePipeline: StageSpec | undefined;
+          let referencia: string | undefined;
+          if (reusarBase && baseRef) {
+            referencia = baseRef;
+            stagePipeline = { ...semRotuloBase, reference: baseRef };
+          } else {
+            const modeloGabarito = record.config.referenceModelId ?? record.config.judgeModelIds[0];
+            if (modeloGabarito) {
+              try {
+                const gerado = await generateReferences({
+                  stages: [{ ...semRotuloBase, reference: undefined }],
+                  stageNumbers: [plano.stageIndex + 1],
+                  apiKey,
+                  modelId: modeloGabarito,
+                  reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'gab'),
+                  timeoutMs: tempoPapel.gabarito,
+                  ctx: sombraCtx,
+                    });
+                referencia = gerado[0]?.reference?.trim();
+                if (referencia) stagePipeline = { ...semRotuloBase, reference: referencia };
+              } catch (err) {
+                if (isControlSignal(err)) throw err;
+                log(
+                  runId,
+                  `sombra: gabarito da etapa ${plano.stageIndex + 1} falhou: ${err instanceof Error ? err.message : String(err)}`,
+                );
+              }
+            }
+          }
+          if (!stagePipeline) {
+            gabaritoMatched = false;
+            cellsDaEtapa = plano.cells.map((c) =>
+              buildShadowCell({
+                stageIndex: plano.stageIndex,
+                contestantId: c.contestantId,
+                expected: c.expected,
+                mode: 'pipeline',
+                band: 'failed',
+                failure: 'gabarito_failed',
+                gabaritoMatched: false,
+              }),
+            );
+          } else {
+            gabaritoMatched = expectedVerdictOf(plano.stage, referencia ?? '') === 'resolve';
+            const res = await julgarPorReferencia({
+              stage: stagePipeline,
+              responses,
+              contestants,
+              apiKey,
+              reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
+              timeoutMs: tempoPapel.judge,
+              ctx: sombraCtx,
+            });
+            const resD = res as DecisionReferenceJudgeResult;
+            cellsDaEtapa = plano.cells.map((c) => {
+              const dc = resD.decisionByContestant?.[c.contestantId];
+              const verdict = res.verdictByContestant[c.contestantId];
+              const band: ShadowBand =
+                dc?.band ?? (judgeEngine === 'llm' || resD.decisionFallback ? 'llm' : 'failed');
+              const failure =
+                verdict !== undefined
+                  ? undefined
+                  : res.verdictErrorByContestant?.[c.contestantId]?.kind ?? 'no_verdict';
+              return buildShadowCell({
+                stageIndex: plano.stageIndex,
+                contestantId: c.contestantId,
+                expected: c.expected,
+                mode: 'pipeline',
+                ...(verdict !== undefined ? { shadow: verdict } : {}),
+                band,
+                ...(failure ? { failure } : {}),
+                ...(dc?.members ? { members: dc.members } : {}),
+                gabaritoMatched,
+              });
+            });
+          }
+        }
+      } catch (err) {
+        if (isControlSignal(err)) {
+          truncated = true;
+          truncatedAtStage = plano.stageIndex;
+          controlError = err;
+          log(
+            runId,
+            `sombra do juiz interrompida (${err.benchControl ?? 'controle'}) na etapa ${plano.stageIndex + 1} — auditoria truncada`,
+          );
+        } else {
+          const msg = err instanceof Error ? err.message : String(err);
+          log(runId, `sombra da etapa ${plano.stageIndex + 1} falhou (fora do resultado real): ${msg}`);
+          cellsDaEtapa = plano.cells.map((c) =>
+            buildShadowCell({
+              stageIndex: plano.stageIndex,
+              contestantId: c.contestantId,
+              expected: c.expected,
+              mode: shadowMode,
+              band: shadowMode === 'judge-only' && judgeEngine === 'decision' ? 'failed' : 'llm',
+              failure: 'shadow_error',
+              ...(shadowMode === 'pipeline' ? { gabaritoMatched } : {}),
+            }),
+          );
+        }
+      }
+      const depois = custoAte();
+      const deltaJudge = Math.max(0, depois.judge - antes.judge);
+      const deltaGab = Math.max(0, depois.gab - antes.gab);
+      const deltaUsd = Math.max(0, depois.usd - antes.usd);
+      judgeCalls += deltaJudge;
+      gabCalls += deltaGab;
+      stRecord.judgeAudit = shadowStageAudit({
+        mode: shadowMode,
+        sampled: plano.cells.length,
+        cells: cellsDaEtapa,
+        costUsd: deltaUsd,
+        calls: deltaJudge + deltaGab,
+        ...(truncated && controlError !== undefined && truncatedAtStage === plano.stageIndex
+          ? { truncated: true }
+          : {}),
+        ...(gabaritoMatched !== undefined ? { gabaritoMatched } : {}),
+      });
+      if (cellsDaEtapa.length > 0) {
+        celulas.push(...cellsDaEtapa);
+        stagesAudited += 1;
+      }
+      syncLedger(record, ledger);
+      scheduleSave();
+      if (controlError !== undefined) break;
+    }
+
+    const agregado = aggregateShadowAudit({
+      mode: shadowMode,
+      rate: shadowRate,
+      cells: celulas,
+      eligibleCells,
+      eligibleStages,
+      stagesAudited,
+      costUsd: sombraLedger.spentUsd,
+      costByRole: {
+        judge: sombraLedger.byRole.judge.usd,
+        gabarito: sombraLedger.byRole.gabarito.usd,
+      },
+      calls: { judge: judgeCalls, gabarito: gabCalls },
+      truncated,
+      ...(truncatedAtStage !== undefined ? { truncatedAtStage } : {}),
+    });
+    // J7 (espelho do Node) — deriva da política com a sombra: precisão da banda
+    // `auto` medida × alvo da política (aviso em `judgeAudit.policy`).
+    if (
+      judgeEngine === 'decision' &&
+      record.config.decisionJudge?.policy !== undefined &&
+      record.config.decisionJudge.policy !== 'default'
+    ) {
+      const policyAudit = decisionJudgeShadowPolicy(record.config.decisionJudge, agregado.precisionByBand.auto);
+      if (policyAudit) agregado.policy = policyAudit;
+    }
+    record.judgeAudit = agregado;
+    syncLedger(record, ledger);
+    scheduleSave();
+    log(
+      runId,
+      `sombra do juiz (${shadowMode}): n=${agregado.n} acordo=${
+        agregado.agreement === null ? 'n/a' : `${(agregado.agreement * 100).toFixed(1)}%`
+      } · custo ${agregado.costUsd.toFixed(4)} USD${truncated ? ' · TRUNCADA por orçamento' : ''}`,
+    );
+    if (agregado.policy?.warning) log(runId, agregado.policy.warning);
+    // E5 — bloco PPI++ mesmo quando a sombra foi cortada por orçamento (record
+    // parcial leva `ppi` com `classic_only` + motivo; espelho do Node).
+    if (ppiAtivo) {
+      const blocoPpi = ppiBlockFromRecord(record);
+      if (blocoPpi) {
+        record.ppi = blocoPpi;
+        syncLedger(record, ledger);
+        scheduleSave();
+      }
+    }
+    if (controlError !== undefined) throw controlError;
+  }
+
+  // === E5 — BLOCO PPI++ (ouro parcial) ===
+  // Espelho do Node: dado para a V3 (clássica, corrigida, λ, n/N, ganho,
+  // acerto do juiz na sombra); nunca entra em placar/ranking/gate. Sem sombra,
+  // sai `classic_only` com o motivo.
+  if (ppiAtivo) {
+    const blocoPpi = ppiBlockFromRecord(record);
+    if (blocoPpi) {
+      record.ppi = blocoPpi;
+      syncLedger(record, ledger);
+      scheduleSave();
+      log(
+        runId,
+        `ouro parcial (PPI++): status=${blocoPpi.status} n=${blocoPpi.n} N=${blocoPpi.N} acerto=${
+          blocoPpi.judgeAccuracy === null ? 'n/a' : `${(blocoPpi.judgeAccuracy * 100).toFixed(1)}%`
+        }${blocoPpi.reason ? ` — ${blocoPpi.reason}` : ''}`,
+      );
+    }
   }
 
   // IMPL-004 (R-03b:REC-4): só é `finished` se a evidência sustenta conclusão

@@ -71,3 +71,11 @@ prompt-builder runs show <runId> --json | jq '.data.run.judgeScoreByContestant'
 Se as finais rodaram, a régua é `standings` (taxa de vitória nos duelos); senão
 é o judge-score médio. O CLI sempre diz qual das duas foi usada — elas não são
 intercambiáveis.
+
+## Incerteza e parada
+
+`runs show` traz o IC95 do judge-score por competidor, o `tieGroup` do líder,
+`P(melhor)` e os testes líder × rivais; `runs winner` diz quando há **empate
+estatístico** (exit continua 0; `--require-separation` devolve exit `6`). Com
+`rigor`, `compare` usa as paradas da E2 (encerra quando o líder se separa de
+todos ou por futilidade no teto de cenários) — `docs uncertainty`.

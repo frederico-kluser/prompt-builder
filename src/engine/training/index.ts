@@ -82,6 +82,30 @@ export {
   type SpendingScheme,
 } from './sequentialPolicy.js';
 
+export {
+  RACE_BOUNDARY,
+  RACE_MIN_PER_ITERATION,
+  RACE_POLICY_ID,
+  RACE_Z,
+  assessRaceElimination,
+  decideRace,
+  pairedGainBoundsPp,
+  planRace,
+  planRaceLooks,
+  raceAlphaForTest,
+  raceLooksConfig,
+  racePolicy,
+  raceTestMethod,
+  selectsRace,
+  type GainBounds,
+  type RaceCandidateBound,
+  type RaceEliminationAssessment,
+  type RaceLookInfo,
+  type RaceLookRecord,
+  type RaceSelectConfig,
+  type RaceTestMethod,
+} from './racePolicy.js';
+
 export { TECHNIQUES_SOURCE_ID, techniquesSource } from './sources/techniques.js';
 
 export {
@@ -90,6 +114,56 @@ export {
   slotsForSources,
   type DraftBuildOptions,
 } from './candidates.js';
+
+// P4 — alocação adaptativa de técnicas (Thompson Beta(1+sucessos,1+fracassos),
+// exploração mínima, arquivo `technique-stats@1` por modelo+perfil).
+export {
+  ALLOCATION_DEFAULT,
+  ALLOCATION_EXPLORATION_WINDOW,
+  ALLOCATION_FALLBACK_SIGMA_D,
+  ALLOCATION_MODES,
+  TECHNIQUE_STATS_FORMAT,
+  allocationArmKey,
+  allocateSourceSlots,
+  applyAllocationOutcomes,
+  betaDraw,
+  buildTechniqueStatsEntry,
+  defaultAllocationNoise,
+  emptyAllocationState,
+  explorationSlotsFor,
+  explorationWindowFor,
+  markAllocationSelection,
+  noiseThresholdPp,
+  outcomeFromEvidence,
+  parseTechniqueStatsFile,
+  priorSessionsOf,
+  resolveTechniqueStats,
+  selectAdaptiveTechniques,
+  serializeTechniqueStatsFile,
+  sourceArmKey,
+  techniqueStatsKey,
+  techniqueStatsPartsForConfig,
+  thompsonDraws,
+  upsertTechniqueStatsEntry,
+  validAllocationSigmaD,
+  withAllocationStats,
+  type AdaptiveSourceSlotsInput,
+  type AdaptiveTechniquesInput,
+  type AdaptiveTechniquesResult,
+  type AllocationMode,
+  type RawAllocationOutcome,
+  type ResolvedTechniqueStats,
+  type TechniqueAllocationArm,
+  type TechniqueAllocationIteration,
+  type TechniqueAllocationNoise,
+  type TechniqueAllocationOutcome,
+  type TechniqueAllocationRecord,
+  type TechniqueAllocationStatsInfo,
+  type TechniqueStatsArm,
+  type TechniqueStatsEntry,
+  type TechniqueStatsFile,
+  type TechniqueStatsParts,
+} from './allocation.js';
 
 export {
   buildRankEntries,

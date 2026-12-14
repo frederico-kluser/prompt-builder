@@ -359,7 +359,7 @@
         0,
         20
       ],
-      "sessoesPorCelula": 100,
+      "sessoesPorCelula": 200,
       "sessoesReduzido": 4
     },
     "marcaExemplo": "EXEMPLO-OURO",
@@ -367,41 +367,41 @@
       {
         "n": 50,
         "effectPp": 0,
-        "sessions": 100,
+        "sessions": 200,
         "promocaoCerta": 0,
         "descoberta": 0,
-        "promocaoNula": 0.06,
-        "promocaoFalsa": 0.06,
-        "validadoHoldout": 0,
+        "promocaoNula": 0.055,
+        "promocaoFalsa": 0.055,
+        "validadoHoldout": 0.005,
         "campeaoFinalCerto": 0,
         "iteracoesAteDescoberta": null,
         "iteracoesAteDescobertaMediana": null,
-        "chamadas": 587.27,
+        "chamadas": 586.795,
         "chamadasReescritor": 0,
-        "chamadasCompetidor": 587.27,
-        "iteracoesExecutadas": 2.06,
-        "convergenciaPaciencia": 95,
+        "chamadasCompetidor": 586.795,
+        "iteracoesExecutadas": 2.055,
+        "convergenciaPaciencia": 194,
         "convergenciaPlatao": 0,
         "arm": "demos",
-        "leitura": "H0: promoção falsa 6.0% dentro do limite 9.3%"
+        "leitura": "H0: promoção falsa 5.5% dentro do limite 8.0%"
       },
       {
         "n": 50,
         "effectPp": 20,
-        "sessions": 100,
-        "promocaoCerta": 0.5,
-        "descoberta": 0.5,
+        "sessions": 200,
+        "promocaoCerta": 0.545,
+        "descoberta": 0.545,
         "promocaoNula": 0,
         "promocaoFalsa": 0,
-        "validadoHoldout": 0.08,
-        "campeaoFinalCerto": 0.5,
-        "iteracoesAteDescoberta": 1.42,
+        "validadoHoldout": 0.07,
+        "campeaoFinalCerto": 0.545,
+        "iteracoesAteDescoberta": 1.3853,
         "iteracoesAteDescobertaMediana": 1,
-        "chamadas": 714.82,
+        "chamadas": 728.555,
         "chamadasReescritor": 0,
-        "chamadasCompetidor": 714.82,
-        "iteracoesExecutadas": 2.5,
-        "convergenciaPaciencia": 79,
+        "chamadasCompetidor": 728.555,
+        "iteracoesExecutadas": 2.545,
+        "convergenciaPaciencia": 157,
         "convergenciaPlatao": 0,
         "arm": "demos",
         "leitura": "descoberta majoritária (efeito detectável)"
@@ -409,42 +409,42 @@
       {
         "n": 50,
         "effectPp": 0,
-        "sessions": 100,
+        "sessions": 200,
         "promocaoCerta": 0,
         "descoberta": 0,
-        "promocaoNula": 0.03,
-        "promocaoFalsa": 0.03,
-        "validadoHoldout": 0.01,
+        "promocaoNula": 0.025,
+        "promocaoFalsa": 0.025,
+        "validadoHoldout": 0.005,
         "campeaoFinalCerto": 0,
         "iteracoesAteDescoberta": null,
         "iteracoesAteDescobertaMediana": null,
-        "chamadas": 177.91,
-        "chamadasReescritor": 2.03,
-        "chamadasCompetidor": 175.88,
-        "iteracoesExecutadas": 2.03,
-        "convergenciaPaciencia": 96,
-        "convergenciaPlatao": 2,
+        "chamadas": 176.96,
+        "chamadasReescritor": 2.025,
+        "chamadasCompetidor": 174.935,
+        "iteracoesExecutadas": 2.025,
+        "convergenciaPaciencia": 191,
+        "convergenciaPlatao": 6,
         "arm": "fewshot",
-        "leitura": "H0: promoção falsa 3.0% dentro do limite 9.3%"
+        "leitura": "H0: promoção falsa 2.5% dentro do limite 8.0%"
       },
       {
         "n": 50,
         "effectPp": 20,
-        "sessions": 100,
+        "sessions": 200,
         "promocaoCerta": 0,
         "descoberta": 0,
-        "promocaoNula": 0.04,
-        "promocaoFalsa": 0.04,
+        "promocaoNula": 0.02,
+        "promocaoFalsa": 0.02,
         "validadoHoldout": 0,
         "campeaoFinalCerto": 0,
         "iteracoesAteDescoberta": null,
         "iteracoesAteDescobertaMediana": null,
-        "chamadas": 179.14,
-        "chamadasReescritor": 2.04,
-        "chamadasCompetidor": 177.1,
-        "iteracoesExecutadas": 2.04,
-        "convergenciaPaciencia": 97,
-        "convergenciaPlatao": 1,
+        "chamadas": 176.08,
+        "chamadasReescritor": 2.02,
+        "chamadasCompetidor": 174.06,
+        "iteracoesExecutadas": 2.02,
+        "convergenciaPaciencia": 195,
+        "convergenciaPlatao": 3,
         "arm": "fewshot",
         "leitura": "falta de poder: descoberta 0.0% (≤ 15%)"
       }
@@ -535,6 +535,114 @@
         "leitura": "falta de poder: descoberta 0.0% (≤ 15%)"
       }
     ],
-    "leitura": "demos descobre 50.0% vs fewshot 0.0% (+20pp, n=50); H0 ok: promoção falsa demos 6.0% (limite 9.3%, n=100)"
+    "leitura": "demos descobre 54.5% vs fewshot 0.0% (+20pp, n=50); H0 ok: promoção falsa demos 5.5% (limite 8.0%, n=200)"
+  },
+  "falhas": {
+    "versao": 1,
+    "seed": 20261214,
+    "n": 50,
+    "effectPp": 30,
+    "iterations": 2,
+    "sessoesPorBraco": 12,
+    "sessoesH0": 12,
+    "bracos": {
+      "falhas": {
+        "arm": "falhas",
+        "sessoes": 12,
+        "descoberta": 0.75,
+        "promocaoCerta": 0.75,
+        "promocaoFalsa": 0,
+        "campeaoFinalCerto": 0.75,
+        "validadoHoldout": 0,
+        "iteracoesExecutadas": 2,
+        "chamadas": 284.8333,
+        "chamadasProponente": 4,
+        "chamadasReescritor": 0,
+        "chamadasCompetidor": 280.8333,
+        "behaviorDelta": {
+          "amplo": {
+            "n": 24,
+            "mediana": 1.5,
+            "media": 3.5833
+          },
+          "cirurgico": {
+            "n": 24,
+            "mediana": 1.5,
+            "media": 3.5833
+          },
+          "tecnicas": {
+            "n": 0,
+            "mediana": null,
+            "media": null
+          }
+        },
+        "leitura": "descoberta 75.0%; behaviorDelta mediano: amplo 1.5, cirúrgico 1.5, técnicas —"
+      },
+      "tecnicas": {
+        "arm": "tecnicas",
+        "sessoes": 12,
+        "descoberta": 0,
+        "promocaoCerta": 0,
+        "promocaoFalsa": 0,
+        "campeaoFinalCerto": 0,
+        "validadoHoldout": 0,
+        "iteracoesExecutadas": 2,
+        "chamadas": 433,
+        "chamadasProponente": 0,
+        "chamadasReescritor": 8,
+        "chamadasCompetidor": 425,
+        "behaviorDelta": {
+          "amplo": {
+            "n": 0,
+            "mediana": null,
+            "media": null
+          },
+          "cirurgico": {
+            "n": 0,
+            "mediana": null,
+            "media": null
+          },
+          "tecnicas": {
+            "n": 96,
+            "mediana": 0,
+            "media": 0
+          }
+        },
+        "leitura": "descoberta 0.0%; behaviorDelta mediano: amplo —, cirúrgico —, técnicas 0"
+      },
+      "h0": {
+        "arm": "h0",
+        "sessoes": 12,
+        "descoberta": 0,
+        "promocaoCerta": 0,
+        "promocaoFalsa": 0,
+        "campeaoFinalCerto": 0,
+        "validadoHoldout": 0,
+        "iteracoesExecutadas": 2,
+        "chamadas": 244,
+        "chamadasProponente": 4,
+        "chamadasReescritor": 0,
+        "chamadasCompetidor": 240,
+        "behaviorDelta": {
+          "amplo": {
+            "n": 24,
+            "mediana": 0,
+            "media": 0
+          },
+          "cirurgico": {
+            "n": 24,
+            "mediana": 0,
+            "media": 0
+          },
+          "tecnicas": {
+            "n": 0,
+            "mediana": null,
+            "media": null
+          }
+        },
+        "leitura": "H0: promoção falsa 0.0% dentro de 5%"
+      }
+    },
+    "leitura": "fonte failures descobre 75.0% vs técnicas 0.0% (OK); behaviorDelta mediano amplo 1.5 > técnicas 0 (OK); H0 promoção falsa 0.0% (OK)"
   }
 }

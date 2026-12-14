@@ -169,6 +169,8 @@
     "stats:sim": "tsx scripts/stats-sim.ts",
     "gate:lab": "tsx scripts/gate-lab.ts",
     "optimizer:bench": "tsx scripts/optimizer-bench.ts",
+    "naive:baseline": "tsx scripts/naive-baseline.ts",
+    "real:case": "tsx scripts/real-case.ts",
     "lgpd:allowlist": "tsx scripts/gen-lgpd-allowlist.mjs",
     "test": "vitest run",
     "test:watch": "vitest",

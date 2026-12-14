@@ -17,6 +17,7 @@ import {
 } from '../../decisionJudge.js';
 import { contentHash } from '../hash.js';
 import type { ExpectedSpec } from '../groundTruth.js';
+import { resolveJudgeSpecRef, type JudgeSpec } from '../judgeSpec/index.js';
 import type { DecisionJudgeConfig, StageSpec } from '../../types.js';
 import {
   JUDGE_BENCH_VERDICTS,
@@ -182,6 +183,11 @@ export interface JudgeSpecIdentityInput {
   rubricQuestions?: boolean;
   cascade?: boolean;
   judgeModelIds?: readonly string[];
+  /**
+   * J5/J7 (aditivo): definição versionada do juiz (`builtin@1` ou objeto
+   * `judge-spec@1`). Ausente = comportamento de `main` (identidade sem spec).
+   */
+  spec?: JudgeSpec | string;
 }
 
 function clamp01(v: number): number {
@@ -209,10 +215,31 @@ export function judgeSpecIdentity(input: JudgeSpecIdentityInput = {}): JudgeBenc
   const rubricQuestions = input.rubricQuestions !== false;
   const cascade = input.cascade === true;
   const judgeModelIds = cascade ? uniqueModels(input.judgeModelIds) : [];
-  const decisionJudge: DecisionJudgeConfig = { decisionModelId, autoBand, hitlBand, rubricQuestions };
+  const decisionJudge: DecisionJudgeConfig = {
+    decisionModelId,
+    autoBand,
+    hitlBand,
+    rubricQuestions,
+    ...(input.spec !== undefined ? { spec: input.spec } : {}),
+  };
   const contractText = decisionJudgeContractText(decisionJudge);
   const contractHash = contentHash(contractText);
-  const specHash = contentHash({ contractHash, cascade, judgeModelIds });
+  // J5/J7: a identidade da definição (id+hash) entra no `specHash` (o hash do
+  // contrato também muda com ela, porque o texto pina id/hash da spec não
+  // embutida). Sem `spec`, nada muda: é o hash de `main`.
+  const resolvedSpec = input.spec !== undefined ? resolveJudgeSpecRef(input.spec) : null;
+  if (resolvedSpec && !resolvedSpec.ok) {
+    throw new Error(`Definição do juiz inválida para a identidade do banco: ${resolvedSpec.error}`);
+  }
+  const specIdentity = resolvedSpec?.ok ? resolvedSpec.resolved : null;
+  const specHash = contentHash({
+    contractHash,
+    cascade,
+    judgeModelIds,
+    ...(specIdentity && !specIdentity.embedded
+      ? { judgeSpecId: specIdentity.identity.id, judgeSpecHash: specIdentity.identity.hash }
+      : {}),
+  });
   return {
     decisionModelId,
     autoBand,
@@ -223,6 +250,9 @@ export function judgeSpecIdentity(input: JudgeSpecIdentityInput = {}): JudgeBenc
     contractText,
     contractHash,
     specHash,
+    ...(specIdentity && !specIdentity.embedded
+      ? { judgeSpecId: specIdentity.identity.id, judgeSpecHash: specIdentity.identity.hash }
+      : {}),
   };
 }
 

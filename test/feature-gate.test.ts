@@ -8,7 +8,8 @@
 //
 // Este arquivo cobre:
 //   • cada entrada de PENDING_FEATURES nos dois dialetos (arena e RunConfig);
-//   • pendência por VALOR (`training.candidates.sources`: demos→P1, failures→P2);
+//   • `training.candidates.sources` liberado por P1/P2 (`techniques` default |
+//     `demos` | `failures`): nenhum valor é pendência e o schema aceita a lista;
 //   • campos que JÁ existem seguem aceitos (autoBand, hitlBand, ...);
 //   • ausência de campo novo = nenhum comportamento/estrutura nova;
 //   • whitelists silenciosos (`variationConfigFrom` nos dois lados e
@@ -33,6 +34,7 @@ import {
 import { parseArenaConfig, CONFIG_DOC_ANNEXES } from '../src/configFile.js';
 import { parseArenaConfig as parseArenaConfigWeb } from '../web/src/engine/configFile.js';
 import { parseRunConfig } from '../src/runConfigSchema.js';
+import { arenaConfigToRunConfig } from '../src/arenaConfig.js';
 import { unknownKeyIssues, unknownKeysMessage } from '../src/configKeys.js';
 import { variationConfigFrom } from '../src/trainer.js';
 import { variationConfigFrom as variationConfigFromWeb } from '../web/src/engine/trainer.js';
@@ -139,31 +141,41 @@ function valorDeAmostra(caminho: string): unknown {
 // ---------------------------------------------------------------------------
 
 describe('F2 — PENDING_FEATURES cobre todos os nomes reservados do ROADMAP', () => {
-  const esperados = [
-    'rigor',
-    'sampling.targetDeltaPp',
-    'sampling.looks',
-    'sampling.spending',
-    'sampling.repeats',
-    'sampling.estimator',
-    'judging.decision.policy',
-    'judging.decision.shadow',
-    'judging.decision.shadowRate',
-    'training.candidates.perIteration',
-    'training.candidates.sources',
-    'training.candidates.allocation',
-    'training.candidates.techniqueStats',
-    'training.holdout',
-  ];
+  // E5 liberou `sampling.estimator` (`classic` default | `ppi` em compare/vary;
+  // no treino `ppi` é recusado com `config.estimator_training_only`, exit 3):
+  // não sobrou nenhum nome reservado pendente.
+  const esperados: string[] = [];
 
-  it('todos os 14 nomes reservados ainda pendentes estão na tabela (spec/J6/D2 liberados)', () => {
-    expect(Object.keys(PENDING_FEATURES)).toEqual(expect.arrayContaining(esperados));
+  it('todos os nomes reservados do ROADMAP foram liberados (PENDING_FEATURES vazia)', () => {
+    expect(Object.keys(PENDING_FEATURES)).toEqual(esperados);
     expect(Object.hasOwn(PENDING_FEATURES, 'judging.decision.spec')).toBe(false);
     expect(Object.hasOwn(PENDING_FEATURES, 'judging.decision.panel')).toBe(false);
     expect(Object.hasOwn(PENDING_FEATURES, 'judging.decision.aggregation')).toBe(false);
     // D2 liberou `sampling.maxScenarios` e `scenarios.sample`.
     expect(Object.hasOwn(PENDING_FEATURES, 'sampling.maxScenarios')).toBe(false);
     expect(Object.hasOwn(PENDING_FEATURES, 'scenarios.sample')).toBe(false);
+    // E2 liberou `sampling.looks` e `sampling.spending`.
+    expect(Object.hasOwn(PENDING_FEATURES, 'sampling.looks')).toBe(false);
+    expect(Object.hasOwn(PENDING_FEATURES, 'sampling.spending')).toBe(false);
+    // J8 liberou `judging.decision.shadow` e `judging.decision.shadowRate`.
+    expect(Object.hasOwn(PENDING_FEATURES, 'judging.decision.shadow')).toBe(false);
+    expect(Object.hasOwn(PENDING_FEATURES, 'judging.decision.shadowRate')).toBe(false);
+    // D4 liberou `training.holdout` (`pinned`/`by`/`maxLooks`/`strict`).
+    expect(Object.hasOwn(PENDING_FEATURES, 'training.holdout')).toBe(false);
+    // E3 liberou `training.candidates.perIteration` (1..24; >6 liga a corrida).
+    expect(Object.hasOwn(PENDING_FEATURES, 'training.candidates.perIteration')).toBe(false);
+    // E1 liberou `rigor` e `sampling.targetDeltaPp` (perfis/planejador).
+    expect(Object.hasOwn(PENDING_FEATURES, 'rigor')).toBe(false);
+    expect(Object.hasOwn(PENDING_FEATURES, 'sampling.targetDeltaPp')).toBe(false);
+    // E4 liberou `sampling.repeats` (1..5 | 'auto' em train/vary; flag `--repeats`).
+    expect(Object.hasOwn(PENDING_FEATURES, 'sampling.repeats')).toBe(false);
+    // J7 liberou `judging.decision.policy`.
+    expect(Object.hasOwn(PENDING_FEATURES, 'judging.decision.policy')).toBe(false);
+    // P4 liberou `training.candidates.allocation` e `techniqueStats`.
+    expect(Object.hasOwn(PENDING_FEATURES, 'training.candidates.allocation')).toBe(false);
+    expect(Object.hasOwn(PENDING_FEATURES, 'training.candidates.techniqueStats')).toBe(false);
+    // E5 liberou `sampling.estimator` (compare/vary; train recusa `ppi` com code próprio).
+    expect(Object.hasOwn(PENDING_FEATURES, 'sampling.estimator')).toBe(false);
     for (const chave of esperados) {
       const f = PENDING_FEATURES[chave]!;
       expect(f.task, chave).toMatch(/^[A-Z]\d+$/u);
@@ -171,33 +183,145 @@ describe('F2 — PENDING_FEATURES cobre todos os nomes reservados do ROADMAP', (
     }
   });
 
-  it('pendência por VALOR: demos→P1; failures→P2; techniques isolado não acusa P1/P2', () => {
-    const demos = pendingFeatureIssues(
-      { training: { candidates: { sources: ['techniques', 'demos'] } } },
-      { dialect: 'arena' },
-    );
-    expect(demos).toHaveLength(1);
-    expect(demos[0]).toMatchObject({ path: 'training.candidates.sources', value: 'demos', task: 'P1' });
-    const msgDemos = featurePendingMessage(demos);
-    expect(msgDemos).toContain('demos');
-    expect(msgDemos).toContain('P1');
-    // O cenário 6 exige que SÓ `demos` seja citado (nem `techniques`, nem P2/failures).
-    expect(msgDemos).not.toContain('techniques');
-    expect(msgDemos).not.toContain('P2');
-    expect(msgDemos).not.toContain('failures');
+  it('P1/P2 — `training.candidates.sources` está liberado: nenhuma lista de fontes é pendência', () => {
+    // `techniques` é o default de hoje; `demos` (P1) e `failures` (P2) foram
+    // liberados — o gate não recusa mais nenhum valor de fonte.
+    for (const sources of [
+      ['techniques'],
+      ['techniques', 'demos'],
+      ['techniques', 'failures'],
+      ['demos', 'failures'],
+      ['techniques', 'demos', 'failures'],
+      ['failures'],
+      ['demos'],
+    ]) {
+      expect(
+        pendingFeatureIssues({ training: { candidates: { sources } } }, { dialect: 'arena' }),
+        sources.join(','),
+      ).toEqual([]);
+    }
+    // A entrada por VALOR saiu de PENDING_FEATURES (não há mais pendência por valor).
+    expect(Object.hasOwn(PENDING_FEATURES, 'training.candidates.sources')).toBe(false);
+  });
 
-    const failures = pendingFeatureIssues(
-      { training: { candidates: { sources: ['techniques', 'failures'] } } },
-      { dialect: 'arena' },
-    );
-    expect(failures).toHaveLength(1);
-    expect(failures[0]).toMatchObject({ path: 'training.candidates.sources', value: 'failures', task: 'P2' });
-    expect(featurePendingMessage(failures)).not.toContain('demos');
-
-    // `techniques` é o default de hoje: não é pendência por valor.
+  it('P1/P2 — schema aceita `training.candidates.sources` nos dois parsers e no RunConfig cru', () => {
+    const ARENA_TRAIN = {
+      format: 'arena-config@1',
+      mode: 'training',
+      theme: 'suporte',
+      stages: 3,
+      prompt: { text: 'Você é um assistente.' },
+      variation: { techniques: ['cot', 'format'] },
+      models: { datagen: 'a/datagen', judges: ['a/judge'], reference: 'a/ref', contestant: 'a/c' },
+    };
+    for (const sources of [
+      ['techniques'],
+      ['techniques', 'demos'],
+      ['techniques', 'failures'],
+      ['demos', 'failures'],
+      ['techniques', 'demos', 'failures'],
+      ['failures'],
+    ]) {
+      const arena = parseArenaConfig({ ...ARENA_TRAIN, training: { iterations: 3, candidates: { sources } } });
+      expect(arena.ok, `${sources.join(',')}: ${arena.ok ? '' : arena.error}`).toBe(true);
+      if (arena.ok) {
+        expect(arena.config.training?.candidates?.sources).toEqual(sources);
+        const conv = arenaConfigToRunConfig(arena.config);
+        expect(conv.ok, conv.ok ? '' : conv.error).toBe(true);
+        if (conv.ok && conv.config.mode === 'training') {
+          expect(conv.config.candidates?.sources).toEqual(sources);
+        }
+      }
+      // Espelho web do parser de arquivo aceita a mesma forma.
+      const web = parseArenaConfigWeb({ ...ARENA_TRAIN, training: { iterations: 3, candidates: { sources } } });
+      expect(web.ok, `${sources.join(',')} (web): ${web.ok ? '' : web.error}`).toBe(true);
+    }
+    // Valor de fonte fora do enum é recusado pelo schema (não vira pendência).
     expect(
-      pendingFeatureIssues({ training: { candidates: { sources: ['techniques'] } } }, { dialect: 'arena' }),
+      parseArenaConfig({ ...ARENA_TRAIN, training: { candidates: { sources: ['techniques', 'nao-existe'] } } }).ok,
+    ).toBe(false);
+    expect(
+      parseArenaConfig({ ...ARENA_TRAIN, training: { candidates: { sources: [] } } }).ok,
+    ).toBe(false);
+    // RunConfig cru (`runConfigSchema`) também aceita e carrega o campo.
+    const run = parseRunConfig({
+      mode: 'training',
+      theme: 'suporte',
+      stages: 3,
+      datagenModelId: 'a/datagen',
+      judgeModelIds: ['a/judge'],
+      referenceModelId: 'a/ref',
+      contestantModelId: 'a/c',
+      optimizerModelId: 'a/opt',
+      basePrompt: 'Você é um assistente.',
+      iterations: 3,
+      techniqueIds: ['cot', 'format'],
+      candidates: { sources: ['techniques', 'failures'] },
+    });
+    expect(run.ok, run.ok ? '' : run.error).toBe(true);
+    if (run.ok && run.config.mode === 'training') {
+      expect(run.config.candidates?.sources).toEqual(['techniques', 'failures']);
+    }
+  });
+
+  it('P4 — `allocation`/`techniqueStats` liberados: schema nos dois parsers + RunConfig e doc no anexo', () => {
+    expect(
+      pendingFeatureIssues(
+        { training: { candidates: { allocation: 'adaptive', techniqueStats: { path: 'stats.json' } } } },
+        { dialect: 'arena' },
+      ),
     ).toEqual([]);
+    const ARENA_TRAIN = {
+      format: 'arena-config@1',
+      mode: 'training',
+      theme: 'suporte',
+      stages: 3,
+      prompt: { text: 'Você é um assistente.' },
+      variation: { techniques: ['cot', 'format'] },
+      models: { datagen: 'a/datagen', judges: ['a/judge'], reference: 'a/ref', contestant: 'a/c' },
+    };
+    const candidates = { allocation: 'adaptive', techniqueStats: { path: 'stats.json' } };
+    for (const [lado, parse] of [
+      ['Node', parseArenaConfig],
+      ['SPA', parseArenaConfigWeb],
+    ] as const) {
+      const ok = parse({ ...ARENA_TRAIN, training: { iterations: 3, candidates } });
+      expect(ok.ok, `${lado}: ${ok.ok ? '' : ok.error}`).toBe(true);
+      if (ok.ok) {
+        expect(ok.config.training?.candidates?.allocation).toBe('adaptive');
+        expect(ok.config.training?.candidates?.techniqueStats).toEqual({ path: 'stats.json' });
+        const conv = arenaConfigToRunConfig(ok.config);
+        expect(conv.ok, `${lado}: ${conv.ok ? '' : conv.error}`).toBe(true);
+        if (conv.ok && conv.config.mode === 'training') {
+          expect(conv.config.candidates?.allocation).toBe('adaptive');
+          expect(conv.config.candidates?.techniqueStats).toEqual({ path: 'stats.json' });
+        }
+      }
+    }
+    // Valores inválidos: recusados pelo schema (não por pendência).
+    expect(parseArenaConfig({ ...ARENA_TRAIN, training: { candidates: { allocation: 'outra' } } }).ok).toBe(false);
+    expect(parseArenaConfig({ ...ARENA_TRAIN, training: { candidates: { techniqueStats: {} } } }).ok).toBe(false);
+    expect(parseArenaConfig({ ...ARENA_TRAIN, training: { candidates: { techniqueStats: { path: '' } } } }).ok).toBe(false);
+    // RunConfig cru (`runConfigSchema`) também aceita e carrega os campos.
+    const run = parseRunConfig({
+      mode: 'training',
+      theme: 'suporte',
+      stages: 3,
+      datagenModelId: 'a/datagen',
+      judgeModelIds: ['a/judge'],
+      referenceModelId: 'a/ref',
+      contestantModelId: 'a/c',
+      optimizerModelId: 'a/opt',
+      basePrompt: 'Você é um assistente.',
+      iterations: 3,
+      techniqueIds: ['cot', 'format'],
+      candidates,
+    });
+    expect(run.ok, run.ok ? '' : run.error).toBe(true);
+    if (run.ok && run.config.mode === 'training') {
+      expect(run.config.candidates?.allocation).toBe('adaptive');
+      expect(run.config.candidates?.techniqueStats).toEqual({ path: 'stats.json' });
+    }
   });
 
   // Cada campo reservado (e cada valor pendente) recusa nos DOIS dialetos.
@@ -252,34 +376,57 @@ describe('F2 — PENDING_FEATURES cobre todos os nomes reservados do ROADMAP', (
     }
   }
 
-  it('a recusa acontece ANTES do zod (config incompleta com campo reservado ainda é feature_pending)', () => {
-    const arena = parseArenaConfig({ format: 'arena-config@1', rigor: 'rigoroso' });
+  it('não há mais campo reservado: `sampling.estimator` chega ao zod e o treino recusa `ppi` com code próprio', () => {
+    // O objeto é incompleto de propósito: sem o resto o erro é do zod, não do gate.
+    const arena = parseArenaConfig({ format: 'arena-config@1', sampling: { estimator: 'ppi' } });
     expect(arena.ok).toBe(false);
-    if (!arena.ok) expect(arena.code).toBe(FEATURE_PENDING_CODE);
-    const run = parseRunConfig({ rigor: 'rigoroso' });
+    if (!arena.ok) expect(arena.code).not.toBe(FEATURE_PENDING_CODE);
+    const run = parseRunConfig({ sampling: { estimator: 'ppi' } });
     expect(run.ok).toBe(false);
-    if (!run.ok) expect(run.code).toBe(FEATURE_PENDING_CODE);
+    if (!run.ok) expect(run.code).not.toBe(FEATURE_PENDING_CODE);
+    // `train` + `estimator: 'ppi'` = exit 3 com o código estável (antes do zod).
+    const treinoRun = parseRunConfig({ mode: 'training', sampling: { estimator: 'ppi' } });
+    expect(treinoRun.ok).toBe(false);
+    if (!treinoRun.ok) {
+      expect(treinoRun.code).toBe('config.estimator_training_only');
+      expect(treinoRun.error).toMatch(/ppi/u);
+    }
+    const treinoArena = parseArenaConfig({
+      format: 'arena-config@1',
+      mode: 'training',
+      theme: 'suporte',
+      stages: 3,
+      prompt: { text: 'Você é um assistente.' },
+      variation: { techniques: ['cot', 'format'] },
+      models: { datagen: 'a/datagen', judges: ['a/judge'], reference: 'a/ref', contestant: 'a/c' },
+      sampling: { estimator: 'ppi' },
+    });
+    expect(treinoArena.ok).toBe(false);
+    if (!treinoArena.ok) expect(treinoArena.code).toBe('config.estimator_training_only');
+    // `rigor`/`targetDeltaPp` (E1) já são LIBERADOS: sem o resto o erro é do zod.
+    const arenaRigor = parseArenaConfig({ format: 'arena-config@1', rigor: 'rigoroso' });
+    expect(arenaRigor.ok).toBe(false);
+    if (!arenaRigor.ok) expect(arenaRigor.code).not.toBe(FEATURE_PENDING_CODE);
   });
 
-  it('vários campos reservados juntos: cada um cita a própria task dona', () => {
-    const cru = {
-      ...ARENA_COMPARE,
-      rigor: 'exaustivo',
-      sampling: { looks: [100, 200], estimator: 'ppi' },
-      training: { holdout: { by: 'date' } },
-    };
-    const issues = pendingFeatureIssues(cru, { dialect: 'arena' });
-    expect(issues.map((i) => [i.path, i.task])).toEqual([
-      ['rigor', 'E1'],
-      ['sampling.looks', 'E2'],
-      ['sampling.estimator', 'E5'],
-      ['training.holdout', 'D4'],
-    ]);
-    const msg = featurePendingMessage(issues);
-    expect(msg).toContain('E1');
-    expect(msg).toContain('E2');
-    expect(msg).toContain('E5');
-    expect(msg).toContain('D4');
+  it('E5 — `sampling.estimator` está liberado: `ppi` em compare/vary não é pendência; no treino recusa', () => {
+    const cru = { ...ARENA_COMPARE, sampling: { estimator: 'ppi' } };
+    expect(pendingFeatureIssues(cru, { dialect: 'arena' })).toEqual([]);
+    for (const [lado, parse] of [
+      ['Node', parseArenaConfig],
+      ['SPA', parseArenaConfigWeb],
+    ] as const) {
+      const ok = parse(cru);
+      expect(ok.ok, `${lado}: ${ok.ok ? '' : ok.error}`).toBe(true);
+      if (ok.ok) {
+        expect(ok.config.sampling?.estimator, lado).toBe('ppi');
+        const conv = arenaConfigToRunConfig(ok.config);
+        expect(conv.ok, `${lado}: ${conv.ok ? '' : conv.error}`).toBe(true);
+        if (conv.ok) expect(conv.config.sampling?.estimator, lado).toBe('ppi');
+      }
+    }
+    // E4 liberou `sampling.repeats`: não cai em feature_pending.
+    expect(pendingFeatureIssues({ ...ARENA_COMPARE, sampling: { repeats: 'auto' } }, { dialect: 'arena' })).toEqual([]);
   });
 });
 
@@ -367,6 +514,10 @@ describe('F2 — campos existentes seguem aceitos e ausência de campo novo não
     // no teto de 20.480 bytes e não cresce).
     expect(CONFIG_DOC_ANNEXES).toContain('agent-docs/judge.md');
     expect(CONFIG_DOC_ANNEXES).toContain('agent-docs/rigor.md');
+    // E1 criou `rigor-profiles.md` (o `rigor.md` está no teto de 20 KiB).
+    expect(CONFIG_DOC_ANNEXES).toContain('agent-docs/rigor-profiles.md');
+    // P4: `allocation.md` (alocação adaptativa de técnicas).
+    expect(CONFIG_DOC_ANNEXES).toContain('agent-docs/allocation.md');
   });
 });
 
@@ -488,42 +639,57 @@ describe('F2 — os dois whitelists silenciosos preservam os campos reservados',
 // 4. Flags ocultas: mapeiam para os mesmos campos e caem na mesma recusa
 // ---------------------------------------------------------------------------
 
-const FLAGS_RESERVADAS: Array<{ flag: string; valor: string; caminho: string; task: string }> = [
-  { flag: '--rigor', valor: 'rigoroso', caminho: 'rigor', task: 'E1' },
-  { flag: '--target-delta', valor: '10', caminho: 'sampling.targetDeltaPp', task: 'E1' },
-  { flag: '--looks', valor: '100,200', caminho: 'sampling.looks', task: 'E2' },
-  { flag: '--holdout-by', valor: 'date', caminho: 'training.holdout', task: 'D4' },
-  { flag: '--technique-stats', valor: 'stats.json', caminho: 'training.candidates.techniqueStats', task: 'P4' },
+const FLAGS_E1_LIBERADAS: Array<{ flag: string; valor: string; campo: 'rigor' | 'targetDeltaPp'; esperado: unknown }> = [
+  { flag: '--rigor', valor: 'rigoroso', campo: 'rigor', esperado: 'rigoroso' },
+  { flag: '--target-delta', valor: '10', campo: 'targetDeltaPp', esperado: 10 },
 ];
 
-describe('F2 — flags ocultas preenchem os campos reservados e caem na mesma recusa', () => {
-  it('pendingFlagFields mapeia cada uma das 5 flags ainda reservadas para o caminho/task esperado', () => {
-    for (const { flag, valor, caminho, task } of FLAGS_RESERVADAS) {
+describe('E1 — `--rigor`/`--target-delta` liberadas: help, campos e recusa de uso (exit 2)', () => {
+  it('pendingFlagFields mapeia as flags liberadas para rigor/sampling.targetDeltaPp (sem pendência)', () => {
+    for (const { flag, valor, campo, esperado } of FLAGS_E1_LIBERADAS) {
       const nome = flag.replace(/^--/u, '');
       const campos = pendingFlagFields({ [nome]: valor });
-      const issues = pendingFeatureIssues(campos, { dialect: 'run' });
-      expect(issues, flag).toHaveLength(1);
-      expect(issues[0], flag).toMatchObject({ path: caminho, task, flag });
-      const msg = featurePendingMessage(issues);
-      expect(msg, flag).toContain(caminho);
-      expect(msg, flag).toContain(task);
-      expect(msg, flag).toContain(flag);
+      if (campo === 'rigor') expect(campos).toEqual({ rigor: esperado });
+      else expect(campos).toEqual({ sampling: { targetDeltaPp: esperado } });
+      expect(pendingFeatureIssues(campos, { dialect: 'run' })).toEqual([]);
+    }
+    // Valor inválido = uso (exit 2), não config nem pendência.
+    for (const [flag, valor] of [
+      ['--rigor', 'turbo'],
+      ['--target-delta', '99'],
+    ] as const) {
+      expect(() => pendingFlagFields({ [flag.replace(/^--/u, '')]: valor })).toThrow(/--(?:rigor|target-delta)/u);
     }
   });
 
-  it('as 5 flags reservadas existem em RUN_OPTIONS, mas NÃO no help nem no config example', async () => {
+  it('as flags E1 aparecem no help de compare/vary/train e do estimate', async () => {
     const { RUN_OPTIONS } = await import('../src/cli/commands/run.js');
     const help = await import('../src/cli/help.js');
-    for (const { flag } of FLAGS_RESERVADAS) {
+    for (const { flag } of FLAGS_E1_LIBERADAS) {
       const nome = flag.replace(/^--/u, '');
       expect(Object.hasOwn(RUN_OPTIONS, nome), flag).toBe(true);
-      // O help por comando é estático; a flag oculta não aparece em nenhum.
-      for (const cmd of ['compare', 'vary', 'train']) {
-        expect(help.renderCommandHelp(cmd), `${flag} em ${cmd} --help`).not.toContain(flag);
+      for (const cmd of ['compare', 'vary', 'train', 'estimate']) {
+        expect(help.renderCommandHelp(cmd), `${flag} em ${cmd} --help`).toContain(flag);
       }
     }
   });
 
+  it('E1 — `--rigor`/`--target-delta` sobrescrevem o arquivo antes do parse', async () => {
+    const { configFromJson } = await import('../src/cli/commands/run.js');
+    const arena = {
+      ...ARENA_COMPARE,
+      scenarios: [{ id: 's1', question: 'q', productContext: 'c', maxTokens: 100, expected: 'ok', labelSet: ['ok', 'nao'] }],
+    };
+    const cfg = await configFromJson(arena, {}, { rigor: 'rigoroso', targetDeltaPp: 10 });
+    expect(cfg.rigor).toBe('rigoroso');
+    expect(cfg.sampling).toEqual({ targetDeltaPp: 10 });
+    const cru = await configFromJson({ ...RUN_COMPARE }, {}, { rigor: 'padrao', targetDeltaPp: 15 });
+    expect(cru.rigor).toBe('padrao');
+    expect(cru.sampling).toEqual({ targetDeltaPp: 15 });
+  });
+});
+
+describe('F2 — flags liberadas por D2/E2/E3/P4/J3 seguem aceitas no caminho das flags e do --config', () => {
   it('D2 — `--max-scenarios` liberada: aparece no help, mapeia para sampling.maxScenarios e CONFIG sobrescreve', async () => {
     const { RUN_OPTIONS, pendingFlagFields: fields, configFromJson } = await import('../src/cli/commands/run.js');
     const help = await import('../src/cli/help.js');
@@ -537,6 +703,142 @@ describe('F2 — flags ocultas preenchem os campos reservados e caem na mesma re
     // ignorada em silêncio): o config resultante carrega o teto.
     const cfg = await configFromJson({ ...ARENA_COMPARE }, {}, { maxScenarios: 400 });
     expect(cfg.sampling).toEqual({ maxScenarios: 400 });
+  });
+
+  it('E2 — `--looks`/`--spending` liberadas: help do treino, mapeiam para sampling e CONFIG sobrescreve', async () => {
+    const { RUN_OPTIONS, pendingFlagFields: fields, configFromJson } = await import('../src/cli/commands/run.js');
+    const help = await import('../src/cli/help.js');
+    expect(Object.hasOwn(RUN_OPTIONS, 'looks')).toBe(true);
+    expect(Object.hasOwn(RUN_OPTIONS, 'spending')).toBe(true);
+    expect(help.renderCommandHelp('train')).toContain('--looks');
+    expect(help.renderCommandHelp('train')).toContain('--spending');
+    // compare/vary ainda não têm parada (E6): a flag não aparece no help deles.
+    for (const cmd of ['compare', 'vary']) {
+      expect(help.renderCommandHelp(cmd), `--looks em ${cmd} --help`).not.toContain('--looks');
+      expect(help.renderCommandHelp(cmd), `--spending em ${cmd} --help`).not.toContain('--spending');
+    }
+    expect(fields({ looks: 'auto' })).toEqual({ sampling: { looks: 'auto' } });
+    expect(fields({ looks: 'off' })).toEqual({ sampling: { looks: 'off' } });
+    expect(fields({ looks: '50,100,200' })).toEqual({ sampling: { looks: [50, 100, 200] } });
+    expect(fields({ spending: 'pocock' })).toEqual({ sampling: { spending: 'pocock' } });
+    expect(pendingFeatureIssues(fields({ looks: [50, 100], spending: 'obf' }), { dialect: 'run' })).toEqual([]);
+    // Com `--config`, as flags sobrescrevem `sampling.*` ANTES do parse.
+    const arenaTreino = {
+      ...ARENA_COMPARE,
+      mode: 'training',
+      models: {
+        datagen: 'a/datagen',
+        judges: ['a/judge'],
+        reference: 'a/reference',
+        contestant: 'a/contestant',
+      },
+      prompt: { text: 'Responda alfa.' },
+      variation: { techniques: ['persona', 'constraints'] },
+      training: { iterations: 2 },
+    };
+    const cfg = await configFromJson(arenaTreino, {}, { looks: [50, 100], spending: 'pocock' });
+    expect(cfg.sampling).toEqual({ looks: [50, 100], spending: 'pocock' });
+  });
+
+  it('E2 — `sampling.looks`/`spending` aceitos no treino (dois parsers + RunConfig) e recusados fora dele', () => {
+    const arenaTreino = {
+      ...ARENA_COMPARE,
+      mode: 'training',
+      models: {
+        datagen: 'a/datagen',
+        judges: ['a/judge'],
+        reference: 'a/reference',
+        contestant: 'a/contestant',
+      },
+      prompt: { text: 'Responda alfa.' },
+      training: { iterations: 2 },
+      sampling: { looks: 'auto', spending: 'obf' },
+    };
+    for (const [lado, parse] of [
+      ['Node', parseArenaConfig],
+      ['SPA', parseArenaConfigWeb],
+    ] as const) {
+      const ok = parse(arenaTreino);
+      expect(ok.ok, `${lado}: ${ok.ok ? '' : ok.error}`).toBe(true);
+      if (ok.ok) expect(ok.config.sampling).toEqual({ looks: 'auto', spending: 'obf' });
+      // Compare/vary: campo de ESCOPO DE MODO — o arquivo valida (o formulário
+      // avisa "não se aplica ao modo") e o RunConfig sai limpo, sem as paradas.
+      const compare = parse({ ...ARENA_COMPARE, sampling: { looks: 'auto' } });
+      expect(compare.ok, `${lado}: ${compare.ok ? '' : compare.error}`).toBe(true);
+      if (compare.ok) {
+        const conv = arenaConfigToRunConfig(compare.config);
+        expect(conv.ok, `${lado}: ${conv.ok ? '' : conv.error}`).toBe(true);
+        if (conv.ok) expect((conv.config as { sampling?: unknown }).sampling).toBeUndefined();
+      }
+      // No TREINO, `spending` sem `looks` não configura nada → recusa.
+      const semLooks = parse({ ...arenaTreino, sampling: { spending: 'pocock' } });
+      expect(semLooks.ok).toBe(false);
+      if (!semLooks.ok) expect(semLooks.code).toBe('config.spending_without_looks');
+    }
+    const runTreino = {
+      ...RUN_COMPARE,
+      mode: 'training',
+      contestantModelId: 'a/contestant',
+      referenceModelId: 'a/reference',
+      techniqueIds: ['persona', 'constraints'],
+      iterations: 2,
+      basePrompt: 'Responda alfa.',
+      sampling: { looks: [50, 100], spending: 'pocock' },
+    };
+    const run = parseRunConfig(runTreino);
+    expect(run.ok, run.ok ? '' : run.error).toBe(true);
+    if (run.ok) expect(run.config.sampling).toEqual({ looks: [50, 100], spending: 'pocock' });
+    const runCompare = parseRunConfig({ ...RUN_COMPARE, sampling: { looks: 'auto' } });
+    expect(runCompare.ok).toBe(false);
+    if (!runCompare.ok) expect(runCompare.code).toBe('config.sampling_training_only');
+    // `--looks` em compare/vary cai na MESMA recusa de modo (exit 3).
+    const runCompareRaw = parseRunConfig({ ...RUN_COMPARE, sampling: { looks: 'auto' } });
+    expect(runCompareRaw.ok).toBe(false);
+  });
+
+  it('P4 — `--technique-stats` liberada: help do treino, mapeia para candidates e CONFIG sobrescreve', async () => {
+    const { RUN_OPTIONS, pendingFlagFields: fields, configFromJson } = await import('../src/cli/commands/run.js');
+    const help = await import('../src/cli/help.js');
+    expect(Object.hasOwn(RUN_OPTIONS, 'technique-stats')).toBe(true);
+    expect(help.renderCommandHelp('train')).toContain('--technique-stats');
+    // Fora do treino o help não oferece a flag (e a CLI recusa com exit 2).
+    for (const cmd of ['compare', 'vary']) {
+      expect(help.renderCommandHelp(cmd), `--technique-stats em ${cmd} --help`).not.toContain('--technique-stats');
+    }
+    expect(fields({ 'technique-stats': 'stats.json' })).toEqual({
+      candidates: { techniqueStats: { path: 'stats.json' } },
+    });
+    expect(pendingFeatureIssues(fields({ 'technique-stats': 'stats.json' }), { dialect: 'run' })).toEqual([]);
+    // Com `--config`, a flag sobrescreve `training.candidates.techniqueStats.path`
+    // ANTES do parse (o caminho da flag vira absoluto; não é ignorado em silêncio).
+    const arenaTreino = {
+      ...ARENA_COMPARE,
+      mode: 'training',
+      models: {
+        datagen: 'a/datagen',
+        judges: ['a/judge'],
+        reference: 'a/reference',
+        contestant: 'a/contestant',
+      },
+      prompt: { text: 'Responda alfa.' },
+      variation: { techniques: ['persona', 'constraints'] },
+      training: { iterations: 2 },
+    };
+    const cfg = await configFromJson(arenaTreino, {}, { techniqueStatsPath: 'stats.json' });
+    expect(cfg.mode).toBe('training');
+    expect((cfg as TrainingConfig).candidates?.techniqueStats?.path).toMatch(/stats\.json$/u);
+    expect(path.isAbsolute((cfg as TrainingConfig).candidates?.techniqueStats?.path ?? '')).toBe(true);
+    // No ARQUIVO, o `{ path }` é relativo ao diretório do config (como o
+    // `judging.decision.spec { path }`); a flag é relativa ao cwd (acima).
+    const arenaComArquivo = {
+      ...arenaTreino,
+      training: { iterations: 2, candidates: { allocation: 'adaptive', techniqueStats: { path: 'dados/stats.json' } } },
+    };
+    const cfgArquivo = await configFromJson(arenaComArquivo, {}, { baseDir: path.resolve('/tmp', 'p4-cfg') });
+    expect((cfgArquivo as TrainingConfig).candidates?.techniqueStats?.path).toBe(
+      path.resolve('/tmp', 'p4-cfg', 'dados/stats.json'),
+    );
+    expect((cfgArquivo as TrainingConfig).candidates?.allocation).toBe('adaptive');
   });
 
   it('J3 — `judging.decision.spec` liberado: builtin@1 e objeto inline aceitos; inválido recusado citando o campo', () => {
@@ -612,16 +914,47 @@ function grava(nome: string, json: unknown): string {
 }
 
 describe('F2 — CLI (processo real): config validate, --config, flags e --dry-run', { timeout: 180_000 }, () => {
-  it('cenário 2: "rigor": "rigoroso" → exit 3, config.feature_pending, cita rigor e a E1', () => {
-    const file = grava('rigor.json', { ...ARENA_COMPARE, rigor: 'rigoroso' });
+  it('E5 — `sampling.estimator: "ppi"` em compare é LIBERADO (validate exit 0); em train → exit 3 config.estimator_training_only', () => {
+    const file = grava('estimator.json', { ...ARENA_COMPARE, sampling: { estimator: 'ppi' } });
     const r = cli(['config', 'validate', file, '--json']);
-    expect(r.status).toBe(EXIT.CONFIG);
-    const env = envelope(r);
+    expect(r.status, r.stderr).toBe(EXIT.OK);
+    expect(envelope(r).ok).toBe(true);
+    const treino = grava('estimator-train.json', {
+      format: 'arena-config@1',
+      mode: 'training',
+      theme: 'suporte',
+      stages: 3,
+      prompt: { text: 'Você é um assistente.' },
+      variation: { techniques: ['cot', 'format'] },
+      models: { datagen: 'a/datagen', judges: ['a/judge'], reference: 'a/ref', contestant: 'a/c' },
+      sampling: { estimator: 'ppi' },
+    });
+    const rt = cli(['config', 'validate', treino, '--json']);
+    expect(rt.status, rt.stderr).toBe(EXIT.CONFIG);
+    const env = envelope(rt);
     expect(env.ok).toBe(false);
-    expect(env.error?.code).toBe('config.feature_pending');
+    expect(env.error?.code).toBe('config.estimator_training_only');
     expect(env.error?.kind).toBe('config');
-    expect(env.error?.message).toContain('rigor');
-    expect(env.error?.message).toContain('E1');
+    expect(env.error?.message).toMatch(/ppi/u);
+    expect(env.error?.message).toMatch(/training|treino/u);
+  });
+
+  it('E1 — `rigor: "rigoroso"` sintético é LIBERADO e recusado pelo teto sintético (não feature_pending)', () => {
+    const file = grava('rigor.json', {
+      format: 'arena-config@1',
+      mode: 'training',
+      theme: 'suporte',
+      stages: 3,
+      rigor: 'rigoroso',
+      prompt: { text: 'Você é um assistente.' },
+      variation: { techniques: ['cot', 'format'] },
+      models: { datagen: 'a/datagen', judges: ['a/judge'], reference: 'a/ref', contestant: 'a/c' },
+    });
+    const r = cli(['config', 'validate', file, '--json']);
+    expect(r.status, r.stderr).toBe(EXIT.CONFIG);
+    const env = envelope(r);
+    expect(env.error?.code).toBe('config.synthetic_stage_cap');
+    expect(env.error?.message).toMatch(/Teto sintético de 50/u);
   });
 
   it('cenário 3: "rigr": "rigoroso" → exit 3, config.unknown_key (como hoje)', () => {
@@ -643,42 +976,65 @@ describe('F2 — CLI (processo real): config validate, --config, flags e --dry-r
     expect(envelope(r).ok).toBe(true);
   });
 
-  it("cenário 6: sources ['techniques','demos'] → recusa só o valor demos, citando a P1", () => {
-    const file = grava('sources.json', {
-      ...ARENA_COMPARE,
-      training: { iterations: 3, candidates: { sources: ['techniques', 'demos'] } },
+  it("cenário 6 (P1/P2): sources ['techniques','demos'] e ['techniques','failures'] → exit 0 (liberado)", () => {
+    const base = {
+      format: 'arena-config@1',
+      mode: 'training',
+      theme: 'suporte',
+      stages: 3,
+      prompt: { text: 'Você é um assistente.' },
+      variation: { techniques: ['cot', 'format'] },
+      models: { datagen: 'a/datagen', judges: ['a/judge'], reference: 'a/ref', contestant: 'a/c' },
+    };
+    for (const [nome, sources] of [
+      ['exemplos', ['techniques', 'demos']],
+      ['falhas', ['techniques', 'failures']],
+      ['so-falhas', ['failures']],
+    ] as const) {
+      const file = grava(`sources-${nome}.json`, {
+        ...base,
+        training: { iterations: 3, candidates: { sources: [...sources] } },
+      });
+      const r = cli(['config', 'validate', file, '--json']);
+      expect(r.status, `${nome}: ${r.stderr}`).toBe(EXIT.OK);
+      expect(envelope(r).ok, nome).toBe(true);
+    }
+    // Fonte desconhecida continua sendo erro de config (schema), não pendência.
+    const invalida = grava('sources-invalida.json', {
+      ...base,
+      training: { iterations: 3, candidates: { sources: ['techniques', 'nao-existe'] } },
     });
+    const bad = cli(['config', 'validate', invalida, '--json']);
+    expect(bad.status).toBe(EXIT.CONFIG);
+    expect(envelope(bad).ok).toBe(false);
+  });
+
+  it('E5 — RunConfig cru com `sampling.estimator: "ppi"` em compare é aceito; em training → exit 3 config.estimator_training_only', () => {
+    const file = grava('run-estimator.json', { ...RUN_COMPARE, sampling: { estimator: 'ppi' } });
     const r = cli(['config', 'validate', file, '--json']);
-    expect(r.status).toBe(EXIT.CONFIG);
+    expect(r.status, r.stderr).toBe(EXIT.OK);
+    expect(envelope(r).ok).toBe(true);
+    const trainFile = grava('run-estimator-train.json', {
+      ...RUN_COMPARE,
+      mode: 'training',
+      sampling: { estimator: 'ppi' },
+    });
+    const rt = cli(['config', 'validate', trainFile, '--json']);
+    expect(rt.status, rt.stderr).toBe(EXIT.CONFIG);
+    const env = envelope(rt);
+    expect(env.error?.code).toBe('config.estimator_training_only');
+    expect(env.error?.message).toMatch(/ppi/u);
+  });
+
+  it('E5 — `--config` com `sampling.estimator: "ppi"` NÃO cai em feature_pending (compare --dry-run segue ao pré-voo)', () => {
+    const file = grava('config-estimator.json', { ...ARENA_COMPARE, sampling: { estimator: 'ppi' } });
+    const r = cli(['compare', '--config', file, '--budget', '5', '--dry-run', '--json']);
     const env = envelope(r);
-    expect(env.error?.code).toBe('config.feature_pending');
-    expect(env.error?.message).toContain('training.candidates.sources');
-    expect(env.error?.message).toContain('demos');
-    expect(env.error?.message).toContain('P1');
-    expect(env.error?.message).not.toContain('techniques');
-    expect(env.error?.message).not.toContain('P2');
+    expect(env.error?.code).not.toBe('config.feature_pending');
+    expect(env.error?.message ?? '').not.toContain('reservado');
   });
 
-  it('RunConfig cru com campo reservado (decisionJudge.policy) → exit 3 e cita os dois caminhos', () => {
-    const file = grava('run-policy.json', { ...RUN_COMPARE, decisionJudge: { policy: 'calibrated' } });
-    const r = cli(['config', 'validate', file, '--json']);
-    expect(r.status).toBe(EXIT.CONFIG);
-    const env = envelope(r);
-    expect(env.error?.code).toBe('config.feature_pending');
-    expect(env.error?.message).toContain('judging.decision.policy');
-    expect(env.error?.message).toContain('decisionJudge.policy');
-    expect(env.error?.message).toContain('J7');
-  });
-
-  it('--config com campo reservado → exit 3 config.feature_pending (arquivo e dry-run)', () => {
-    const file = grava('config-rigor.json', { ...ARENA_COMPARE, rigor: 'rigoroso' });
-    const r = cli(['compare', '--config', file, '--dry-run', '--json']);
-    expect(r.status).toBe(EXIT.CONFIG);
-    expect(envelope(r).error?.code).toBe('config.feature_pending');
-    expect(envelope(r).error?.message).toContain('E1');
-  });
-
-  it('cenário 4: `--looks 100,200` no `train --dry-run` → exit 3, config.feature_pending para sampling.looks', () => {
+  it('E2 (antigo cenário 4): `--looks auto` no `train --dry-run` é campo LIBERADO (não cai em feature_pending)', () => {
     const r = cli([
       'train',
       '--theme',
@@ -690,31 +1046,26 @@ describe('F2 — CLI (processo real): config validate, --config, flags e --dry-r
       '--techniques',
       'persona,constraints',
       '--looks',
-      '100,200',
+      'auto',
       '--dry-run',
       '--json',
     ]);
-    expect(r.status).toBe(EXIT.CONFIG);
     const env = envelope(r);
-    expect(env.error?.code).toBe('config.feature_pending');
-    expect(env.error?.message).toContain('sampling.looks');
-    expect(env.error?.message).toContain('E2');
-    expect(env.error?.details?.pending).toEqual([
-      expect.objectContaining({ path: 'sampling.looks', task: 'E2', flag: '--looks' }),
-    ]);
+    expect(env.error?.code).not.toBe('config.feature_pending');
+    expect(env.error?.message ?? '').not.toContain('reservado');
   });
 
-  for (const { flag, valor, caminho, task } of FLAGS_RESERVADAS) {
-    it(`flag oculta ${flag} ${valor} → exit 3, config.feature_pending para ${caminho} (${task})`, () => {
-      const r = cli(['train', flag, valor, '--dry-run', '--json']);
-      expect(r.status, r.stderr).toBe(EXIT.CONFIG);
-      const env = envelope(r);
-      expect(env.error?.code).toBe('config.feature_pending');
-      expect(env.error?.message).toContain(caminho);
-      expect(env.error?.message).toContain(task);
-      expect(env.error?.message).toContain(flag);
-    });
-  }
+  it('E1 — `--rigor`/`--target-delta` no caminho das flags não caem em feature_pending (liberados)', () => {
+    // `--rigor rigoroso` sintético chega ao plano e é recusado pelo teto
+    // sintético (exit 3 config.synthetic_stage_cap) — NUNCA feature_pending.
+    const r = cli(['train', '--theme', 'suporte', '--model', 'a/contestant', '--judge', 'a/judge', '--reference', 'a/ref', '--techniques', 'persona,constraints', '--rigor', 'rigoroso', '--dry-run', '--json']);
+    const env = envelope(r);
+    expect(env.error?.code).toBe('config.synthetic_stage_cap');
+    expect(env.error?.code).not.toBe('config.feature_pending');
+    // `--target-delta` sozinho também não é reservado (o erro, se houver, é outro).
+    const r2 = cli(['train', '--theme', 'suporte', '--model', 'a/contestant', '--judge', 'a/judge', '--reference', 'a/ref', '--techniques', 'persona,constraints', '--target-delta', '10', '--dry-run', '--json']);
+    expect(envelope(r2).error?.code).not.toBe('config.feature_pending');
+  });
 
   it('D2 — `--max-scenarios 400` no caminho das flags não cai em feature_pending (é campo liberado)', () => {
     const r = cli(['train', '--theme', 'suporte', '--model', 'a/contestant', '--judge', 'a/judge', '--techniques', 'persona,constraints', '--max-scenarios', '400', '--dry-run', '--json']);
@@ -767,19 +1118,26 @@ describe('F2 — MCP start_run recusa campo reservado com config.feature_pending
   const chamar = (args: Record<string, unknown>): Promise<ToolCallResult | null> =>
     callTool('start_run', args, async () => 'sk-or-v1-fake-key-para-teste-0000000000');
 
-  it('arena-config@1 com rigor → isError code config.feature_pending, cita rigor e E1', async () => {
+  it('E5 — arena-config@1 com `sampling.estimator: "ppi"` no treino → isError code config.estimator_training_only', async () => {
     const r = await chamar({
-      config: { ...ARENA_COMPARE, rigor: 'rigoroso' },
+      config: {
+        format: 'arena-config@1',
+        mode: 'training',
+        theme: 'suporte',
+        stages: 3,
+        prompt: { text: 'Você é um assistente.' },
+        variation: { techniques: ['cot', 'format'] },
+        models: { datagen: 'a/datagen', judges: ['a/judge'], reference: 'a/ref', contestant: 'a/c' },
+        sampling: { estimator: 'ppi' },
+      },
       budgetUsd: 1,
       idempotencyKey: 'f2-mcp-arena-1',
     });
     expect(r).not.toBeNull();
     expect(r!.isError).toBe(true);
     const erro = mcpJson(r!);
-    expect(erro).toMatchObject({ ok: false, code: 'config.feature_pending' });
-    expect(String(erro.error)).toContain('rigor');
-    expect(String(erro.error)).toContain('E1');
-    expect(String(erro.hint)).toContain('config validate');
+    expect(erro).toMatchObject({ ok: false, code: 'config.estimator_training_only' });
+    expect(String(erro.error)).toMatch(/ppi/u);
   });
 
   it('D2 — RunConfig cru com stages 60 (datagen) → isError code config.synthetic_stage_cap (não feature_pending)', async () => {
@@ -807,45 +1165,66 @@ describe('F2 — featureGate puro (API para as tasks donas)', () => {
     }
   });
 
-  it('sem `format`, detecta o caminho do arena e o do RunConfig (fallback de dialeto)', () => {
-    expect(pendingFeatureIssues({ rigor: 'padrao' }).map((i) => i.path)).toEqual(['rigor']);
-    expect(pendingFeatureIssues({ training: { holdout: { by: 'date' } } }).map((i) => i.path)).toEqual([
-      'training.holdout',
-    ]);
+  it('sem `format`, campos LIBERADOS não geram pendência em nenhum dialeto (tabela vazia)', () => {
+    // E5 liberou `sampling.estimator`: não há mais pendência para detectar.
+    expect(pendingFeatureIssues({ sampling: { estimator: 'ppi' } })).toEqual([]);
+    expect(pendingFeatureIssues({ format: 'arena-config@1', sampling: { estimator: 'ppi' } })).toEqual([]);
+    // E4 liberou `sampling.repeats` — não é mais pendência.
+    expect(pendingFeatureIssues({ sampling: { repeats: 'auto' } })).toEqual([]);
+    // E1 liberou `rigor`/`sampling.targetDeltaPp` — não são mais pendência.
+    expect(pendingFeatureIssues({ rigor: 'padrao', sampling: { targetDeltaPp: 10 } }).map((i) => i.path)).toEqual([]);
+    // D4 liberou `training.holdout` — não é mais pendência.
+    expect(pendingFeatureIssues({ training: { holdout: { by: 'date' } } }).map((i) => i.path)).toEqual([]);
     expect(
       pendingFeatureIssues({ scenarios: { from: 'library', profile: 'p', sample: { size: 400 } } }).map((i) => i.path),
     ).toEqual([]); // D2 liberou `scenarios.sample`
     expect(pendingFeatureIssues({ sampling: { maxScenarios: 400 } }).map((i) => i.path)).toEqual([]);
-    expect(pendingFeatureIssues({ candidates: { allocation: 'adaptive' } }).map((i) => i.path)).toEqual([
-      'training.candidates.allocation',
-    ]);
-    expect(pendingFeatureIssues({ decisionJudge: { shadow: 'pipeline' } }).map((i) => i.path)).toEqual([
-      'judging.decision.shadow',
-    ]);
+    // E2 liberou `sampling.looks`/`sampling.spending`.
+    expect(
+      pendingFeatureIssues({ sampling: { looks: [100, 200], spending: 'obf' } }).map((i) => i.path),
+    ).toEqual([]);
+    // P1/P2 liberaram `training.candidates.sources`: nenhuma fonte é pendência.
+    expect(
+      pendingFeatureIssues({
+        candidates: { sources: ['techniques', 'demos', 'failures'] },
+      }).map((i) => i.path),
+    ).toEqual([]);
+    // P4 liberou `training.candidates.allocation` e `techniqueStats`.
+    expect(
+      pendingFeatureIssues({ candidates: { allocation: 'adaptive', techniqueStats: { path: 's.json' } } }).map((i) => i.path),
+    ).toEqual([]);
+    // J8 liberou `judging.decision.shadow`/`shadowRate` (não são mais pendência).
+    expect(
+      pendingFeatureIssues({ decisionJudge: { shadow: 'pipeline', shadowRate: 0.25 } }).map((i) => i.path),
+    ).toEqual([]);
   });
 
   it('featurePendingMessage é PT-BR, cita caminho/task e aponta a solução', () => {
-    const issues = pendingFeatureIssues({ rigor: 'rigoroso' });
-    expect(issues).toHaveLength(1);
+    // A tabela está vazia (todos os nomes foram liberados); o formatador segue
+    // testado com uma issue sintética (o contrato do envelope não mudou).
+    const issues: PendingFeatureIssue[] = [
+      { path: 'sampling.estimator', task: 'E5', expected: "'classic' | 'ppi'", presentPaths: ['sampling.estimator'] },
+    ];
     const msg = featurePendingMessage(issues);
-    expect(msg).toContain('"rigor"');
-    expect(msg).toContain('E1');
+    expect(msg).toContain('"sampling.estimator"');
+    expect(msg).toContain('E5');
     expect(msg).toMatch(/reservado/u);
     expect(msg).toMatch(/Nada foi executado/u);
     expect(featurePendingMessage([])).toBe('');
   });
 
-  it('a issue carrega o caminho concreto no dialeto lido (RunConfig)', () => {
-    const issues: PendingFeatureIssue[] = pendingFeatureIssues(
-      { decisionJudge: { shadowRate: 0.25 } },
-      { dialect: 'run' },
-    );
-    expect(issues).toHaveLength(1);
-    expect(issues[0]).toMatchObject({
-      path: 'judging.decision.shadowRate',
-      task: 'J8',
-      presentPaths: ['decisionJudge.shadowRate'],
-      runPath: 'decisionJudge.shadowRate',
-    });
+  it('a issue sintética cita o caminho concreto no dialeto lido (RunConfig) e o runPath', () => {
+    const msg = featurePendingMessage([
+      {
+        path: 'judging.decision.policy',
+        task: 'J7',
+        expected: "'default' | 'calibrated' | { path }",
+        presentPaths: ['decisionJudge.policy'],
+        runPath: 'decisionJudge.policy',
+      },
+    ]);
+    expect(msg).toContain('"judging.decision.policy"');
+    expect(msg).toContain('decisionJudge.policy');
+    expect(msg).toContain('J7');
   });
 });

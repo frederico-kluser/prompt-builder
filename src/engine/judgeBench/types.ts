@@ -234,6 +234,14 @@ export interface JudgeBenchRunSpec {
   contractText: string;
   contractHash: string;
   specHash: string;
+  /**
+   * J5/J7 (aditivo): definição versionada do juiz. Presentes só quando a
+   * definição NÃO é a embutida `builtin@1` — sem eles, `looks.jsonl` e os
+   * relatórios de `main` ficam byte a byte iguais (a identidade já vai no
+   * `contractText`/`specHash`).
+   */
+  judgeSpecId?: string;
+  judgeSpecHash?: string;
 }
 
 export interface JudgeBenchLook {
@@ -249,6 +257,9 @@ export interface JudgeBenchLook {
   rubricQuestions: boolean;
   cascade: boolean;
   judgeModelIds: string[];
+  /** J5/J7 (aditivo): id/hash da definição versionada quando não é `builtin@1`. */
+  judgeSpecId?: string;
+  judgeSpecHash?: string;
   /** true = repetição de uma consulta já registrada (exigiu `--again`). */
   again: boolean;
   previousLooks: number;

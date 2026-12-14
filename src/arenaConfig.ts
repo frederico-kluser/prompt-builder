@@ -31,8 +31,9 @@ import type {
 /**
  * `judging.decision` do arquivo → `RunConfigBase.decisionJudge` (só o que veio
  * preenchido). Inclui os campos da F2 conforme as tasks donas liberaram:
- * J6 (`panel`, `aggregation`), J3 (`spec`); `policy`/`shadow`/`shadowRate`
- * seguem reservados (recusados antes do zod pelo gate).
+ * J6 (`panel`, `aggregation`), J3 (`spec`), J7 (`policy`) e J8 (`shadow`,
+ * `shadowRate`). `policy: { path }` é resolvida pelo CLI antes do parse
+ * (`src/cli/judgePolicyIo.ts`), como a spec.
  */
 function decisionJudgeFromFile(
   d:
@@ -56,7 +57,7 @@ function decisionJudgeFromFile(
   if (typeof d.autoBand === 'number') out.autoBand = d.autoBand;
   if (typeof d.hitlBand === 'number') out.hitlBand = d.hitlBand;
   if (typeof d.rubricQuestions === 'boolean') out.rubricQuestions = d.rubricQuestions;
-  // F2: mapeados para o RunConfig (J6/J3 liberados; os demais ainda no gate).
+  // Mapeados para o RunConfig (todos os campos já liberados passam pelo schema).
   if (Array.isArray(d.panel)) out.panel = [...d.panel];
   if (d.aggregation !== undefined) out.aggregation = d.aggregation;
   if (d.spec !== undefined) out.spec = d.spec;
@@ -125,6 +126,15 @@ export function arenaConfigToRunConfig(
     ...(file.mode === 'training' ? { stages: TRAINING_DEFAULT_STAGES } : {}),
     ...overrides,
   };
+  // D4 — `training.holdout` só existe no treino (o parser de arquivo aceita
+  // para a SPA avisar; a run de verdade recusa aqui, sem engolir em silêncio).
+  if (file.mode !== 'training' && file.training?.holdout !== undefined) {
+    return {
+      ok: false,
+      error: 'training.holdout é só do modo training (compare/variation não têm holdout).',
+      code: 'holdout.only_training',
+    };
+  }
   const maxOutputTokens = Math.max(50, file.limits?.maxOutputTokens ?? d.maxOutputTokens);
 
   // Cenarios pinados viram `scenarioSeed` — sem o `id` (o motor re-rotula) e
@@ -134,6 +144,10 @@ export function arenaConfigToRunConfig(
   // aqui so a forma de LISTA vira seed.
   const pinados = Array.isArray(file.scenarios) ? file.scenarios : [];
   const scenarioSeed: StageSpec[] = pinados.map((s) => ({
+    // D2/D4: o id estável (e a data do caso real) sobrevivem à tradução para o
+    // RunConfig — o split pinado (`training.holdout.pinned`) e o split por data
+    // (`by: 'date'`) leem os dois daqui.
+    ...(s.id ? { id: s.id } : {}),
     question: s.question,
     productContext: s.productContext ?? '',
     maxTokens: s.maxTokens && s.maxTokens > 0 ? s.maxTokens : maxOutputTokens,
@@ -143,8 +157,12 @@ export function arenaConfigToRunConfig(
     // Sem esta linha o labelSet sumiria na tradução e o parseRunConfig abaixo
     // recusaria o cenário de rótulo curto (IMPL-003) — whitelist campo a campo.
     ...(s.labelSet !== undefined ? { labelSet: s.labelSet } : {}),
+    ...(s.observedAt ? { observedAt: s.observedAt } : {}),
     origin: 'import' as const,
   }));
+  // D4 — perfil da biblioteca de origem: fica no RunConfig para o treinador
+  // ler/gravar `library/<profile>/holdout-split.json` e o livro-razão.
+  const libRef = !Array.isArray(file.scenarios) && file.scenarios?.from === 'library' ? file.scenarios : undefined;
 
   // D2 — `stages` coerente com o que a run EXECUTA:
   //   • lista inline: nunca menor que a lista (o motor completa o que falta);
@@ -182,6 +200,17 @@ export function arenaConfigToRunConfig(
   const referenceJudging =
     file.judging?.reference ??
     (file.mode !== 'compare' || Boolean(file.models.competitorConfigs?.length));
+  // E2 — `sampling.looks`/`spending` são do gate sequencial do TREINO. Num
+  // arquivo compare/variation o campo é aceito pelo schema (paridade do
+  // formulário: import avisa "não se aplica ao modo") e DROPADO aqui, para o
+  // RunConfig sair limpo — como os demais campos de escopo de modo.
+  const { looks: _looksArq, spending: _spendingArq, ...samplingRestArq } = file.sampling ?? {};
+  const samplingForFile =
+    file.mode === 'training'
+      ? file.sampling
+      : Object.keys(samplingRestArq).length > 0
+        ? samplingRestArq
+        : undefined;
 
   const common = {
     theme: file.theme.trim(),
@@ -205,6 +234,7 @@ export function arenaConfigToRunConfig(
     ...(file.mode === 'compare' && file.repeats ? { repeats: file.repeats } : {}),
     ...(scenarioSeed.length ? { scenarioSeed } : {}),
     ...(file.scenarioBrief?.trim() ? { scenarioBrief: file.scenarioBrief.trim() } : {}),
+    ...(libRef ? { libraryProfile: libRef.profile } : {}),
     // IMPL-056: idiomas do datagen (opt-in; ausente = só pt-BR).
     ...(file.languages?.length ? { languages: [...file.languages] } : {}),
     ...(file.models.reference ? { referenceModelId: file.models.reference } : {}),
@@ -234,7 +264,7 @@ export function arenaConfigToRunConfig(
     // ── F2: campos RESERVADOS (recusados pelo gate antes do zod; mapeados aqui
     // para a task dona só precisar liberar schema + apagar a linha) ──────────
     ...(file.rigor !== undefined ? { rigor: file.rigor } : {}),
-    ...(file.sampling !== undefined ? { sampling: file.sampling } : {}),
+    ...(samplingForFile !== undefined ? { sampling: samplingForFile } : {}),
     ...(!Array.isArray(file.scenarios) && file.scenarios?.sample !== undefined
       ? { scenarioSample: file.scenarios.sample }
       : {}),

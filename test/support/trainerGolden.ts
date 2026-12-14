@@ -277,6 +277,11 @@ export function normalizeGoldenArtifact(raw: {
     if (v && typeof v === 'object') {
       const out: Record<string, unknown> = {};
       for (const k of Object.keys(v as Record<string, unknown>)) {
+        // D6 — `resumeState` é estado OPERACIONAL de retomada gravado no record
+        // da sessão (formato `session-resume@1`); o artefato dourado mede o
+        // comportamento do treino (decisões, placar, custos, eventos), que não
+        // muda. A retomada tem testes próprios (`test/session-resume.test.ts`).
+        if (k === 'resumeState') continue;
         if (key === 'contractAudit' && CONTRACT_AUDIT_VOLATILE.has(k)) {
           out[k] = '<contract-audit>';
           continue;

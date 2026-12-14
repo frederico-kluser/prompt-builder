@@ -241,15 +241,28 @@ describe('IMPL-069 (3) — a run grava a métrica de segurança', { timeout: 30_
     }
   });
 
-  it('os dois orquestradores e os dois trainers estão ligados', () => {
+  it('os dois orquestradores e a costura do treinador estão ligados', () => {
     const ROOT = fileURLToPath(new URL('..', import.meta.url));
     for (const rel of ['src/orchestrator.ts', 'web/src/engine/orchestrator.ts']) {
       const f = readFileSync(path.join(ROOT, rel), 'utf8');
       expect(f, rel).toMatch(/stageSecurity\(stageSpec, stageRecord\.responses, record\.contestants\)/);
       expect(f, rel).toMatch(/summarizeSecurity\(record\.stages\)/);
     }
+    // F4: o gate de segurança vive na fonte única `engine/training/selection.ts`
+    // (usado pela política `fixed-n`/sequenciais) — os trainers consomem essa
+    // costura (`selectionPolicy.decide`), sem um segundo pickWinner paralelo.
+    const selection = readFileSync(path.join(ROOT, 'src/engine/training/selection.ts'), 'utf8');
+    expect(selection, 'selection.ts passa a guarda de segurança ao pickWinner').toMatch(
+      /safety:\s*safetyInputFromRun\(/,
+    );
+    expect(selection, 'selection.ts é quem chama pickWinner').toMatch(/\bpickWinner\(/);
+
     for (const rel of ['src/trainer.ts', 'web/src/engine/trainer.ts']) {
-      expect(readFileSync(path.join(ROOT, rel), 'utf8'), rel).toMatch(/safety:\s*safetyInputFromRun\(selRun\)/);
+      const f = readFileSync(path.join(ROOT, rel), 'utf8');
+      expect(f, `${rel} usa a costura da política de seleção`).toMatch(/selectionPolicy\.decide\(/);
+      expect(f, `${rel} não pode ter um pickWinner paralelo sem a guarda de segurança`).not.toMatch(
+        /\bpickWinner\s*\(/,
+      );
     }
   });
 });

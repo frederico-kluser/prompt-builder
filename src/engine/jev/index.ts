@@ -20,6 +20,7 @@ export * from './techniques.js';
 export * from './contract.js';
 export * from './dossier.js';
 export * from './rewriter.js';
+export * from './transforms.js';
 export * from './train.js';
 export * from './report.js';
 export * from './handoff.js';

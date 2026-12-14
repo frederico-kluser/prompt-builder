@@ -66,6 +66,8 @@ export function parseLooksJsonl(text: string): ParsedLooks {
       rubricQuestions: asBool(o.rubricQuestions, true),
       cascade: asBool(o.cascade, false),
       judgeModelIds: Array.isArray(o.judgeModelIds) ? o.judgeModelIds.filter((x): x is string => typeof x === 'string') : [],
+      ...(typeof o.judgeSpecId === 'string' && o.judgeSpecId.trim() ? { judgeSpecId: o.judgeSpecId.trim() } : {}),
+      ...(typeof o.judgeSpecHash === 'string' && o.judgeSpecHash.trim() ? { judgeSpecHash: o.judgeSpecHash.trim() } : {}),
       again: asBool(o.again, false),
       previousLooks: asNumber(o.previousLooks, 0),
       bench: {
@@ -111,6 +113,8 @@ export function makeLookEntry(opts: {
     rubricQuestions: opts.spec.rubricQuestions,
     cascade: opts.spec.cascade,
     judgeModelIds: [...opts.spec.judgeModelIds],
+    ...(opts.spec.judgeSpecId ? { judgeSpecId: opts.spec.judgeSpecId } : {}),
+    ...(opts.spec.judgeSpecHash ? { judgeSpecHash: opts.spec.judgeSpecHash } : {}),
     again: opts.previousLooks > 0,
     previousLooks: opts.previousLooks,
     bench: { datasetHash: opts.bench.datasetHash, cases: opts.bench.cases },

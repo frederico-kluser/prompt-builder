@@ -244,8 +244,9 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 /**
  * Um `jev-config@1` pronto, com casos inline. `compare` compara a definição
  * original com uma variante no MESMO modelo (sem LLM: nada caro por default);
- * `train` usa só o operador determinístico `add_examples` (sem proponente —
- * o treino do exemplo custa apenas decisões).
+ * `train` usa operadores determinísticos (`add_examples` + `option_order`) e o
+ * gate sequencial `looks: "auto"` (sem proponente — o treino do exemplo custa
+ * apenas decisões).
  */
 export function jevExample(kind: JevExampleKind = 'triagem', mode: JevMode = 'eval'): Record<string, unknown> {
   const b = BASES[kind];
@@ -265,7 +266,15 @@ export function jevExample(kind: JevExampleKind = 'triagem', mode: JevMode = 'ev
   }
   if (mode === 'train') {
     const alvo = Object.keys((b.spec as { questions: Record<string, unknown> }).questions)[0];
-    cfg.train = { iterations: 2, variantsPerIteration: 2, repeats: 1, targetQuestions: [alvo], operators: ['add_examples'], metric: 'brier-cal' };
+    cfg.train = {
+      iterations: 2,
+      variantsPerIteration: 2,
+      repeats: 1,
+      targetQuestions: [alvo],
+      operators: ['add_examples', 'option_order'],
+      looks: 'auto',
+      metric: 'brier-cal',
+    };
     cfg.split = { holdoutRatio: 0.3, seed: 1, stratifyBy: b.stratifyBy };
   }
   return cfg;

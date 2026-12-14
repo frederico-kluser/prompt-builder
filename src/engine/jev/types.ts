@@ -142,6 +142,8 @@ export type JevOperatorId =
   | 'polarity_align'
   | 'rewrite_levels'
   | 'rename_key'
+  | 'untrusted_guard'
+  | 'option_order'
   | 'translate_spec'
   | 'fit_policy';
 
@@ -423,6 +425,8 @@ export interface JevTrainConfig {
   patience: number;
   targetPrecision: number;
   maxCostIncreasePct?: number;
+  /** J10: gate sequencial (caso como unidade). Ausente = gate de hoje (fixed-n). */
+  looks?: JevLooks;
 }
 
 export interface ResolvedJevConfig {
@@ -557,9 +561,51 @@ export interface JevIterationRecord {
     decision: 'promoted' | 'held' | 'inconclusive' | 'baseline' | 'stopped';
     heldBy?: string[];
   };
+  /**
+   * J10 — paradas do gate sequencial (`train.looks`). Ausente quando o gate
+   * é o de hoje (fixed-n). Cada parada é auditável: α pré-registrado, p
+   * ajustado, ganho bruto e desfecho (`continue`/`promote`/`no-gain`/...).
+   */
+  looks?: JevLookRecord[];
   costUsd: number;
   resolvedModel?: string;
 }
+
+/** Uma parada pré-registrada do gate sequencial do treino de decisões. */
+export interface JevLookRecord {
+  /** 0-based: índice da parada. */
+  look: number;
+  /** Casos de SELEÇÃO acumulados até esta parada. */
+  nSelection: number;
+  /** Fração de informação t = nSelection / total de casos de seleção. */
+  t: number;
+  /** α nominal da parada (limiar do max-T; 0 em "só futilidade"). */
+  alpha: number;
+  /** Soma dos α nominais até esta parada. */
+  alphaCumulative: number;
+  /** B do Monte Carlo dimensionado; 0 em "só futilidade". */
+  mcB: number;
+  /** true = α_k inalcançável: a parada não tenta rejeitar. */
+  futilityOnly: boolean;
+  /** Casos de seleção efetivamente revelados até aqui. */
+  nRevealed: number;
+  /** Desfecho da parada. */
+  outcome: 'continue' | 'promote' | 'no-gain' | 'held' | 'inconclusive';
+  /** true = o teste max-T rodou nesta parada. */
+  tested: boolean;
+  /** true = a parada encerrou por futilidade (sem gastar α). */
+  futility?: boolean;
+  /** p ajustado do melhor candidato na parada (auditoria). */
+  pAdjusted?: number;
+  /** Δ bruto do melhor candidato na parada (p.p.; auditoria). */
+  gainPp?: number;
+  bestSpecId?: string;
+  /** α efetivamente gasto até aqui (soma só das paradas testadas). */
+  alphaSpent: number;
+}
+
+/** `train.looks` no `jev-config@1`: `'auto'`, `'off'` ou lista crescente de casos. */
+export type JevLooks = 'auto' | 'off' | number[];
 
 export interface JevHoldout {
   runId: string;
