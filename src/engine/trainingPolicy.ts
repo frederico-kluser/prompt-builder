@@ -38,6 +38,26 @@ export const TRAINING_PATIENCE = 2;
 export const TRAINING_ITERATIONS = { min: 3, max: 5, default: 3 } as const;
 /** Técnicas (variantes reescritas) por iteração. */
 export const TECHNIQUES_PER_ITERATION = { min: 4, max: 6 } as const;
+
+/**
+ * Forma mínima da config que a costura de variantes lê (evita acoplar o módulo
+ * puro ao `RunConfig` inteiro; a E3 só precisa do bloco `candidates`).
+ */
+export interface VariantsCapConfig {
+  mode?: string;
+  candidates?: { perIteration?: number };
+}
+
+/**
+ * Teto de VARIANTES (técnicas) por iteração para a config — costura aberta
+ * pela F6 para a E3 (`training.candidates.perIteration`). Hoje devolve SEMPRE
+ * `TECHNIQUES_PER_ITERATION.max` (6): nenhuma config de hoje muda o teto. A E3
+ * troca o corpo por ler o campo configurado (e liga-lo à corrida de
+ * candidatos); até lá o estimador e o treinador continuam com 6.
+ */
+export function variantsCapFor(_config?: VariantsCapConfig | null): number {
+  return TECHNIQUES_PER_ITERATION.max;
+}
 /** Piso do minibatch de re-avaliação limpa. */
 export const REEVAL_MIN_SCENARIOS = 5;
 

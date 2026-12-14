@@ -118,7 +118,12 @@ export async function pruneExpiredLocal(opts: LocalPruneOptions = {}): Promise<L
         if (alvo.status === 'running') continue;
         // Pelo resumo: dentro do TTL ⇒ fica (o `importedAt` só pode ser MAIS recente).
         if (typeof alvo.startedAt === 'string' && !isOlderThan(alvo.startedAt, now, retentionDays)) continue;
-        const rec = await idbGet<{ status?: unknown; startedAt?: unknown; importedAt?: unknown }>(alvo.recordStore, alvo.id);
+        const rec = await idbGet<{
+          status?: unknown;
+          startedAt?: unknown;
+          importedAt?: unknown;
+          responsesSidecar?: unknown;
+        }>(alvo.recordStore, alvo.id);
         if (rec?.status === 'running') continue;
         const ref = rec ? (localRetentionReferenceMs(rec) ?? String(rec.startedAt ?? '')) : String(alvo.startedAt ?? '');
         if (!isOlderThan(ref, now, retentionDays)) continue;
@@ -134,6 +139,9 @@ export async function pruneExpiredLocal(opts: LocalPruneOptions = {}): Promise<L
           const journal = chavesDeRuns.filter((k) => k.startsWith(prefixo));
           for (const k of journal) ops.push({ store: 'runs', delete: k });
           report.journalEntries += journal.length;
+          // D3 — run grande: o sidecar de respostas mora na store `runResponses`
+          // (IndexedDB v5); sai junto com o record e o resumo.
+          if (rec?.responsesSidecar) ops.push({ store: 'runResponses', delete: alvo.id });
         }
         if (!opts.dryRun) await idbWrite(ops, { durability: 'relaxed' });
         report.deleted.push({ kind: alvo.kind, id: alvo.id });

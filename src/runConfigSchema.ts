@@ -14,6 +14,33 @@ import { stageLabelIssues } from './engine/groundTruth.js';
 import { roleConflictField, roleConflictMessage, roleSeparationIssues } from './engine/roleSeparation.js';
 import { testsDirProblem } from './agent/taskSchema.js';
 import { JUDGE_ENGINES, judgeEngineValueMessage } from './engine/judgeEngine.js';
+// J6 — júri de modelos de decisão: schema único do painel/agregação.
+import { juryAggregationSchema, juryPanelSchema } from './engine/judgeJury.js';
+import { judgeSpecRefRunSchema } from './engine/judgeSpec/index.js';
+// E2 — paradas pré-registradas: schema único de `sampling.looks`/`spending`.
+import {
+  SAMPLING_TRAINING_ONLY_CODE,
+  SAMPLING_TRAINING_ONLY_MESSAGE,
+  looksSchema,
+  samplingTrainingOnlyIssues,
+  spendingSchema,
+} from './engine/training/sequentialPolicy.js';
+import {
+  FEATURE_PENDING_CODE,
+  featurePendingMessage,
+  pendingFeatureIssues,
+  type PendingFeatureIssue,
+} from './engine/featureGate.js';
+import {
+  MAX_SCENARIOS_MAX,
+  MAX_SCENARIOS_MIN,
+  SCENARIO_COUNT_ABSOLUTE_MAX,
+  SCENARIO_SAMPLE_SIZE_MAX,
+  SCENARIO_SAMPLE_SIZE_MIN,
+  stageCountIssues,
+  stageCountMessage,
+  type StageCountIssue,
+} from './engine/stageCount.js';
 import type { RunConfig } from './types.js';
 
 // Nivel de esforco de raciocinio (ReasoningLevel de types.ts / REASONING_LEVELS
@@ -191,6 +218,10 @@ const agentSchema = z.object({
 // scenarioSeed. Em customStages o preprocess preenche maxTokens ausente
 // (herda maxOutputTokens); em scenarioSeed o item ja deve trazer maxTokens.
 const stageSpecSchema = z.object({
+  // Id estável do item (a biblioteca o carrega via `toStageSpec`): sem esta
+  // linha o zod o descartava e `runs export` → reimportação falhava no
+  // fail-closed de chave desconhecida (D2: o config exportado reimporta).
+  id: z.string().min(1).optional(),
   question: z.string().min(1),
   productContext: z.string().min(1),
   rubric: z.string().optional(),
@@ -230,6 +261,9 @@ const stageSpecSchema = z.object({
   adversarialCategory: z.string().optional(),
   turnLabel: z.string().optional(),
   basePromptHash: z.string().optional(),
+  // D1: data ISO-8601 do caso real (vem da biblioteca; o D4 usa no split por
+  // data). Aceita no RunConfig cru para `runs export` reimportar sem perda.
+  observedAt: z.string().optional(),
   // A etapa, quando executada por um agente. AUSENTE => a etapa so serve ao
   // runner 'chat'. Em modo agente (config.agent presente) e obrigatorio em toda
   // etapa — o superRefine abaixo exige.
@@ -238,7 +272,11 @@ const stageSpecSchema = z.object({
 
 const baseFields = {
   theme: z.string().min(1),
-  stages: z.number().int().min(1).max(50),
+  // D2: o teto depende da ORIGEM (sintético 50, ancorado até
+  // `sampling.maxScenarios`, absoluto 5000) — a faixa do schema é o teto
+  // absoluto e a regra por origem vive em `stageCountIssues` (abaixo e no
+  // parser). O clamp sintético de defesa continua nos orquestradores.
+  stages: z.number().int().min(1).max(SCENARIO_COUNT_ABSOLUTE_MAX),
   datagenModelId: z.string().min(1),
   // Um ou mais juizes (rodam em paralelo). Aceita tambem o legado judgeModelId
   // (string) via preprocess do runConfigSchema.
@@ -266,7 +304,38 @@ const baseFields = {
   allowPii: z.boolean().optional(),
   // Etapas fornecidas pelo usuario (JSON): pulam o datagen. Quando presentes,
   // `stages` e forcado ao tamanho desta lista (ver preprocess do runConfigSchema).
-  customStages: z.array(stageSpecSchema).min(1).max(50).optional(),
+  customStages: z.array(stageSpecSchema).min(1).max(SCENARIO_COUNT_ABSOLUTE_MAX).optional(),
+  // D2: `sampling.maxScenarios` (51..5000) — teto de cenários ancorados.
+  // E2: `sampling.looks` (paradas pré-registradas: lista crescente | 'auto' |
+  // 'off') e `sampling.spending` ('obf' | 'pocock') — só no modo training
+  // (checagem de modo em `parseRunConfig`).
+  sampling: z
+    .object({
+      maxScenarios: z
+        .number('maxScenarios deve ser número inteiro')
+        .int('maxScenarios deve ser número inteiro')
+        .min(MAX_SCENARIOS_MIN, `deve ser ao menos ${MAX_SCENARIOS_MIN}`)
+        .max(MAX_SCENARIOS_MAX, `não pode passar de ${MAX_SCENARIOS_MAX}`)
+        .optional(),
+      looks: looksSchema.optional(),
+      spending: spendingSchema.optional(),
+    })
+    .optional(),
+  // D2: amostragem da biblioteca (já resolvida no CLI; preservada no config
+  // para reprodução). `size` é obrigatório quando o bloco existe.
+  scenarioSample: z
+    .object({
+      size: z
+        .number('size obrigatório (inteiro 1..5000)')
+        .int('size deve ser número inteiro')
+        .min(SCENARIO_SAMPLE_SIZE_MIN, `deve ser ao menos ${SCENARIO_SAMPLE_SIZE_MIN}`)
+        .max(SCENARIO_SAMPLE_SIZE_MAX, `não pode passar de ${SCENARIO_SAMPLE_SIZE_MAX}`),
+      stratifyBy: z
+        .enum(['label', 'dimensionTags', 'tier'], "deve ser 'label', 'dimensionTags' ou 'tier'")
+        .optional(),
+      seed: z.number('seed deve ser número inteiro').int('seed deve ser número inteiro').optional(),
+    })
+    .optional(),
   // Esforco de raciocinio por papel (competitor/judge/duel/gab/rewriter/datagen);
   // papel ausente = default do pipeline. IMPL-079: juiz/duelo/gabarito deixam de
   // compartilhar o `judge` unico — papel novo sem campo cai no `judge` antigo e,
@@ -341,11 +410,18 @@ const baseFields = {
       autoBand: z.number().min(0).max(1).optional(),
       hitlBand: z.number().min(0).max(1).optional(),
       rubricQuestions: z.boolean().optional(),
+      // J6: júri de 2 a 5 modelos de decisão (primeiro = principal) e agregação
+      // (`unanimous` default | `majority`).
+      panel: juryPanelSchema.optional(),
+      aggregation: juryAggregationSchema.optional(),
+      // J3: definição versionada do juiz (nome embutido ou objeto judge-spec@1;
+      // `{ path }` é lida pelo CLI antes do parse).
+      spec: judgeSpecRefRunSchema.optional(),
     })
     .strict()
     .optional(),
   // Cenarios importados de pacote JSON (seed); o datagen complementa ate `stages`.
-  scenarioSeed: z.array(stageSpecSchema).max(50).optional(),
+  scenarioSeed: z.array(stageSpecSchema).max(SCENARIO_COUNT_ABSOLUTE_MAX).optional(),
   // Nº de finalistas (melhores por judge-score) que disputam os duelos. 0 = sem finais.
   finalists: z.number().int().min(0).max(12).optional(),
   // Liga/desliga a fase de finais (duelos entre os finalistas, por taxa de vitória).
@@ -501,11 +577,41 @@ export const runConfigSchema = z
           return s;
         });
       }
+      // D2 — coerência: quando o `scenarioSeed` cobre o alvo, ele é a lista
+      // pinada e `stages` passa a ser o tamanho dela (o orquestrador roda
+      // max(stages, seed); sem isto `config.stages` ficaria com o número
+      // errado nos leitores: runs show, jobManager, runs export e NDJSON).
+      // Com `customStages` presente, ele é quem manda (precedência do motor).
+      if (
+        !(Array.isArray(obj.customStages) && obj.customStages.length > 0) &&
+        Array.isArray(obj.scenarioSeed) &&
+        obj.scenarioSeed.length > 0 &&
+        typeof obj.stages === 'number' &&
+        Number.isFinite(obj.stages) &&
+        obj.scenarioSeed.length >= obj.stages
+      ) {
+        obj.stages = obj.scenarioSeed.length;
+      }
       return obj;
     },
     z.discriminatedUnion('mode', [compareObj, variationObj, trainingObj]),
   )
   .superRefine((cfg, ctx) => {
+    // ---------------------------------------------------- contagem/âncoras (D2)
+    // Teto por origem (sintético 50; ancorado até sampling.maxScenarios, com
+    // teto absoluto 5000) e âncora obrigatória acima de 50. Roda também nas
+    // rotas HTTP (que usam runConfigSchema direto); o CLI usa o MESMO helper
+    // em `parseRunConfig`, antes do zod, para devolver o `code` estável.
+    for (const issue of stageCountIssues(cfg)) {
+      const caminho =
+        issue.path === 'scenarios.sample.size'
+          ? ['scenarioSample', 'size']
+          : issue.path === 'scenarios'
+            ? ['customStages']
+            : issue.path.split('.');
+      ctx.addIssue({ code: 'custom', path: caminho, message: issue.message });
+    }
+
     // ---------------------------------------------------------- rotulos (IMPL-003)
     // Rotulo esperado CURTO sem `labelSet` e erro de config (R-03b:DEC-4): sem o
     // conjunto de rotulos validos o verificador estrito nao reconhece a resposta
@@ -687,7 +793,19 @@ export const runConfigSchema = z
 
 export type ParseRunConfigResult =
   | { ok: true; config: RunConfig }
-  | { ok: false; error: string; details: z.core.$ZodFlattenedError<unknown> };
+  | {
+      ok: false;
+      error: string;
+      details?: z.core.$ZodFlattenedError<unknown>;
+      /** `config.feature_pending` quando o RunConfig traz campo reservado pela F2. */
+      code?: string;
+      /** Recusas de campos reservados (caminho + task dona), para o envelope do CLI. */
+      pending?: PendingFeatureIssue[];
+      /** D2 — recusas de teto/âncora de cenários (código estável + ids). */
+      stageIssues?: StageCountIssue[];
+      /** D2 — sugestão de correção para o envelope do CLI/MCP. */
+      hint?: string;
+    };
 
 /**
  * Valida um RunConfig e devolve o erro ja ACHATADO em uma mensagem PT-BR — o
@@ -733,8 +851,47 @@ export function agentExecRefusalMessage(fields: readonly string[]): string {
 }
 
 export function parseRunConfig(input: unknown): ParseRunConfigResult {
+  // F2: campo RESERVADO pelo roadmap recusa ANTES do zod (`config.feature_pending`,
+  // exit 3), citando o caminho e a task dona — vale para RunConfig cru e para o
+  // candidato montado pelas flags ocultas (`--rigor`, `--looks`, ...).
+  const pending = pendingFeatureIssues(input, { dialect: 'run' });
+  if (pending.length > 0) {
+    return {
+      ok: false,
+      error: featurePendingMessage(pending),
+      code: FEATURE_PENDING_CODE,
+      pending,
+    };
+  }
+  // D2 — teto por origem/âncora: o CLI precisa do `code` estável
+  // (`config.scenarios_not_anchored`, `config.synthetic_stage_cap`,
+  // `config.scenarios_cap`); o schema também valida (rotas HTTP), mas o zod
+  // não carrega o código. A checagem aqui é a MESMA função pura.
+  const issues = stageCountIssues(input as Parameters<typeof stageCountIssues>[0]);
+  if (issues.length > 0) {
+    return {
+      ok: false,
+      error: stageCountMessage(issues),
+      code: issues[0]!.code,
+      stageIssues: issues,
+      ...(issues[0]!.hint ? { hint: issues[0]!.hint } : {}),
+    };
+  }
   const parsed = runConfigSchema.safeParse(input);
-  if (parsed.success) return { ok: true, config: parsed.data as RunConfig };
+  if (parsed.success) {
+    const cfg = parsed.data as RunConfig;
+    // E2: `sampling.looks`/`spending` são do gate sequencial do TREINO; em
+    // compare/vary ainda não há parada (E6) — recusar é melhor que engolir.
+    if (samplingTrainingOnlyIssues(cfg.mode, cfg.sampling as never)) {
+      return {
+        ok: false,
+        error: SAMPLING_TRAINING_ONLY_MESSAGE,
+        code: SAMPLING_TRAINING_ONLY_CODE,
+        hint: 'Remova `sampling.looks`/`sampling.spending` para compare/vary; no treino eles ligam o gate sequencial.',
+      };
+    }
+    return { ok: true, config: cfg };
+  }
 
   const flat = parsed.error.flatten();
   const campos = Object.entries(flat.fieldErrors)

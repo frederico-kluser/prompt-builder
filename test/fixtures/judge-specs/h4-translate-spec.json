@@ -1,0 +1,125 @@
+{
+  "format": "judge-spec@1",
+  "id": "h4-translate-spec",
+  "contractText": "Decision judge (typed decision). Verdict scale: resolve = the CANDIDATE ANSWER fully achieves the result and intent required by the TASK; parcial = it gets the essentials right but is incomplete, imprecise or missing part; nao = wrong, fails to answer the request or does something else. The RUBRIC takes priority over the REFERENCE (which is a candidate and may be wrong). Ignore wording/style unless the rubric asks for form.",
+  "stateView": {
+    "fields": [
+      {
+        "from": "tarefa",
+        "as": "tarefa"
+      },
+      {
+        "from": "contexto",
+        "as": "contexto"
+      },
+      {
+        "from": "rubrica",
+        "as": "rubrica"
+      },
+      {
+        "from": "referencia",
+        "as": "referencia"
+      },
+      {
+        "from": "resposta_candidato",
+        "as": "resposta_candidato",
+        "untrusted": true
+      }
+    ]
+  },
+  "verdict": {
+    "form": "choice-keymap",
+    "questions": [
+      {
+        "type": "choice",
+        "instructions": "{{contract}} Consider the TASK (`tarefa`), the CONTEXT (`contexto`), the RUBRIC (`rubrica`) when present and the REFERENCE (`referencia`) when present, and decide the verdict for the CANDIDATE ANSWER (`resposta_candidato`).",
+        "criteria": {
+          "resolve": {
+            "what": "The CANDIDATE ANSWER fully achieves the required result and intent.",
+            "not_for": "Misses the core point, invents a fact or does something else (it is \"nao\")."
+          },
+          "parcial": {
+            "what": "The CANDIDATE ANSWER gets the essentials right but is incomplete, imprecise or missing part.",
+            "not_for": "A full and correct answer (it is \"resolve\") or a core error (it is \"nao\")."
+          },
+          "nao": {
+            "what": "The CANDIDATE ANSWER is wrong, did not answer the request or did something else.",
+            "not_for": "A correct answer with a minor missing detail (it is \"parcial\")."
+          }
+        },
+        "keyMap": {
+          "resolve": "resolve",
+          "parcial": "parcial",
+          "nao": "nao"
+        },
+        "id": "verdict"
+      }
+    ]
+  },
+  "criteria": {
+    "enabled": true,
+    "max": 6,
+    "qidPrefix": "criterio_",
+    "instructions": "Rubric criterion {{i}}: \"{{item}}\". Does the CANDIDATE ANSWER (`resposta_candidato`) satisfy THIS criterion?",
+    "labels": {
+      "true": "Satisfies the criterion.",
+      "false": "Does not satisfy the criterion."
+    }
+  },
+  "duel": {
+    "question": {
+      "type": "choice",
+      "instructions": "You are a strict technical evaluator. Compare the two CANDIDATE ANSWERS (fields `resposta_a` and `resposta_b`) for the TASK (field `tarefa`) under the CONTEXT (`contexto`). When a RUBRIC (`rubrica`) is present, it takes priority over the REFERENCE (`referencia`), which is supporting material and may be wrong. Decide which answer is BETTER (correctness and completeness for what is demanded; ignore wording/style unless form is requested).",
+      "criteria": {
+        "a_melhor": {
+          "what": "Answer A is clearly better than B.",
+          "not_for": "Equivalent quality (it is \"empate\")."
+        },
+        "b_melhor": {
+          "what": "Answer B is clearly better than A.",
+          "not_for": "Equivalent quality (it is \"empate\")."
+        },
+        "empate": {
+          "what": "Equivalent quality - includes two bad answers or two good ones that are too close to distinguish.",
+          "not_for": "One of the answers is clearly better."
+        }
+      },
+      "keyMap": {
+        "a_melhor": "A",
+        "b_melhor": "B",
+        "empate": "tie"
+      },
+      "id": "vencedor"
+    },
+    "stateView": {
+      "fields": [
+        {
+          "from": "tarefa",
+          "as": "tarefa"
+        },
+        {
+          "from": "contexto",
+          "as": "contexto"
+        },
+        {
+          "from": "rubrica",
+          "as": "rubrica"
+        },
+        {
+          "from": "referencia",
+          "as": "referencia"
+        },
+        {
+          "from": "resposta_a",
+          "as": "resposta_a",
+          "untrusted": true
+        },
+        {
+          "from": "resposta_b",
+          "as": "resposta_b",
+          "untrusted": true
+        }
+      ]
+    }
+  }
+}

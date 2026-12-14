@@ -39,6 +39,7 @@ import { setDataDir } from '../src/storage.js';
 import { acquireRunLock, configHash, type RunLock } from '../src/cli/runLock.js';
 import { FileSpendLedger, writeDailyCap } from '../src/cli/spendLedger.js';
 import { catalogItem, fakeOpenRouter, noSleep } from './fakeOpenRouter.js';
+import { BUILTIN_JUDGE_SPEC } from '../src/engine/judgeSpec/index.js';
 import type { RunConfig, RunMode } from '../src/types.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -179,6 +180,8 @@ const TECNICAS = ['--techniques', 'persona,constraints'];
 
 /** Faixa estimada da config COMPARE (sonda por dry-run com key e sem teto). */
 let faixa = { low: 0, high: 0 };
+/** J6 — arena-config@1 do caso pareado de limite de perguntas (20 critérios + Drex). */
+let j6LimiteArena = '';
 beforeAll(async () => {
   const r = await invoke(newWorld(), 'compare', [...COMPARE, '--budget', 'none', '--key', VALID_KEY, '--dry-run']);
   expect(r.exit, r.stdout).toBe(EXIT.OK);
@@ -186,6 +189,53 @@ beforeAll(async () => {
   faixa = { low: est.low, high: est.high };
   expect(faixa.high).toBeGreaterThan(faixa.low);
   expect(faixa.low).toBeGreaterThan(0);
+
+  // J6 — spec com 20 critérios + membro `nace-ai/drex-max` (limite 16): o
+  // pré-voo recusa por `config.judge_question_limit` (caso pareado abaixo).
+  const spec = JSON.parse(JSON.stringify(BUILTIN_JUDGE_SPEC)) as {
+    id: string;
+    criteria: { max: number };
+  };
+  spec.id = 'j6-20crit@1';
+  spec.criteria.max = 20;
+  const rubric = Array.from(
+    { length: 20 },
+    (_, i) => `- Critério número ${i + 1} bem descrito e verificável.`,
+  ).join('\n');
+  const dir = tmp('pb-parity-j6-');
+  j6LimiteArena = path.join(dir, 'arena-limite.json');
+  writeFileSync(
+    j6LimiteArena,
+    JSON.stringify({
+      format: 'arena-config@1',
+      mode: 'compare',
+      theme: 'limite de perguntas do júri',
+      stages: 1,
+      scenarios: [
+        {
+          question: 'Classifique o ticket e diga o time dono do caso.',
+          productContext: 'Suporte de e-commerce.',
+          maxTokens: 200,
+          rubric,
+        },
+      ],
+      models: {
+        datagen: 'acme/judge',
+        judges: ['acme/judge'],
+        reference: 'acme/pricey',
+        competitors: ['acme/alpha', 'acme/beta'],
+      },
+      judging: {
+        reference: true,
+        engine: 'decision',
+        decision: {
+          panel: ['nace-ai/drex-max', 'liquid/d1.3-ultra'],
+          aggregation: 'unanimous',
+          spec,
+        },
+      },
+    }),
+  );
 });
 
 interface Caso {
@@ -341,6 +391,14 @@ const CASOS: Caso[] = [
     exit: EXIT.CONFIG,
     argv: () => ['--theme', 't', '--judge', 'acme/alpha', '--models', 'acme/alpha,acme/beta', '--budget', '100'],
     stage: 'parse',
+  },
+  {
+    // J6 — limite de perguntas por fornecedor: 20 critérios (21 perguntas) e
+    // `nace-ai/drex-max` (limite 16) recusam no pré-voo.
+    nome: 'júri com 20 critérios e membro de limite 16 (limite de perguntas por fornecedor)',
+    code: 'config.judge_question_limit',
+    exit: EXIT.CONFIG,
+    argv: () => ['--config', j6LimiteArena, '--budget', '100', '--key', VALID_KEY],
   },
 ];
 

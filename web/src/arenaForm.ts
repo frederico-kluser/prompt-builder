@@ -18,11 +18,13 @@ import {
   ARENA_CONFIG_FORMAT,
   arenaConfigSchema,
   type ArenaConfigFile,
+  type ArenaConfigLibraryRef,
   type ArenaConfigScenario,
 } from './engine/configFile';
 import { AREA_LIVRE, type PiiMode } from './lgpd';
 import { HOLDOUT_RATIO_DEFAULT } from './engine/holdout';
 import { GATE_ALPHA } from './engine/rank';
+import { SCENARIO_COUNT_ABSOLUTE_MAX, STAGE_COUNT_MAX } from '../../src/engine/stageCount.js';
 import {
   minAchievableGateP,
   minPairsForPromotion,
@@ -31,6 +33,7 @@ import {
   TRAINING_MIN_STAGES_RECOMMENDED,
 } from '../../src/engine/trainingPolicy.js';
 import type {
+  JudgeSpecRef,
   ManualVariant,
   PromptContracts,
   ReasoningLevel,
@@ -144,7 +147,9 @@ export interface ArenaFormState {
    * Config do juiz de decisão (`judging.decision`): modelo de decisão + bandas.
    * `null` = defaults do motor (`liquid/d1.3-ultra`, auto 0,90 / hitl 0,50).
    */
-  decisionJudge: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean } | null;
+  decisionJudge:
+    | { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean; spec?: JudgeSpecRef }
+    | null;
   maxOutputTokens: string;
   timeoutMs: number;
   concurrency: number;
@@ -161,6 +166,20 @@ export interface ArenaFormState {
   repeats?: 1 | 2 | 3;
   reflection?: 'off' | 'deterministic' | 'llm';
   paretoPool?: number;
+  /**
+   * D2/W1 — `sampling.maxScenarios` (teto de cenários ancorados, 51..5000):
+   * aplicado pelo CLI; o formulário o emite no export quando a lista ancorada
+   * passa de 50 (ou quando veio do arquivo) e o recomenda acima do limite da
+   * aba. `undefined` = sem teto explícito (não herda de um import anterior).
+   */
+  samplingMaxScenarios?: number;
+  /**
+   * D2/W1 — referência à biblioteca (`scenarios.from: 'library'`): a SPA não
+   * tem filesystem para resolvê-la, então o formulário NÃO a executa — mostra
+   * a recomendação do terminal e o export devolve a referência intacta.
+   * `undefined` = sem biblioteca.
+   */
+  library?: ArenaConfigLibraryRef;
 }
 
 export function defaultArenaFormState(): ArenaFormState {
@@ -219,7 +238,11 @@ export function defaultArenaFormState(): ArenaFormState {
 // Tabela de paridade: TODO campo-folha do schema tem uma entrada aqui.
 // ----------------------------------------------------------------------------
 
-const LIBRARY_NOTE = 'biblioteca de cenários só no CLI (`pb library`): a SPA não tem filesystem para resolvê-la';
+// D2/W1 — a biblioteca de cenários é resolvida SÓ no CLI (`pb library`): o
+// formulário aceita a referência e o round-trip, mas não a executa — a seção
+// Cenários mostra a recomendação do terminal com o config exportado.
+const LIBRARY_NOTE =
+  'biblioteca de cenários (resolvida no terminal, `pb library`): a SPA não tem filesystem — o formulário recomenda o terminal e o export devolve a referência';
 const SINGLE: RunMode[] = ['variation', 'training'];
 const COMPARE: RunMode[] = ['compare'];
 const TRAINING: RunMode[] = ['training'];
@@ -274,10 +297,15 @@ export const ARENA_FIELD_HANDLING: Record<string, ArenaFieldHandling> = {
   'scenarios[].reference': { kind: 'ui', control: 'Cenários › lista importada' },
   'scenarios[].expected': { kind: 'ui', control: 'Cenários › lista importada' },
   'scenarios[].labelSet': { kind: 'ui', control: 'Cenários › lista importada' },
-  // Biblioteca de cenários: a resolução exige filesystem (CLI `pb library`).
-  'scenarios.from': { kind: 'json-only', status: 'ignorado', note: LIBRARY_NOTE },
-  'scenarios.profile': { kind: 'json-only', status: 'ignorado', note: LIBRARY_NOTE },
-  'scenarios.ids': { kind: 'json-only', status: 'ignorado', note: LIBRARY_NOTE },
+  // Biblioteca de cenários (D2/W1): aplicada no estado para round-trip e para
+  // a recomendação do terminal; o motor do navegador nunca a executa.
+  'scenarios.from': { kind: 'json-only', status: 'aplicado', note: LIBRARY_NOTE },
+  'scenarios.profile': { kind: 'json-only', status: 'aplicado', note: LIBRARY_NOTE },
+  'scenarios.ids': { kind: 'json-only', status: 'aplicado', note: LIBRARY_NOTE },
+  // D2 — amostragem determinística da biblioteca (`scenarios.sample`).
+  'scenarios.sample.size': { kind: 'json-only', status: 'aplicado', note: LIBRARY_NOTE },
+  'scenarios.sample.stratifyBy': { kind: 'json-only', status: 'aplicado', note: LIBRARY_NOTE },
+  'scenarios.sample.seed': { kind: 'json-only', status: 'aplicado', note: LIBRARY_NOTE },
   'prompt.text': { kind: 'ui', control: 'Sujeitos › Prompt base', modes: SINGLE },
   'prompt.generateFrom': { kind: 'ui', control: 'Sujeitos › Gerar prompt base', modes: SINGLE },
   'prompt.contracts.neverBreak': { kind: 'json-only', status: 'aplicado', note: 'contratos never-break do prompt base', modes: SINGLE, whenOptimize: true },
@@ -333,6 +361,13 @@ export const ARENA_FIELD_HANDLING: Record<string, ArenaFieldHandling> = {
   'training.repeats': { kind: 'json-only', status: 'aplicado', note: 'sinônimo legado de `repeats`', modes: COMPARE, aliasOf: 'repeats' },
   duels: { kind: 'ui', control: 'Avançado › Finalistas (0 desliga)' },
   repeats: { kind: 'json-only', status: 'aplicado', note: 'repetições por cenário (1–3): mede instabilidade e multiplica o custo', modes: COMPARE },
+  // D2/W1 — teto de cenários ancorados (51..5000): o export o emite quando a
+  // lista ancorada passa de 50 (o CLI exige o campo) e o round-trip o preserva.
+  'sampling.maxScenarios': {
+    kind: 'json-only',
+    status: 'aplicado',
+    note: 'teto de cenários ancorados (51–5000): emitido no export quando a lista ancorada passa de 50',
+  },
   finalists: { kind: 'ui', control: 'Avançado › Finalistas' },
   'judging.reference': { kind: 'json-only', status: 'aplicado', note: 'força ligar/desligar o julgamento por gabarito (sem ele: default do modo)' },
   'judging.passes': { kind: 'ui', control: 'Avançado › Juiz em 2 ordens' },
@@ -344,6 +379,14 @@ export const ARENA_FIELD_HANDLING: Record<string, ArenaFieldHandling> = {
   'judging.decision.autoBand': { kind: 'json-only', status: 'aplicado', note: 'limiar da banda `auto` do juiz de decisão (0–1; default 0,90)' },
   'judging.decision.hitlBand': { kind: 'json-only', status: 'aplicado', note: 'limiar da banda `hitl` do juiz de decisão (0–1; default 0,50)' },
   'judging.decision.rubricQuestions': { kind: 'json-only', status: 'aplicado', note: 'decompõe a rubrica em perguntas por critério no juiz de decisão (default true)' },
+  // J6 — júri de modelos de decisão: aplicado pelo CLI; a tela ainda não
+  // repassa (controle de júri entra na W2) — `ignorado` com aviso no import.
+  'judging.decision.panel': { kind: 'json-only', status: 'ignorado', note: 'júri de 2–5 modelos de decisão (primeiro = principal; sem alias `~`) — aplicado pelo CLI; a tela não repassa' },
+  'judging.decision.aggregation': { kind: 'json-only', status: 'ignorado', note: "agregação do júri (`unanimous` default | `majority`) — aplicado pelo CLI; a tela não repassa" },
+  // J3 — definição versionada do juiz: o objeto inline (ou nome embutido)
+  // segue na run pela aba; `{ path }` só o CLI lê (avisado e descartado no import).
+  'judging.decision.spec': { kind: 'json-only', status: 'aplicado', note: 'definição versionada do juiz (`builtin@1` ou objeto judge-spec@1 inline; `{ path }` é lido pelo CLI)' },
+  'judging.decision.spec.path': { kind: 'json-only', status: 'ignorado', note: '`{ path }` da definição do juiz é lido pelo CLI; na aba use o objeto judge-spec@1 inline' },
   // O JEV saiu do produto: `judging.jev` não está mais no schema. O import da
   // tela avisa com a troca exata (CLI, MCP e API recusam com `config.removed_key`).
   'judging.jev': {
@@ -607,8 +650,12 @@ export function applyArenaConfigToForm(
   if (config.scenarioBrief !== undefined) s.scenarioBrief = config.scenarioBrief;
   if (config.languages !== undefined) s.languages = formatLanguages(config.languages);
   if (config.stages !== undefined) s.stages = config.stages;
+  // D2/W1: `sampling.maxScenarios` (só-JSON aplicado) espelha o arquivo —
+  // ausente = sem teto explícito (não herda de um import anterior).
+  s.samplingMaxScenarios = config.sampling?.maxScenarios;
   // Cenários pinados: viram seed no MESMO estado do pacote de cenários.
   if (Array.isArray(config.scenarios)) {
+    s.library = undefined;
     const tokensFallback = config.limits?.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS;
     s.customStages = null;
     s.pack = {
@@ -629,6 +676,19 @@ export function applyArenaConfigToForm(
         origin: 'import' as const,
       })),
     };
+  } else if (config.scenarios && typeof config.scenarios === 'object' && config.scenarios.from === 'library') {
+    // D2/W1 — referência à biblioteca: o estado guarda a referência (round-trip
+    // + recomendação do terminal); nada de `pack`/`customStages` herdados.
+    s.library = {
+      from: 'library',
+      profile: config.scenarios.profile,
+      ...(config.scenarios.ids ? { ids: [...config.scenarios.ids] } : {}),
+      ...(config.scenarios.sample ? { sample: { ...config.scenarios.sample } } : {}),
+    };
+    s.pack = null;
+    s.customStages = null;
+  } else {
+    s.library = undefined;
   }
   if (config.prompt?.text !== undefined) {
     s.basePrompt = config.prompt.text;
@@ -731,7 +791,24 @@ export function applyArenaConfigToForm(
   // quando vêm; `undefined` NÃO pisa o estado atual (contrato do apply).
   if (config.judging?.engine !== undefined) s.judgeEngine = config.judging.engine;
   if (config.judging?.decision !== undefined) {
-    s.decisionJudge = Object.keys(config.judging.decision).length > 0 ? { ...config.judging.decision } : null;
+    // J3: `{ path }` é lido pelo CLI — a aba não tem fs; avisa e mantém o resto
+    // da config do juiz. Objeto inline e nome embutido seguem no estado.
+    const raw = { ...config.judging.decision } as Record<string, unknown>;
+    const spec = raw.spec;
+    if (
+      spec &&
+      typeof spec === 'object' &&
+      !Array.isArray(spec) &&
+      'path' in (spec as Record<string, unknown>) &&
+      !('format' in (spec as Record<string, unknown>))
+    ) {
+      warnings.push({
+        path: 'judging.decision.spec',
+        message: 'ignorado — `{ path }` da definição do juiz é lido pelo CLI; na aba use o objeto judge-spec@1 inline',
+      });
+      delete raw.spec;
+    }
+    s.decisionJudge = Object.keys(raw).length > 0 ? (raw as ArenaFormState['decisionJudge']) : null;
   }
   // Clamp na entrada: os inputs têm min/max nativos e um valor fora da faixa
   // faz o browser abortar o submit SEM mensagem — ajustar sim, mas avisando.
@@ -784,7 +861,16 @@ export function applyArenaConfigToForm(
   }
   s.paretoPool = mode === 'training' ? config.training?.paretoPool : undefined;
   // Tira chaves `undefined` (o estado fica igual ao de quem nunca importou).
-  for (const k of ['promptContracts', 'promptGroup', 'promptId', 'repeats', 'reflection', 'paretoPool'] as const) {
+  for (const k of [
+    'promptContracts',
+    'promptGroup',
+    'promptId',
+    'repeats',
+    'reflection',
+    'paretoPool',
+    'samplingMaxScenarios',
+    'library',
+  ] as const) {
     if (s[k] === undefined) delete s[k];
   }
   return { state: s, warnings };
@@ -882,12 +968,30 @@ export function exportArenaConfig(s: ArenaFormState): { config: ArenaConfigFile;
     });
   }
 
-  const scenarios = s.pack?.scenarios ?? s.customStages ?? null;
+  // D2/W1: a biblioteca tem precedência (a SPA não a resolve; a referência volta
+  // intacta no export para o terminal rodar o MESMO config).
+  const library = s.library ?? null;
+  const scenarios = library ? null : (s.pack?.scenarios ?? s.customStages ?? null);
   // Etapas cruas SUBSTITUEM o gerador; no arquivo elas voltam como seed de
   // pacote. Com `stages` = nº de etapas o seed cobre o alvo e o datagen não
   // gera nada — sem isto o `stages` velho da tela (default 5) fazia a run
   // reimportada gerar cenários a mais (e custar mais) sem aviso.
-  const stages = !s.pack && s.customStages?.length ? Math.min(50, s.customStages.length) : s.stages;
+  // D2/W1: o teto da lista fixa é o ABSOLUTO da fonte única (não mais 50):
+  // uma biblioteca de 300 itens ancorados exporta os 300.
+  const stages = library
+    ? s.stages
+    : !s.pack && s.customStages?.length
+      ? Math.min(SCENARIO_COUNT_ABSOLUTE_MAX, s.customStages.length)
+      : s.stages;
+  // D2: lista ancorada inline acima do teto sintético (50) exige
+  // `sampling.maxScenarios` no CLI; o arquivo que já trazia o campo o preserva
+  // (round-trip). A biblioteca não precisa do campo para passar de 50.
+  const anchoredCount = scenarios?.length ?? 0;
+  const maxScenarios =
+    s.samplingMaxScenarios ??
+    (anchoredCount > STAGE_COUNT_MAX
+      ? Math.min(SCENARIO_COUNT_ABSOLUTE_MAX, anchoredCount)
+      : undefined);
 
   // IMPL-056: idiomas válidos vão para o arquivo; texto inválido na tela é
   // NOMEADO (o arquivo sairia recusado pelo próprio import).
@@ -906,7 +1010,19 @@ export function exportArenaConfig(s: ArenaFormState): { config: ArenaConfigFile;
     ...(s.scenarioBrief ? { scenarioBrief: s.scenarioBrief } : {}),
     ...(idiomas.ok && idiomas.languages ? { languages: idiomas.languages } : {}),
     stages,
-    ...(scenarios?.length ? { scenarios: scenarios.map(toArenaScenario) } : {}),
+    ...(library
+      ? {
+          scenarios: {
+            from: 'library' as const,
+            profile: library.profile,
+            ...(library.ids ? { ids: [...library.ids] } : {}),
+            ...(library.sample ? { sample: { ...library.sample } } : {}),
+          },
+        }
+      : scenarios?.length
+        ? { scenarios: scenarios.map(toArenaScenario) }
+        : {}),
+    ...(maxScenarios !== undefined ? { sampling: { maxScenarios } } : {}),
     models,
     ...(Object.keys(effort).length ? { effort } : {}),
     duels: s.duelsOn,
@@ -991,6 +1107,21 @@ export function jsonOnlyActiveValue(s: ArenaFormState, path: string): unknown {
       return s.promptContracts?.canaries?.map((c, i) => c.id ?? `${c.kind}#${i + 1}`);
     case 'prompt.group[].id':
       return s.promptGroup?.prompts.map((p) => p.id);
+    // D2/W1 — teto ancorado e referência à biblioteca (só-JSON aplicados).
+    case 'sampling.maxScenarios':
+      return s.samplingMaxScenarios;
+    case 'scenarios.from':
+      return s.library?.from;
+    case 'scenarios.profile':
+      return s.library?.profile;
+    case 'scenarios.ids':
+      return s.library?.ids;
+    case 'scenarios.sample.size':
+      return s.library?.sample?.size;
+    case 'scenarios.sample.stratifyBy':
+      return s.library?.sample?.stratifyBy;
+    case 'scenarios.sample.seed':
+      return s.library?.sample?.seed;
     default:
       return undefined;
   }

@@ -34,9 +34,18 @@ import {
 } from './engine/exchange';
 import { contentHash } from './engine/hash';
 import { isHeldHere } from './engine/runLocks';
-import { saveRun, saveSession } from './engine/storage';
+import { loadRunDetailed, saveRun, saveSession } from './engine/storage';
+import {
+  comparableRunRecord,
+  exportableRunRecord,
+  hasSidecarMarker,
+  sidecarTextsComplete,
+} from './engine/runSidecar';
 import { idbGet, idbGetAll } from './idb';
 import type { RunRecord, SessionRecord } from './api';
+import type { RunRecord as CanonRunRecord } from '../../src/types.js';
+
+const canonRun = (r: unknown): CanonRunRecord => r as unknown as CanonRunRecord;
 
 /** Quem exportou (o CLI grava `prompt-builder-cli@<versão>`). */
 export const WEB_EXCHANGE_PRODUCER = 'prompt-builder-web';
@@ -90,6 +99,25 @@ function semDadosLocais<T>(r: T): T {
   return semSegredos(resto as T);
 }
 
+/**
+ * D3 — record pronto para EXPORTAR em exchange@1: run pequena sai VERBATIM
+ * como antes; run grande (sidecar) sai com os textos reidratados e sem o
+ * marcador/specIndex (`responsesSidecar` não viaja). Sidecar ausente/corrompido
+ * recusa a exportação com `run.responses_missing` — nunca exporta sem textos.
+ */
+function recordParaExportar<T>(r: T): T {
+  const limpo = semDadosLocais(r);
+  if (!isObj(limpo) || !hasSidecarMarker(limpo)) return limpo;
+  if (!sidecarTextsComplete(canonRun(limpo))) {
+    const err = new Error(
+      'run com sidecar de respostas ausente/corrompido — exportação sem os textos recusada (run.responses_missing).',
+    ) as Error & { code?: string };
+    err.code = 'run.responses_missing';
+    throw err;
+  }
+  return exportableRunRecord(canonRun(limpo)) as unknown as T;
+}
+
 function asJson(bundle: ReturnType<typeof buildExchangeBundle>): string {
   return `${JSON.stringify(toSingleFileBundle(bundle), null, 2)}\n`;
 }
@@ -100,7 +128,7 @@ function asJson(bundle: ReturnType<typeof buildExchangeBundle>): string {
 
 /** Uma run em exchange@1 (arquivo único) — o botão "JSON" da tela de run. */
 export function runExchangeJson(record: RunRecord): string {
-  return asJson(buildExchangeBundle({ producer: WEB_EXCHANGE_PRODUCER, runs: [semDadosLocais(record)] }));
+  return asJson(buildExchangeBundle({ producer: WEB_EXCHANGE_PRODUCER, runs: [recordParaExportar(record)] }));
 }
 
 /** Runs de uma sessão: iterações + re-avaliações limpas (ids no gate) — a lista do `sessions export`. */
@@ -130,7 +158,7 @@ export function sessionExchangeJson(
     buildExchangeBundle({
       producer: WEB_EXCHANGE_PRODUCER,
       sessions: [semDadosLocais(session)],
-      runs: incluidas.map((r) => semDadosLocais(r)),
+      runs: incluidas.map((r) => recordParaExportar(r)),
     }),
   );
   return { json, runs: incluidas.length, missingRunIds: ids.filter((id) => !porId.has(id)) };
@@ -145,10 +173,29 @@ export async function historyExchangeJson(): Promise<{ json: string; runs: numbe
   // A store 'runs' também guarda o journal de chamadas (`journal:<runId>:…`).
   const records = runs.filter((r) => typeof r?.id === 'string' && RECORD_ID_RE.test(r.id));
   const sess = sessions.filter((s) => typeof s?.id === 'string' && RECORD_ID_RE.test(s.id));
+  // D3 — run grande: o record cru no IndexedDB está enxuto (textos no store
+  // `runResponses`). Reidrata para o pacote levar os textos; sidecar
+  // ausente/corrompido recusa o backup em vez de exportar sem textos.
+  const runsExportaveis: Obj[] = [];
+  for (const raw of records) {
+    if (hasSidecarMarker(raw)) {
+      const det = await loadRunDetailed(raw.id as string);
+      if (!det.record || det.responses.state === 'missing' || det.responses.state === 'corrupt') {
+        const err = new Error(
+          `run ${String(raw.id)}: ${det.responses.message ?? 'sidecar de respostas ausente/corrompido'} — backup recusado (run.responses_missing).`,
+        ) as Error & { code?: string };
+        err.code = 'run.responses_missing';
+        throw err;
+      }
+      runsExportaveis.push(recordParaExportar(det.record as unknown as Obj));
+    } else {
+      runsExportaveis.push(recordParaExportar(raw));
+    }
+  }
   const json = asJson(
     buildExchangeBundle({
       producer: WEB_EXCHANGE_PRODUCER,
-      runs: records.map((r) => semDadosLocais(r)),
+      runs: runsExportaveis,
       sessions: sess.map((s) => semDadosLocais(s)),
     }),
   );
@@ -264,6 +311,11 @@ export function recordShapeProblem(kind: RecordKind, r: unknown): string | null 
   if (typeof r.startedAt !== 'string') return 'startedAt ausente';
   if (!isObj(r.config)) return 'config ausente';
   if (kind === 'run' && (!Array.isArray(r.stages) || !Array.isArray(r.contestants))) return 'stages/contestants ausentes';
+  // D3 — o marcador do sidecar local não viaja no pacote: os textos têm de vir
+  // embutidos (exporte pelo botão JSON / `runs export`, que reidrata do sidecar).
+  if (kind === 'run' && hasSidecarMarker(r)) {
+    return 'record com sidecar de respostas (responsesSidecar) mas sem os textos — exporte o record com os textos embutidos';
+  }
   if (kind === 'session' && (!Array.isArray(r.runIds) || !Array.isArray(r.bestPromptByIteration))) {
     return 'runIds/bestPromptByIteration ausentes';
   }
@@ -317,7 +369,16 @@ export function isRecordImportError(err: unknown): err is RecordImportError {
  */
 export async function importRecordFiles(
   files: readonly { name: string; text: string }[],
-  opts: { overwrite?: boolean; now?: () => string } = {},
+  opts: {
+    overwrite?: boolean;
+    now?: () => string;
+    /**
+     * D3 — progresso da importação (UI). `done` pode ser fracionário durante um
+     * record grande (registros concluídos + fração do atual); `total` = nº de
+     * registros do pacote; `currentId` = id em processamento.
+     */
+    onProgress?: (p: { done: number; total: number; currentId?: string }) => void;
+  } = {},
 ): Promise<RecordImportResult> {
   const pacote = readRecordPackage(files);
   if (!pacote.ok) throw new RecordImportError(pacote.error);
@@ -365,11 +426,20 @@ export async function importRecordFiles(
   const plano: Array<{ kind: RecordKind; record: Obj; acao: 'novo' | 'identico' | 'conflito' }> = [];
   for (const e of entradas) {
     const atual = await idbGet<Obj>(e.kind === 'run' ? 'runs' : 'sessions', e.record.id as string);
-    const acao = !atual
-      ? 'novo'
-      : contentHash(semDadosLocais(atual)) === contentHash(semDadosLocais(e.record))
-        ? 'identico'
-        : 'conflito';
+    let acao: 'novo' | 'identico' | 'conflito';
+    if (!atual) {
+      acao = 'novo';
+    } else if (e.kind === 'run' && hasSidecarMarker(atual)) {
+      // D3 — run grande gravada com sidecar: compara o conteúdo LÓGICO
+      // (reidratado, sem marcador/hashes/specIndex); reimportar o mesmo pacote
+      // segue idempotente e conteúdo diferente é conflito.
+      const det = await loadRunDetailed(e.record.id as string);
+      const atualLogico = det.record ? comparableRunRecord(canonRun(det.record)) : null;
+      const novoLogico = comparableRunRecord(canonRun(e.record));
+      acao = atualLogico && contentHash(atualLogico) === contentHash(novoLogico) ? 'identico' : 'conflito';
+    } else {
+      acao = contentHash(semDadosLocais(atual)) === contentHash(semDadosLocais(e.record)) ? 'identico' : 'conflito';
+    }
     plano.push({ ...e, acao });
   }
   const conflitos = plano.filter((p) => p.acao === 'conflito');
@@ -391,23 +461,49 @@ export async function importRecordFiles(
     libraryItemsIgnored: pacote.library.length,
   };
   const agora = (opts.now ?? (() => new Date().toISOString()))();
+  const totalProgresso = plano.length;
+  let concluidos = 0;
+  const progresso = (done: number, currentId?: string): void => {
+    try {
+      opts.onProgress?.({ done, total: totalProgresso, ...(currentId ? { currentId } : {}) });
+    } catch {
+      // callback é da UI: nunca deve derrubar a importação
+    }
+  };
   for (const p of plano) {
     const id = p.record.id as string;
+    progresso(concluidos, id);
     if (p.acao === 'identico') {
       res.skipped.push(id);
+      concluidos += 1;
+      progresso(concluidos, id);
       continue;
     }
     // Sem dados locais + `importedAt` (o TTL conta da importação). Object.assign:
     // o campo desconhecido do pacote sobrevive (só `importedAt` e credenciais
     // são removidos) — nada de reconstruir o record.
     const gravado = Object.assign({}, semDadosLocais(p.record), { importedAt: agora });
-    const ok = p.kind === 'run' ? await saveRun(gravado as never) : await saveSession(gravado as never);
+    const onSaveProgress =
+      p.kind === 'run'
+        ? (prog: { done: number; total: number }) => {
+            const fracao = prog.total > 0 ? prog.done / prog.total : 1;
+            progresso(concluidos + Math.min(1, fracao), id);
+          }
+        : undefined;
+    const ok =
+      p.kind === 'run'
+        ? await saveRun(gravado as never, onSaveProgress ? { onProgress: onSaveProgress } : {})
+        : await saveSession(gravado as never);
     if (!ok) {
       res.failed.push(id);
+      concluidos += 1;
+      progresso(concluidos, id);
       continue;
     }
     res.imported[p.kind === 'run' ? 'runs' : 'sessions'].push(id);
     if (p.acao === 'conflito') res.overwritten.push(id);
+    concluidos += 1;
+    progresso(concluidos, id);
   }
   return res;
 }

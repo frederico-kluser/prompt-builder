@@ -134,6 +134,14 @@ const CHAVES_CANONICAS: readonly string[] = [
   'lockfiles', 'protect',
   // contracts (IMPL-011) + preço
   'neverBreak', 'placeholders', 'minLengthRatio', 'judgeDiff', 'canaries', 'input', 'completion',
+  // F2 — nomes RESERVADOS (recusados pelo gate antes do zod com
+  // `config.feature_pending`; entram aqui só como fallback de sugestão quando
+  // o objeto não tem schema conhecido — nunca como chave aceita).
+  'rigor', 'sampling', 'scenarioSample', 'candidates', 'holdout',
+  'maxScenarios', 'targetDeltaPp', 'looks', 'spending', 'estimator',
+  'panel', 'aggregation', 'spec', 'policy', 'shadow', 'shadowRate',
+  'perIteration', 'sources', 'allocation', 'techniqueStats',
+  'pinned', 'by', 'maxLooks', 'strict', 'stratifyBy', 'seed',
 ];
 
 /**

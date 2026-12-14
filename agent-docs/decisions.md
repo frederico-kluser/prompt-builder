@@ -269,9 +269,20 @@ O estado e as perguntas passam pela cascata de pseudonimização antes do envio,
 em qualquer profundidade. O pré-voo varre os **estados** inteiros, e uma chave
 como `clienteId` não esconde um CPF. Com dado de aparência real a run recusa
 (exit 3): revise e confirme com `--allow-pii`, ou use `piiMode: "synthetic"`.
-Em área sensível (`compliance.area`), o modo de decisões fica **indisponível
-na v1**: a allowlist ZDR do produto não cobre modelos de decisão, e a recusa é
-fail-closed antes de qualquer request.
+Em área sensível (`compliance.area`), a allowlist ZDR por endpoint cobre
+**chat e modelos de decisão** (a mesma classificação nas duas modalidades). O
+modelo de decisão só roda com endpoint ZDR elegível — por exemplo
+`liquid/d1.3-ultra`, `baseten/bison-1`, `perplexity/pplx-decider-v1.2` e
+`microsoft/microsoft-decision-1.1`; a requisição sai com os quatro campos de
+privacidade (`provider: { zdr: true, data_collection: "deny", only: [...],
+allow_fallbacks: false }`). Continuam **bloqueados** (fail-closed, exit 3) antes
+de qualquer request: modelo sem endpoint ZDR (`google/gemini-decision-1`),
+endpoint só com cache implícita ou com `safety_retention: true`
+(`openai/gpt-6-luna-decisions`), criador/provedor desconhecido, variante
+`:free`/`:batch`, roteador `openrouter/*` e snapshot com mais de 90 dias. Mídia
+(imagem/vídeo) no estado também é recusada em área sensível, antes do envio:
+ela não passa pela cascata de dado pessoal. `prompt-builder models allowlist
+--check` mostra as duas modalidades e os liberados por área (`--area saude`).
 
 ## Armadilhas
 

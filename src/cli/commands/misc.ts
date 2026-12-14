@@ -8,8 +8,10 @@ import {
   ensurePrivateDataDir,
   listRuns,
   loadRun,
+  loadRunDetailed,
   listSessions,
   loadSession,
+  resolveNoiseCalibration,
   getDataDir,
   setDataDir,
   sweepOrphanRecords,
@@ -56,6 +58,11 @@ import {
 } from '../../engine/sessionDecision.js';
 import { plannedTrainingStages, trainingPromotionPower } from '../../engine/trainingPolicy.js';
 import { judgeScaleWarning } from '../../engine/verdictAggregate.js';
+import {
+  auditLabelSuspects,
+  formatLabelSuspectLine,
+  type LabelAuditReport,
+} from '../../engine/labelAudit.js';
 import { winnerFromStandings } from '../../engine/duelCore.js';
 import { groupVerdictFailures, verdictFailuresFromStages } from '../../refJudge.js';
 import { replayRun, replayUnsupportedReason } from '../replay.js';
@@ -99,7 +106,9 @@ import {
 import type { RunRecord, SessionRecord } from '../../types.js';
 import { buildSessionReport, renderSessionReportMarkdown } from '../../engine/sessionReport.js';
 import { renderSessionReportHtml } from '../../engine/sessionReportHtml.js';
-import { readConfigFile, resolveArenaLibrary, type LibraryCuration } from './run.js';
+import { featurePendingCliError, readConfigFile, resolveArenaLibrary, type LibraryCuration } from './run.js';
+import { resolveJudgeSpecRefsInConfig } from '../judgeSpecIo.js';
+import { FEATURE_PENDING_CODE } from '../../engine/featureGate.js';
 import { loadPilot } from '../pilot.js';
 import { DECISION_MODEL_DEFAULT } from '../../engine/judgeEngine.js';
 import {
@@ -273,16 +282,57 @@ export async function cmdEstimate(argv: string[]): Promise<number> {
   const config = await readConfigFile(file, {}, { inspectOnly: true });
   // O piloto é disco local: recusa (id errado, IC ausente) ANTES da rede.
   const pilot = await loadPilot(parsed.values);
+  // F3: sem piloto, o σd vem do perfil `noise` gravado (measured) ou do
+  // histórico de sessões com a mesma chave (history); os dois são disco local
+  // e a recusa de perfil inválido/curto acontece ANTES da rede — como o piloto.
+  const noise = pilot ? undefined : await resolveNoiseCalibration(config);
+  if (noise?.error) {
+    throw new CliError(noise.error.message, EXIT.CONFIG, noise.error.details, {
+      code: 'estimate.pilot_unusable',
+      hint: noise.error.hint,
+    });
+  }
   // Estimar e ler preco do catalogo PUBLICO: nao exige key (IMPL-029).
   const ctx = await buildCatalogContext(parsed);
   const { out } = ctx;
+  if (noise) for (const w of noise.warnings) out.warn(w);
+  // Data do piloto (origem+data no plano). O `PilotCalibration` não carrega
+  // data para não mudar a forma pública de `pilotFromRun`/`pilotFromSession`;
+  // relê o registro local (o piloto acabou de ser lido do disco).
+  let pilotDate: string | undefined;
+  if (pilot) {
+    const registro = pilot.source === 'run' ? await loadRun(pilot.id) : await loadSession(pilot.id);
+    pilotDate = registro?.finishedAt ?? registro?.startedAt;
+  }
 
   const est = estimateRunCost(estimateInputFromConfig(config), ctx.models);
   // IMPL-050/IMPL-054: poder e desenho de amostra junto do custo — estimar
   // dinheiro sem estimar poder produz run cara que não decide nada.
   const power = planPower({
     n: config.stages,
-    ...(pilot ? { pilotCi95Pp: pilot.ci95Pp, pilotN: pilot.n } : {}),
+    ...(pilot
+      ? { pilotCi95Pp: pilot.ci95Pp, pilotN: pilot.n, ...(pilotDate ? { pilotDate } : {}) }
+      : {}),
+    ...(noise?.calibration?.source === 'measured'
+      ? {
+          measured: {
+            sigmaD: noise.calibration.sigmaD,
+            ...(noise.calibration.n !== undefined ? { n: noise.calibration.n } : {}),
+            ...(noise.calibration.date ? { date: noise.calibration.date } : {}),
+            ...(noise.calibration.key ? { key: noise.calibration.key } : {}),
+          },
+        }
+      : {}),
+    ...(noise?.calibration?.source === 'history'
+      ? {
+          history: {
+            sigmaD: noise.calibration.sigmaD,
+            ...(noise.calibration.n !== undefined ? { n: noise.calibration.n } : {}),
+            ...(noise.calibration.date ? { date: noise.calibration.date } : {}),
+            ...(noise.calibration.key ? { key: noise.calibration.key } : {}),
+          },
+        }
+      : {}),
   });
   // web-live#5: no treino, o gate da melhor de K precisa CONSEGUIR promover.
   const trainingPower =
@@ -456,7 +506,11 @@ export async function cmdRuns(argv: string[]): Promise<number> {
     );
   }
   await sweepOrphanRecords({ only: { kind: 'run', id }, locklessAfterMs: LOCKLESS_ORPHAN_AFTER_MS });
-  const record = await loadRun(id);
+  // D3 — leitura TRANSPARENTE: textos do sidecar reidratados; `responsesInfo`
+  // diz se o sidecar está ausente/corrompido (`run.responses_missing`).
+  const loaded = await loadRunDetailed(id);
+  const record = loaded.record;
+  const responsesInfo = loaded.responses;
   // IMPL-024: sem caminho absoluto do data dir no erro (o id já passou pela regex)
   if (!record) {
     throw new CliError(
@@ -468,6 +522,19 @@ export async function cmdRuns(argv: string[]): Promise<number> {
   if (sub === 'reproduce' && parsed.values.replay === true) {
     // IMPL-117 (R-07b:REC-5): re-pontua as respostas GRAVADAS com o pipeline de
     // hoje, a US$ 0 (gateway de replay — nenhuma chamada sai para a rede).
+    // D3: sidecar ausente/corrompido = não há textos para re-pontuar → falha
+    // com código próprio (nunca um replay vazio que "confere" por acidente).
+    if (responsesInfo.state === 'missing' || responsesInfo.state === 'corrupt') {
+      throw new CliError(
+        `Replay indisponível: ${responsesInfo.message ?? 'textos das respostas indisponíveis no sidecar'}`,
+        EXIT.ERROR,
+        { runId: record.id, responses: responsesInfo },
+        {
+          code: 'run.responses_missing',
+          hint: 'Restaure `runs/<id>.responses.ndjson` (ou o data-dir de origem) — o replay re-pontua os textos gravados; sem eles não há o que re-pontuar.',
+        },
+      );
+    }
     const motivo = replayUnsupportedReason(record);
     if (motivo) throw new CliError(`Replay indisponível: ${motivo}`, EXIT.USAGE);
     out.info(`replay da run ${record.id}: re-pontuando as respostas gravadas (sem rede, US$ 0)…`);
@@ -550,6 +617,18 @@ export async function cmdRuns(argv: string[]): Promise<number> {
     }
     // Artefato auto-contido: record + etapas com gabaritos + system prompts +
     // vereditos do juiz — auditável/reproduzível sem o disco original.
+    // D3: sem os textos do sidecar o artefato NÃO seria autocontido → falha.
+    if (responsesInfo.state === 'missing' || responsesInfo.state === 'corrupt') {
+      throw new CliError(
+        `Exportação indisponível: ${responsesInfo.message ?? 'textos das respostas indisponíveis no sidecar'}`,
+        EXIT.ERROR,
+        { runId: record.id, responses: responsesInfo },
+        {
+          code: 'run.responses_missing',
+          hint: 'Restaure `runs/<id>.responses.ndjson` (ou o data-dir de origem) para exportar com os textos embutidos.',
+        },
+      );
+    }
     const artifact = buildRunArtifact(record);
     // IMPL-092: JSON compacto por padrão (--pretty formata).
     const texto = `${out.json(artifact)}\n`;
@@ -625,6 +704,15 @@ export async function cmdRuns(argv: string[]): Promise<number> {
   }
 
   // show
+  // D3: sidecar ausente/corrompido → avisa e SEGUE SEM TEXTOS (placar/hashes/
+  // vereditos intactos; nunca placar parcial silencioso). `--replay`/export
+  // falham com `run.responses_missing` nos ramos acima.
+  if (responsesInfo.state === 'missing' || responsesInfo.state === 'corrupt') {
+    out.warn(
+      `run.responses_missing: ${responsesInfo.message ?? 'sidecar de respostas ausente/corrompido'} — ` +
+        'seguindo sem os textos das respostas (placar, hashes e vereditos intactos).',
+    );
+  }
   // IMPL-005: n nominal × efetivo SEMPRE visível (runs antigas: recalculado das etapas).
   const completeness = record.completeness ?? runCompleteness(record);
   // IMPL-054: ICC, design effect, nEfetivo e pass@k/pass^k sempre que há
@@ -632,10 +720,25 @@ export async function cmdRuns(argv: string[]): Promise<number> {
   const repeticao = repetitionReportOf(record);
   // IMPL-057: falhas de veredito agrupadas (derivadas das etapas — vale para runs antigas).
   const gruposDeFalha = groupVerdictFailures(verdictFailuresFromStages(record.stages));
+  // D5 — auditoria de rótulos suspeitos (PURO e só leitura): respostas gravadas
+  // de cenários com `expected` em que 2+ MODELOS distintos (ou ≥80% de um só
+  // modelo) concordam numa resposta ≠ rótulo. `null` sem `expected` → o bloco
+  // não aparece (texto nem JSON). Nunca muda placar/veredito/rótulo.
+  const labelAudit = auditLabelSuspects(record);
   if (out.isText) {
     out.line(`${record.id}  ${record.status}  ${record.mode}`);
     out.line(`tema: ${record.config.theme}`);
     out.line(`etapas: ${record.stages.length} · participantes: ${record.contestants.length}`);
+    if (record.responsesSidecar) {
+      const onde = record.responsesSidecar.file ?? record.responsesSidecar.store ?? 'sidecar';
+      if (responsesInfo.state === 'ok') {
+        out.line(`respostas: ${record.responsesSidecar.count} célula(s) reidratada(s) do sidecar (${onde})`);
+      } else {
+        out.line(
+          `! respostas: ${responsesInfo.message ?? 'sidecar ausente/corrompido'} — seguindo sem os textos (run.responses_missing)`,
+        );
+      }
+    }
     const labelOf = (cid: string): string => record.contestants.find((c) => c.id === cid)?.label ?? cid;
     for (const l of formatRunCompleteness(completeness, labelOf)) out.line(l);
     for (const l of repeticao?.lines ?? []) out.line(l);
@@ -689,6 +792,25 @@ export async function cmdRuns(argv: string[]): Promise<number> {
         );
       }
       if (fila.length > 5) out.line(`  … +${fila.length - 5} item(ns) em --json (itemReviewQueue)`);
+    }
+    // D5 — fila de rótulos provavelmente errados (só leitura; o humano confere).
+    if (labelAudit) {
+      if (labelAudit.suspects.length === 0) {
+        out.line(
+          `rótulos suspeitos: nenhum em ${labelAudit.scenarios} cenário(s) com expected (${labelAudit.audited} auditado(s))`,
+        );
+      } else {
+        out.line(
+          `rótulos suspeitos: ${labelAudit.suspects.length} em ${labelAudit.scenarios} cenário(s) com expected (${labelAudit.audited} auditado(s))`,
+        );
+        for (const s of labelAudit.suspects.slice(0, 5)) out.line(`  ${formatLabelSuspectLine(s)}`);
+        if (labelAudit.suspects.length > 5) {
+          out.line(`  … +${labelAudit.suspects.length - 5} suspeito(s) no --json`);
+        }
+        out.line(
+          '  ! auditoria só leitura: nada foi corrigido — confira o cenário e edite o rótulo manualmente (a aprovação antiga caduca).',
+        );
+      }
     }
     // IMPL-063 / web-live#7 (left#4): o relatório da geração de cenários.
     const dg = record.datagenReport;
@@ -756,6 +878,10 @@ export async function cmdRuns(argv: string[]): Promise<number> {
     // IMPL-112/IMPL-055 (left#10): as filas de revisão HUMANA do gabarito.
     itemReviewQueue: record.itemSaturation?.reviewQueue ?? [],
     needsHumanReview: record.needsHumanReview ?? [],
+    // D5: sem `expected`, `labelAudit` é null e a chave NÃO aparece no payload.
+    ...(labelAudit ? { labelAudit } : {}),
+    // D3: estado do sidecar de respostas (só em run grande; run pequena não muda o payload).
+    ...(record.responsesSidecar ? { responses: responsesInfo } : {}),
     // IMPL-063/IMPL-115 (left#4): relatório da geração e do modo econômico.
     datagenReport: record.datagenReport ?? null,
     judgeCascade: record.judgeCascade ?? null,
@@ -1287,11 +1413,37 @@ export async function cmdSessions(argv: string[]): Promise<number> {
     out.line();
     for (const l of renderSpend(record.costByRole, record.totalCostUsd, record.budgetUsd, record.costAccuracy, record.costLedger)) out.line(l);
   }
+  // D5 — auditoria de rótulos suspeitos da SESSÃO (agrega as respostas gravadas
+  // das runs: iterações, holdout e re-avaliação limpa). Só no `--json` (o texto
+  // e o relatório HTML são da V3). Sem `expected`, a chave `labelAudit` não
+  // aparece; run ausente no disco é ignorada (nunca quebra a sessão).
+  let labelAuditSessao: LabelAuditReport | null = null;
+  if (!out.isText) {
+    const idsAudit = new Set<string>(record.runIds ?? []);
+    for (const rid of record.reevalRunIds ?? []) idsAudit.add(rid);
+    for (const it of record.bestPromptByIteration ?? []) {
+      const rid = it.gate?.reeval?.runId;
+      if (rid) idsAudit.add(rid);
+    }
+    const runsAudit: RunRecord[] = [];
+    for (const rid of idsAudit) {
+      if (!isValidRecordId(rid)) continue;
+      try {
+        const run = await loadRun(rid);
+        if (run) runsAudit.push(run);
+      } catch {
+        // Run ilegível/corrompida não derruba o `sessions show`: fica fora da
+        // auditoria (o relatório da V3 já trata run ausente à parte).
+      }
+    }
+    labelAuditSessao = auditLabelSuspects(runsAudit);
+  }
   out.result(true, 'sessions.show', {
     session: record,
     // IMPL-046/IMPL-050: veredito estável + texto de confirmação (CLI e UI).
     confirmation: decisao.confirmation,
     recommendation: decisao.recommendation,
+    ...(labelAuditSessao ? { labelAudit: labelAuditSessao } : {}),
   });
   return EXIT.OK;
 }
@@ -1601,7 +1753,10 @@ export async function cmdConfig(argv: string[]): Promise<number> {
 
   const file = parsed.positionals[0];
   if (!file) throw new CliError('Uso: prompt-builder config validate <arquivo.json>', EXIT.USAGE);
-  const json = await readJsonFile(file);
+  let json = await readJsonFile(file);
+  // J3: `{ path }` de `judging.decision.spec` / `decisionJudge.spec` é lido
+  // relativo ao arquivo ANTES do parse (o motor é puro).
+  json = await resolveJudgeSpecRefsInConfig(json, { baseDir: path.dirname(path.resolve(file)) });
   const formato = (json as Record<string, unknown>)?.format;
 
   if (isArenaAgentConfigFormat(formato)) {
@@ -1619,13 +1774,26 @@ export async function cmdConfig(argv: string[]): Promise<number> {
 
   if (typeof formato === 'string') {
     const p = parseArenaConfig(json);
-    if (!p.ok) throw new CliError(p.error, EXIT.CONFIG);
+    if (!p.ok) {
+      // F2: campo reservado recusa ANTES do zod com `config.feature_pending`.
+      if (p.code === FEATURE_PENDING_CODE) throw featurePendingCliError(p.pending ?? [], p.error);
+      throw new CliError(p.error, EXIT.CONFIG, p.stageIssues ? { issues: p.stageIssues } : undefined, {
+        ...(p.code ? { code: p.code } : {}),
+        ...(p.hint ? { hint: p.hint } : {}),
+      });
+    }
     // IMPL-093: chave que o parser descartaria em silêncio é ERRO (fail-closed),
     // com caminho JSON e "você quis dizer" — nunca sumir em silêncio.
     assertNoUnknownConfigKeys(json, p.config);
     for (const w of p.warnings ?? []) out.warn(w); // chave descontinuada (IMPL-012)
     const c = arenaConfigToRunConfig(p.config);
-    if (!c.ok) throw new CliError(c.error, EXIT.CONFIG);
+    if (!c.ok) {
+      if (c.code === FEATURE_PENDING_CODE) throw featurePendingCliError(c.pending ?? [], c.error);
+      throw new CliError(c.error, EXIT.CONFIG, undefined, {
+        ...(c.code ? { code: c.code } : {}),
+        ...(c.hint ? { hint: c.hint } : {}),
+      });
+    }
     // `scenarios.from: 'library'`: mesma resolução/checagem do `vary --config`.
     let curation: LibraryCuration | undefined;
     const config = await resolveArenaLibrary(p.config, c.config, { onCuration: (x) => (curation = x) });
@@ -1640,7 +1808,13 @@ export async function cmdConfig(argv: string[]): Promise<number> {
     return EXIT.OK;
   }
   const p = parseRunConfig(json);
-  if (!p.ok) throw new CliError(p.error, EXIT.CONFIG, p.details);
+  if (!p.ok) {
+    if (p.code === FEATURE_PENDING_CODE) throw featurePendingCliError(p.pending ?? [], p.error);
+    throw new CliError(p.error, EXIT.CONFIG, p.stageIssues ? { ...(p.details ?? {}), issues: p.stageIssues } : p.details, {
+      ...(p.code ? { code: p.code } : {}),
+      ...(p.hint ? { hint: p.hint } : {}),
+    });
+  }
   assertNoUnknownConfigKeys(json, p.config); // IMPL-093: fail-closed
   out.info('válido (RunConfig)');
   out.result(true, 'config.validate', { format: 'run-config', config: p.config });

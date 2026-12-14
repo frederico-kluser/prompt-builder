@@ -27,7 +27,48 @@ import {
 import { promptContractsSchema } from './engine/contracts.js';
 // Motor do juiz (nomes + recusa do `jev` removido): fonte única em src/engine/judgeEngine.ts.
 import { JUDGE_ENGINES, judgeEngineValueMessage } from './engine/judgeEngine.js';
+// J6 — júri de modelos de decisão: schema único do painel/agregação
+// (2–5 ids de snapshot distintos, sem alias `~`; `unanimous` default | `majority`).
+import { juryAggregationSchema, juryPanelSchema } from './engine/judgeJury.js';
+// J3 — definição versionada do juiz (`judging.decision.spec`): schema de
+// referência reaproveitado do módulo puro (validação semântica + caminhos).
+import { judgeSpecRefArenaSchema, judgeSpecRefRunSchema } from './engine/judgeSpec/index.js';
+import {
+  MAX_SCENARIOS_MAX,
+  MAX_SCENARIOS_MIN,
+  SCENARIO_COUNT_ABSOLUTE_MAX,
+  SCENARIO_SAMPLE_SIZE_MAX,
+  SCENARIO_SAMPLE_SIZE_MIN,
+  arenaStageCountIssues,
+  stageCountMessage,
+  type StageCountIssue,
+} from './engine/stageCount.js';
+import { TRAINING_DEFAULT_STAGES } from './engine/trainingPolicy.js';
+// E2 — paradas pré-registradas (`sampling.looks`/`spending`): schema e recusa
+// de modo único (compare/vary ainda não têm parada — E6).
+import {
+  SAMPLING_TRAINING_ONLY_CODE,
+  SAMPLING_TRAINING_ONLY_MESSAGE,
+  looksSchema,
+  samplingTrainingOnlyIssues,
+  spendingSchema,
+} from './engine/training/sequentialPolicy.js';
 import type { PromptContracts } from './engine/contracts.js';
+import {
+  FEATURE_PENDING_CODE,
+  featurePendingMessage,
+  pendingFeatureIssues,
+  type PendingFeatureIssue,
+} from './engine/featureGate.js';
+import type {
+  HoldoutPlanConfig,
+  JudgePolicyRef,
+  JudgeSpecRef,
+  RigorProfile,
+  SamplingConfig,
+  ScenarioSampleConfig,
+  TrainingCandidatesConfig,
+} from './types.js';
 
 /** Valor do campo `format` — versão do contrato do arquivo de configuração. */
 export const ARENA_CONFIG_FORMAT = 'arena-config@1';
@@ -46,6 +87,20 @@ export const ARENA_AGENT_CONFIG_FORMAT_V2 = 'arena-agent-config@2';
 /** Formatos do arquivo de agente que o parser aceita (o mais novo por último). */
 export const ARENA_AGENT_CONFIG_FORMATS = [ARENA_AGENT_CONFIG_FORMAT, ARENA_AGENT_CONFIG_FORMAT_V2] as const;
 export type ArenaAgentConfigFormat = (typeof ARENA_AGENT_CONFIG_FORMATS)[number];
+
+/**
+ * Anexos de configuração que documentam chaves do `arena-config@1` fora de
+ * `agent-docs/config.md` (que está no teto de 20.480 bytes e não cresce —
+ * contrato comum, regra 24). O teste `test/cli-docs-skill-init.test.ts` confere
+ * que toda chave aceita pelo `arenaConfigSchema` aparece em `config.md` ou nos
+ * anexos listados aqui; cada anexo também respeita o teto de 20 KiB por doc.
+ *
+ * A F2 nasce com a lista VAZIA: campo reservado não entra no schema nem na
+ * doc. A D2 cria `agent-docs/rigor.md` (rigor, sampling, scenarios.sample,
+ * training) e a J3, `agent-docs/judge.md` (judging.decision) — e cada uma
+ * acrescenta o próprio arquivo aqui (receita de liberação em featureGate.ts).
+ */
+export const CONFIG_DOC_ANNEXES: readonly string[] = ['agent-docs/judge.md', 'agent-docs/rigor.md'];
 
 /** `format` é de um arquivo de config de AGENTE (qualquer versão aceita)? */
 export function isArenaAgentConfigFormat(format: unknown): format is ArenaAgentConfigFormat {
@@ -98,6 +153,12 @@ export interface ArenaConfigLibraryRef {
   profile: string;
   /** Subset de ids (ausente = todos os itens do perfil). */
   ids?: string[];
+  /**
+   * Amostragem determinística da biblioteca (`scenarios.sample`, D2):
+   * `{ size, stratifyBy?, seed? }`. Determinística e estratificada; aplicada
+   * pelo CLI quando a biblioteca tem mais itens que `size`.
+   */
+  sample?: ScenarioSampleConfig;
 }
 
 /** Contratos never-break do prompt base (F2/P0.3) — vivem no perfil do prompt. IMPL-011: + judgeDiff/canaries (3 camadas). */
@@ -115,7 +176,8 @@ export interface ArenaConfigFile {
    * Aplicado pelo CLI; a SPA avisa no import e gera só pt-BR.
    */
   languages?: string[];
-  stages?: number; // int 1..50
+  /** Nº de cenários (1..5000; teto por origem em `engine/stageCount.ts`). */
+  stages?: number;
   /** Cenários pinados (viram scenarioSeed) OU referência à biblioteca (F1). */
   scenarios?: ArenaConfigScenario[] | ArenaConfigLibraryRef;
   /**
@@ -146,6 +208,11 @@ export interface ArenaConfigFile {
     rewriter?: ReasoningLevel;
     datagen?: ReasoningLevel;
   };
+  // ── F2: campos RESERVADOS (opcionais; recusados até a task dona liberar) ──
+  /** Perfil de rigor (F2 reservado; E1). */
+  rigor?: RigorProfile;
+  /** Amostragem/paradas (F2 reservado; D2/E1/E2/E4/E5). */
+  sampling?: SamplingConfig;
   variation?: {
     optimize?: boolean; // default true
     techniques?: string[]; // ids validados contra getTechnique — id desconhecido = ERRO
@@ -175,6 +242,10 @@ export interface ArenaConfigFile {
     duels?: boolean;
     /** Aceito aqui por compat; o lugar canônico é a raiz do arquivo. */
     finalists?: number; // int 0..12
+    /** Candidatos do treino (F2 reservado; E3/P1/P2/P4). */
+    candidates?: TrainingCandidatesConfig;
+    /** Holdout pinado (F2 reservado; D4). */
+    holdout?: HoldoutPlanConfig;
   };
   /** Liga/desliga a fase de finais (duelos). Default: true onde há gabarito. */
   duels?: boolean;
@@ -194,7 +265,26 @@ export interface ArenaConfigFile {
      */
     engine?: 'decision' | 'llm';
     /** Config do juiz de decisão (modelo de decisão + bandas de ação). */
-    decision?: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean };
+    decision?: {
+      model?: string;
+      autoBand?: number;
+      hitlBand?: number;
+      rubricQuestions?: boolean;
+      // ── J6: júri de modelos de decisão (liberado; schema em judgeJury.ts) ──
+      /** Júri de 2 a 5 ids de snapshot distintos, sem alias `~`/`-latest`; o primeiro é o principal. */
+      panel?: string[];
+      /** Agregação do júri: `unanimous` (default) ou `majority` (J6). */
+      aggregation?: 'unanimous' | 'majority';
+      /** Definição versionada do juiz (J3). */
+      spec?: JudgeSpecRef;
+      // ── F2: campos RESERVADOS (opcionais; recusados até a task dona liberar) ──
+      /** Política de bandas calibradas (J7). */
+      policy?: JudgePolicyRef;
+      /** Sombra do juiz (J8). */
+      shadow?: 'off' | 'judge-only' | 'pipeline';
+      /** Fração de células na sombra, 0..1 (J8). */
+      shadowRate?: number;
+    };
   };
   limits?: { maxOutputTokens?: number; timeoutMs?: number; concurrency?: number }; // int positivos
   compliance?: { area: string; includeRessalvas: boolean };
@@ -318,7 +408,17 @@ export interface ArenaAgentConfigFile {
     /** Motor de julgamento das etapas de CHAT: `decision` (DEFAULT) ou `llm`. */
     engine?: 'decision' | 'llm';
     /** Config do juiz de decisão (modelo de decisão + bandas de ação). */
-    decision?: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean };
+    decision?: {
+      model?: string;
+      autoBand?: number;
+      hitlBand?: number;
+      rubricQuestions?: boolean;
+      /** J6: júri de 2 a 5 ids de snapshot (primeiro = principal) + agregação. */
+      panel?: string[];
+      aggregation?: 'unanimous' | 'majority';
+      /** J3: definição versionada do juiz. */
+      spec?: JudgeSpecRef;
+    };
   };
   duels?: boolean;
   finalists?: number; // int 0..12
@@ -365,13 +465,47 @@ const scenarioSchema = z.object({
 });
 
 // Referencia a biblioteca de cenarios persistente (`scenarios.from: 'library'`).
+const scenarioSampleSchema = z.object(
+  {
+    size: z
+      .number('sample.size obrigatório (inteiro 1..5000)')
+      .int('sample.size deve ser número inteiro')
+      .min(SCENARIO_SAMPLE_SIZE_MIN, `sample.size deve ser ao menos ${SCENARIO_SAMPLE_SIZE_MIN}`)
+      .max(SCENARIO_SAMPLE_SIZE_MAX, `sample.size não pode passar de ${SCENARIO_SAMPLE_SIZE_MAX}`),
+    stratifyBy: z
+      .enum(['label', 'dimensionTags', 'tier'], "sample.stratifyBy deve ser 'label', 'dimensionTags' ou 'tier'")
+      .optional(),
+    seed: z.number('sample.seed deve ser número inteiro').int('sample.seed deve ser número inteiro').optional(),
+  },
+  'sample deve ser { size, stratifyBy?, seed? }',
+);
+
 const libraryRefSchema = z.object(
   {
     from: z.literal('library', "from deve ser 'library'"),
     profile: z.string('profile obrigatório').min(1, 'profile obrigatório'),
     ids: z.array(z.string().min(1)).optional(),
+    // D2: amostragem determinística da biblioteca.
+    sample: scenarioSampleSchema.optional(),
   },
-  'library deve ser { from: "library", profile, ids? }',
+  'library deve ser { from: "library", profile, ids?, sample? }',
+);
+
+// D2 — `sampling.maxScenarios` (51..5000): teto de cenários ancorados.
+// E2 — `sampling.looks` (paradas: lista crescente | 'auto' | 'off') e
+// `sampling.spending` ('obf' | 'pocock'); só no modo training.
+const samplingSchema = z.object(
+  {
+    maxScenarios: z
+      .number('sampling.maxScenarios deve ser número inteiro')
+      .int('sampling.maxScenarios deve ser número inteiro')
+      .min(MAX_SCENARIOS_MIN, `sampling.maxScenarios deve ser ao menos ${MAX_SCENARIOS_MIN}`)
+      .max(MAX_SCENARIOS_MAX, `sampling.maxScenarios não pode passar de ${MAX_SCENARIOS_MAX}`)
+      .optional(),
+    looks: looksSchema.optional(),
+    spending: spendingSchema.optional(),
+  },
+  'sampling deve ser um objeto com { maxScenarios?, looks?, spending? }',
 );
 
 // Fonte única (IMPL-011): neverBreak/placeholders/minLengthRatio + judgeDiff/canaries.
@@ -441,12 +575,17 @@ export const arenaConfigSchema = z
         .number('deve ser número inteiro')
         .int('deve ser número inteiro')
         .min(1, 'deve ser ao menos 1')
-        .max(50, 'não pode passar de 50')
+        .max(SCENARIO_COUNT_ABSOLUTE_MAX, `não pode passar de ${SCENARIO_COUNT_ABSOLUTE_MAX}`)
         .optional(),
       scenarios: z
         .union(
-          [z.array(scenarioSchema, 'deve ser uma lista de cenários'), libraryRefSchema],
-          "scenarios deve ser uma lista de cenários OU { from: 'library', profile, ids? }",
+          [
+            z
+              .array(scenarioSchema, 'deve ser uma lista de cenários')
+              .max(SCENARIO_COUNT_ABSOLUTE_MAX, `não pode passar de ${SCENARIO_COUNT_ABSOLUTE_MAX} cenários`),
+            libraryRefSchema,
+          ],
+          "scenarios deve ser uma lista de cenários OU { from: 'library', profile, ids?, sample? }",
         )
         .optional(),
       prompt: z
@@ -470,6 +609,8 @@ export const arenaConfigSchema = z
         )
         .optional(),
       models: modelsSchema,
+      // D2: teto de cenários ancorados (51..5000). O teto sintético segue 50.
+      sampling: samplingSchema.optional(),
       effort: z
         .object(
           {
@@ -580,6 +721,13 @@ export const arenaConfigSchema = z
                   autoBand: z.number('deve ser número').min(0, 'mínimo 0').max(1, 'máximo 1').optional(),
                   hitlBand: z.number('deve ser número').min(0, 'mínimo 0').max(1, 'máximo 1').optional(),
                   rubricQuestions: z.boolean('deve ser boolean').optional(),
+                  // J6: júri de 2 a 5 modelos de decisão (primeiro = principal)
+                  // e agregação (`unanimous` default | `majority`).
+                  panel: juryPanelSchema.optional(),
+                  aggregation: juryAggregationSchema.optional(),
+                  // J3: definição versionada do juiz — nome embutido, { path }
+                  // (lido pelo CLI) ou objeto judge-spec@1 inline.
+                  spec: judgeSpecRefArenaSchema.optional(),
                 },
                 'judging.decision deve ser um objeto',
               )
@@ -778,7 +926,19 @@ export function parseArenaConfig(
   opts: { allowPii?: boolean } = {},
 ):
   | { ok: true; config: ArenaConfigFile; warnings?: string[] }
-  | { ok: false; error: string; pii?: PiiImportCheck } {
+  | {
+      ok: false;
+      error: string;
+      pii?: PiiImportCheck;
+      /** `config.feature_pending` quando o arquivo traz campo reservado pela F2. */
+      code?: string;
+      /** Recusas de campos reservados (caminho + task dona), para o envelope do CLI. */
+      pending?: PendingFeatureIssue[];
+      /** D2 — recusas de teto/âncora de cenários (código estável + ids). */
+      stageIssues?: StageCountIssue[];
+      /** D2 — sugestão de correção para o envelope do CLI/MCP. */
+      hint?: string;
+    } {
   // O discriminador `format` é checado à mão ANTES do zod, para garantir a
   // mensagem exata quando o arquivo não é uma configuração (ou é de outra versão).
   const formato =
@@ -790,14 +950,54 @@ export function parseArenaConfig(
       error: `Arquivo não é uma configuração do prompt-builder (formato ${desc})`,
     };
   }
+  // F2: campo RESERVADO pelo roadmap recusa ANTES do zod (`config.feature_pending`,
+  // exit 3), citando o caminho e a task dona. Não vai para o schema (a guarda
+  // arena-form-parity exige campo do schema classificado em ARENA_FIELD_HANDLING
+  // e a F2 não pode editar `web/src/arenaForm.ts`); por isso a tabela de
+  // pendências é consultada aqui.
+  const pending = pendingFeatureIssues(json, { dialect: 'arena' });
+  if (pending.length > 0) {
+    return {
+      ok: false,
+      error: featurePendingMessage(pending),
+      code: FEATURE_PENDING_CODE,
+      pending,
+    };
+  }
   const result = arenaConfigSchema.safeParse(json);
   if (!result.success) return { ok: false, error: descreverIssues(result.error) };
+  // E2: `sampling.looks`/`spending` são do gate sequencial do treino; em
+  // compare/vary ainda não há parada — recusar é melhor que engolir o campo.
+  if (samplingTrainingOnlyIssues(result.data.mode, result.data.sampling)) {
+    return {
+      ok: false,
+      error: SAMPLING_TRAINING_ONLY_MESSAGE,
+      code: SAMPLING_TRAINING_ONLY_CODE,
+      hint: 'Remova `sampling.looks`/`sampling.spending` para compare/vary; no treino eles ligam o gate sequencial.',
+    };
+  }
   // LGPD (IMPL-042): dado pessoal de aparência real BLOQUEIA a importação com
   // aviso nomeando o campo — nunca corrige em silêncio. `allowPii` = o usuário
   // revisou e confirmou (os identificadores seguem pseudonimizados no envio).
   if (!opts.allowPii && result.data.allowPii !== true) {
     const pii = checkImportPii(result.data);
     if (!pii.ok) return { ok: false, error: pii.message!, pii };
+  }
+  // D2 — teto por origem e âncora obrigatória acima de 50, com os ids do
+  // arquivo. Vale para lista inline e `scenarios.sample`; a seleção da
+  // biblioteca é checada depois de resolvida (`resolveArenaLibrary`).
+  const stageIssues = arenaStageCountIssues(result.data, {
+    defaultStages: 5,
+    trainingDefaultStages: TRAINING_DEFAULT_STAGES,
+  });
+  if (stageIssues.length > 0) {
+    return {
+      ok: false,
+      error: stageCountMessage(stageIssues),
+      code: stageIssues[0]!.code,
+      stageIssues,
+      ...(stageIssues[0]!.hint ? { hint: stageIssues[0]!.hint } : {}),
+    };
   }
   const config = opts.allowPii ? { ...result.data, allowPii: true } : result.data;
   const warnings = deprecationWarnings(json);
@@ -849,7 +1049,11 @@ export function arenaConfigSummary(config: ArenaConfigFile): string {
   const pinados = Array.isArray(config.scenarios) ? config.scenarios.length : 0;
   const lib = !Array.isArray(config.scenarios) && config.scenarios ? config.scenarios : undefined;
   if (lib) {
-    partes.push(`cenários da biblioteca "${lib.profile}"${lib.ids?.length ? ` (${lib.ids.length} selecionados)` : ''}`);
+    const detalhes = [
+      ...(lib.ids?.length ? [`${lib.ids.length} selecionados`] : []),
+      ...(lib.sample?.size ? [`amostra ${lib.sample.size}`] : []),
+    ];
+    partes.push(`cenários da biblioteca "${lib.profile}"${detalhes.length ? ` (${detalhes.join(', ')})` : ''}`);
   } else if (config.stages && pinados) partes.push(`${config.stages} cenários (${pinados} importados)`);
   else if (config.stages) partes.push(`${config.stages} cenários`);
   else if (pinados) partes.push(`${pinados} ${pinados === 1 ? 'cenário importado' : 'cenários importados'}`);
@@ -1079,6 +1283,12 @@ const arenaAgentConfigSchema = z
                   autoBand: z.number('deve ser número').min(0, 'mínimo 0').max(1, 'máximo 1').optional(),
                   hitlBand: z.number('deve ser número').min(0, 'mínimo 0').max(1, 'máximo 1').optional(),
                   rubricQuestions: z.boolean('deve ser boolean').optional(),
+                  // J6: júri de 2 a 5 modelos de decisão + agregação.
+                  panel: juryPanelSchema.optional(),
+                  aggregation: juryAggregationSchema.optional(),
+                  // J3: definição versionada do juiz (objeto judge-spec@1 ou
+                  // nome embutido; `{ path }` é lido pelo CLI, não pelo loader do agente).
+                  spec: judgeSpecRefRunSchema.optional(),
                 },
                 'judging.decision deve ser um objeto',
               )

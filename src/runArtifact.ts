@@ -39,6 +39,7 @@ import {
   type ArenaConfigFile,
   type ArenaConfigScenario,
 } from './configFile.js';
+import { exportableRunRecord } from './engine/runSidecar.js';
 
 // ----------------------------------------------------------------------------
 // runs export — artefato auto-contido
@@ -60,6 +61,10 @@ export interface RunArtifactContestant {
 /** Vereditos de UMA etapa (por contestant), para auditoria sem o disco. */
 export interface RunArtifactJudgeStage {
   stageIndex: number;
+  /** F5 — etapa não executada por parada antecipada da política de blocos. */
+  skipped?: 'early-stop';
+  /** F5 — competidores eliminados (`drop`) antes desta etapa: sem célula aqui. */
+  eliminatedContestantIds?: string[];
   /** Veredito ternário por contestant (pointwise vs gabarito quando houver). */
   verdictByContestant?: Record<string, Verdict>;
   /** Consenso do juiz: melhor -> pior (quando houve julgamento listwise). */
@@ -79,6 +84,10 @@ export interface RunArtifact {
     judgeModelIds: string[];
     verdictsPorEtapa: RunArtifactJudgeStage[];
   };
+  /** F5 — bloco após o qual a política parou (ausente = não houve parada). */
+  stoppedAfterBlock?: number;
+  /** F5 — competidores eliminados por `drop` (ordem de eliminação). */
+  eliminatedContestantIds?: string[];
   /**
    * Auditoria EXPLÍCITA (IMPL-057/IMPL-112, left#10): o record já traz tudo,
    * mas enterrado — quem audita sem o disco lê aqui a linha do contrato do
@@ -129,7 +138,11 @@ export function runArtifactAudit(record: RunRecord): RunArtifactAudit {
  * teste determinístico.
  */
 export function buildRunArtifact(record: RunRecord, exportedAt = new Date().toISOString()): RunArtifact {
+  // F5: etapa `skipped: 'early-stop'` NÃO foi executada — fica fora da lista de
+  // specs executadas; as `skippedContestants` (células eliminadas) aparecem por
+  // etapa em `verdictsPorEtapa`.
   const stages = record.stages
+    .filter((s) => !s.skipped)
     .map((s) => s.spec)
     .filter((s): s is StageSpec => s !== undefined);
 
@@ -147,8 +160,13 @@ export function buildRunArtifact(record: RunRecord, exportedAt = new Date().toIS
     // em variation/training); cair para o consenso listwise em etapa sem gabarito.
     const verdictByContestant =
       s.referenceJudge?.verdictByContestant ?? s.judge?.verdictByContestant;
+    const eliminados = Object.entries(s.skippedContestants ?? {})
+      .filter(([, motivo]) => motivo === 'eliminated')
+      .map(([id]) => id);
     return {
       stageIndex: s.index,
+      ...(s.skipped ? { skipped: s.skipped } : {}),
+      ...(eliminados.length > 0 ? { eliminatedContestantIds: eliminados } : {}),
       ...(verdictByContestant ? { verdictByContestant } : {}),
       ...(s.judge?.rankedContestantIds?.length
         ? { rankedContestantIds: s.judge.rankedContestantIds }
@@ -159,13 +177,20 @@ export function buildRunArtifact(record: RunRecord, exportedAt = new Date().toIS
   return {
     format: RUN_ARTIFACT_FORMAT,
     exportedAt,
-    record,
+    // D3: artefato auto-contido — `record` com os textos embutidos e SEM o
+    // marcador do sidecar (`responsesSidecar`) nem `specIndex` (specs já vêm
+    // reidratadas). Em run pequena `exportableRunRecord` devolve o mesmo objeto.
+    record: exportableRunRecord(record),
     stages,
     contestants,
     judge: {
       judgeModelIds: [...record.config.judgeModelIds],
       verdictsPorEtapa,
     },
+    ...(record.stoppedAfterBlock !== undefined ? { stoppedAfterBlock: record.stoppedAfterBlock } : {}),
+    ...(record.eliminatedContestants?.length
+      ? { eliminatedContestantIds: [...record.eliminatedContestants] }
+      : {}),
     audit: runArtifactAudit(record),
   };
 }
@@ -214,6 +239,9 @@ export function rebuildRunConfig(record: RunRecord): RunConfig {
 
 function stageSpecToScenario(spec: StageSpec): ArenaConfigScenario {
   return {
+    // D2: o id estável do item (biblioteca) sobrevive à vista arena — é o que
+    // aparece na recusa `config.scenarios_not_anchored` e ajuda o round-trip.
+    ...((spec as { id?: string }).id ? { id: (spec as { id?: string }).id } : {}),
     question: spec.question,
     productContext: spec.productContext,
     maxTokens: spec.maxTokens,
@@ -320,6 +348,15 @@ export function runConfigToArenaConfig(config: RunConfig): ArenaConfigFile {
     if (config.decisionJudge.autoBand !== undefined) d.autoBand = config.decisionJudge.autoBand;
     if (config.decisionJudge.hitlBand !== undefined) d.hitlBand = config.decisionJudge.hitlBand;
     if (config.decisionJudge.rubricQuestions !== undefined) d.rubricQuestions = config.decisionJudge.rubricQuestions;
+    // J6: júri/agregação também sobrevivem ao round-trip (`runs reproduce`,
+    // `config export`): sem isto a vista arena perderia o painel da run.
+    if (config.decisionJudge.panel !== undefined) d.panel = [...config.decisionJudge.panel];
+    if (config.decisionJudge.aggregation !== undefined) d.aggregation = config.decisionJudge.aggregation;
+    // J3: sem a definição versionada (nome embutido ou corpo inline) a vista
+    // arena perderia qual spec a run usou. O `config` (fonte de verdade) já a
+    // preserva; aqui a vista legível a acompanha — `{ path }` não sobrevive
+    // (o CLI resolve antes do record, então o que chega é o objeto).
+    if (config.decisionJudge.spec !== undefined) d.spec = config.decisionJudge.spec;
     if (Object.keys(d).length) judging.decision = d;
   }
   if (Object.keys(judging).length) arena.judging = judging;
@@ -340,6 +377,10 @@ export function runConfigToArenaConfig(config: RunConfig): ArenaConfigFile {
   // arena voltava ao "redigir" (e a revisão `allowPii` se perdia).
   if (config.piiMode) arena.piiMode = config.piiMode;
   if (config.allowPii) arena.allowPii = true;
+  // D2 — `sampling.maxScenarios`: sem isto a vista arena de uma run ancorada
+  // acima de 50 (ex.: biblioteca com 120) não reimporta (o parser exige o
+  // campo). Só o campo liberado vai; os reservados da F2 ficam fora.
+  if (config.sampling?.maxScenarios !== undefined) arena.sampling = { maxScenarios: config.sampling.maxScenarios };
 
   return arena;
 }

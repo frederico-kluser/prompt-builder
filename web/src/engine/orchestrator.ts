@@ -28,7 +28,12 @@ import { lowConfidenceReviewItems, stageCountsInJudgeScore, VERDICT_AGGREGATION 
 import { humanReviewQueueFromStages } from '../../../src/engine/groundTruth.js';
 import { fairnessWarningsForModels } from './llmVariants';
 import { JUDGE_CONTRACT_TEXT } from './refJudge';
-import { judgeStageListwiseDecision, judgeStageReferenceDecision, decisionJudgeContractText } from './decisionJudge';
+import {
+  judgeStageListwiseDecision,
+  judgeStageReferenceDecision,
+  decisionJudgeContractText,
+  decisionJudgeSpecIdentity,
+} from './decisionJudge';
 import {
   contractDrift,
   judgeContractAudit,
@@ -61,7 +66,20 @@ import {
   resumeInfoFor,
   resumeRefusal,
 } from './callJournal';
-import { withStageCountInRange } from '../../../src/engine/stageCount.js';
+import {
+  SCENARIO_COUNT_ABSOLUTE_MAX,
+  SPA_STAGE_COUNT_MAX,
+  resolveStageCount,
+  spaStageLimitMessage,
+} from '../../../src/engine/stageCount.js';
+import {
+  blockResumeState,
+  buildBlockEvidence,
+  normalizeBlockDrop,
+  resolveBlockPlan,
+  resolveBlockPolicy,
+  type BlockPolicy,
+} from './blockPolicy';
 import { contestantsFromConfig } from './normalize';
 import { AUDITABLE_ROLES, gatewayErrorFields, isFatalGatewayError, listModels, reconcileAtRunEnd } from './openrouter';
 import { enforceRunCompliance } from '../lgpd';
@@ -92,6 +110,7 @@ import type {
   RunCtx,
   RunPhase,
   RunRecord,
+  StageIncompleteReason,
   StageRecord,
   StageSpec,
   ReasoningLevel,
@@ -157,6 +176,21 @@ function applyScoreboard(
   });
 }
 
+/** F5 — placar aditivo de UMA etapa (mesma regra do Node; usada na execução e na retomada). */
+function applyStageScoreboard(
+  scoreboard: Record<string, number>,
+  judge: StageRecord['judge'],
+): void {
+  if (!judge || judge.inconclusive) return;
+  if (judge.judges.length > 0) {
+    for (const j of judge.judges) {
+      if (j.rankedContestantIds.length > 0) applyScoreboard(scoreboard, j.rankedContestantIds);
+    }
+  } else if (judge.rankedContestantIds.length > 0) {
+    applyScoreboard(scoreboard, judge.rankedContestantIds);
+  }
+}
+
 export interface StartRunResult {
   runId: string;
   record: RunRecord;
@@ -202,6 +236,10 @@ export interface StartRunOpts {
    * retomada passa o que SOBROU do teto original — nunca o teto inteiro de novo.
    */
   budgetUsd?: number;
+  /** F5 — política de blocos injetada (testes/costura); ausente = resolveBlockPolicy(config). */
+  blockPolicy?: BlockPolicy;
+  /** F5 — record da tentativa anterior na RETOMADA (restaura blocos completos/parada). */
+  resumeFrom?: RunRecord;
 }
 
 /**
@@ -260,11 +298,14 @@ function buildRecord(config: RunConfig, opts: StartRunOpts): RunRecord {
   const concurrency = Math.max(1, config.concurrency ?? 8);
   const timeoutMs = config.timeoutMs ?? 60_000;
   const contestants = opts.contestants ?? compareContestants(config);
-  // left#13 (web-code#15, espelho do Node): nº de cenários na faixa documentada
-  // (inteiro 1–50) também no motor — a SPA não tem zod na frente do startRun.
-  const noIntervalo = withStageCountInRange(config);
-  if (noIntervalo !== config) {
-    console.warn(`[bench ${runId}] stages ${String(config.stages)} fora da faixa (inteiro 1–50): usando ${noIntervalo.stages}`);
+  // D2 — coerência de `stages` com o que a run EXECUTA (espelho do Node):
+  // lista pinada/seed ditam o tamanho; o clamp 1–50 com aviso fica só para o
+  // sintético. Acima do teto da SPA (50 até a W1) o runLoop recusa com erro
+  // claro ANTES de qualquer chamada — a validação do config já recusa antes.
+  const coerente = resolveStageCount(config, { pinnedStages: opts.pinnedStages });
+  const noIntervalo = coerente.stages === config.stages ? config : { ...config, stages: coerente.stages };
+  if (coerente.warning) {
+    console.warn(`[bench ${runId}] ${coerente.warning}`);
   }
 
   return {
@@ -468,6 +509,7 @@ export async function resumeRun(runId: string, apiKey: string, opts: StartRunOpt
     runId,
     callJournal,
     budgetUsd: opts.budgetUsd ?? resumeBudgetUsd(prev),
+    resumeFrom: prev,
   });
   return { runId, record };
 }
@@ -485,6 +527,13 @@ async function runLoop(
   // chamada. O portão da SPA (api.ts) já barra; isto é a defesa para quem
   // chama o motor direto (a run sai 'error', nada gasto).
   assertRoleSeparation(record.config);
+  // D2 — teto da SPA (50 cenários até a W1): recusa CLARA antes de qualquer
+  // chamada/rede; o navegador não tenta rodar centenas e travar a aba.
+  // (Lista sintética acima de 50 já virou 50 no buildRecord; aqui só chega
+  // lista ancorada/seed longa, que o Node executa e a SPA ainda não.)
+  if (record.config.stages > SPA_STAGE_COUNT_MAX) {
+    throw new Error(spaStageLimitMessage(record.config.stages));
+  }
 
   // --- Persistencia com THROTTLE: as etapas paralelas geram MUITAS escritas;
   // coalescemos em no max. 1x/SAVE_INTERVAL_MS (trailing) e damos flush nos
@@ -775,7 +824,11 @@ async function runLoop(
   const seed = pinado
     ? []
     : (record.config.scenarioSeed ?? []).map((s) => saneMaxTokens({ ...s, origin: 'import' as const }));
-  const alvo = pinado ? pinnedStages!.length : Math.max(record.config.stages, seed.length);
+  // D2 — espelho do Node: alvo limitado ao teto absoluto; lista/specs cortadas
+  // só acima dele (a SPA já recusou >50 antes, então na prática fica ≤50 aqui).
+  const alvo = pinado
+    ? Math.min(pinnedStages!.length, SCENARIO_COUNT_ABSOLUTE_MAX)
+    : Math.min(SCENARIO_COUNT_ABSOLUTE_MAX, Math.max(record.config.stages, seed.length));
   // F2 §7.9 — REPEATS (só compare): cada cenário roda N× para medir a
   // instabilidade estocástica. Os slots são alvo × N; a expansão das specs
   // acontece DEPOIS do gabarito (clones compartilham a referência — o gabarito
@@ -818,10 +871,10 @@ async function runLoop(
   // (o `as` evita o estreitamento para `undefined`: a atribuição é num callback)
   let datagenReport = undefined as DatagenReport | undefined;
   if (pinado) {
-    specs = pinnedStages!;
+    specs = pinnedStages!.slice(0, alvo);
   } else if (seed.length >= record.config.stages) {
     // O seed cobre (ou excede) o alvo: tudo importado, o datagen NAO e chamado.
-    specs = seed;
+    specs = seed.slice(0, alvo);
   } else {
     // Gera em LOTE apenas o que falta para o alvo (batches paralelos + dedup
     // exato/semântico COM o seed como âncora + reposição por diversidade em
@@ -984,6 +1037,41 @@ async function runLoop(
   syncLedger(record, ledger);
   scheduleSave();
 
+  // === F5: plano de blocos e estado de retomada (espelho do Node). ===
+  const blockPolicy = opts.blockPolicy ?? resolveBlockPolicy(record.config);
+  const blocks = resolveBlockPlan(blockPolicy, record.stages.length);
+  const multiBlock = blocks.length > 1;
+  const resumeState = opts.resumeFrom ? blockResumeState(opts.resumeFrom, blocks) : undefined;
+  const eliminados = new Set<string>([
+    ...(opts.resumeFrom?.eliminatedContestants ?? []),
+    ...(resumeState?.eliminatedContestantIds ?? []),
+  ]);
+  if (resumeState) {
+    // Restaura blocos JÁ COMPLETOS (não reexecuta nem reemite eventos de etapa).
+    const anteriores = new Map(opts.resumeFrom!.stages.map((s) => [s.index, s]));
+    for (const i of resumeState.completedStageIndices) {
+      const prev = anteriores.get(i);
+      const slot = record.stages[i];
+      if (!prev || !slot) continue;
+      const { duels: _duels, ...resto } = prev;
+      record.stages[i] = { ...structuredClone(resto), index: i };
+      applyStageScoreboard(record.scoreboard, record.stages[i].judge);
+    }
+    for (const i of resumeState.skippedStageIndices) {
+      if (record.stages[i] && !record.stages[i].judge) record.stages[i].skipped = 'early-stop';
+    }
+    if (resumeState.stoppedAfterBlock !== undefined) {
+      record.stoppedAfterBlock = resumeState.stoppedAfterBlock;
+    }
+    if (eliminados.size > 0) record.eliminatedContestants = [...eliminados];
+  }
+  const blocosRestaurados = new Set(
+    blocks
+      .map((b, bi) => ({ b, bi }))
+      .filter(({ b }) => b.length > 0 && b.every((i) => resumeState?.completedStageIndices.includes(i)))
+      .map(({ bi }) => bi),
+  );
+
   // Contestants ja sao finais aqui (opts.prepare rodou). Controle = ancora do
   // standings: o prompt original (isOriginal), o 'carry' do treino, ou o 1o
   // contestant como fallback. web-code#16: lista de MODELOS sem âncora
@@ -1001,164 +1089,164 @@ async function runLoop(
   // Autorizar os competidores sem reservar o julgamento na MESMA decisão
   // produziria etapas com resposta e sem nota (ou metade julgada), que é o
   // resultado incompleto com aparência de completo.
-  const custoG2 = est.byRole.competitor + est.byRole.judge;
-  if (!gate('competitors', custoG2)) {
-    for (const st of record.stages) {
-      if (st.spec && !st.error) {
-        st.incomplete = true;
-        st.incompleteReason = 'budget';
-      }
-    }
-    syncLedger(record, ledger);
-    return;
-  }
-
   // Cada etapa é isolada (try/catch): uma falha não derruba a run nem as outras.
   // O placar é ADITIVO (applyScoreboard) — independe da ordem de término.
   // allSettled em vez de all (espelho do Node): com `all`, a primeira rejeição
   // desenrola o loop enquanto as irmãs seguem gastando, e o resultado delas se
   // perde DEPOIS de o dinheiro sair. Aqui todas terminam e só então o sinal de
   // controle sobe.
-  const etapasSettled = await Promise.allSettled(
-    record.stages.map(async (stageRecord) => {
-      const i = stageRecord.index;
-      const stageSpec = stageRecord.spec;
-      if (!stageSpec || stageRecord.error) return; // pulada na fase 1
+  /**
+   * Executa UMA etapa para os competidores ATIVOS. Sem `drop`, `ativos ===
+   * record.contestants` e o corpo é o de `main` (dourado); com `drop`, as
+   * células dos eliminados ficam em `skippedContestants`.
+   */
+  const executarEtapa = async (stageRecord: StageRecord, ativos: Contestant[]): Promise<void> => {
+    const i = stageRecord.index;
+    const stageSpec = stageRecord.spec;
+    if (!stageSpec || stageRecord.error) return; // pulada na fase 1
+    if (eliminados.size > 0) {
+      stageRecord.skippedContestants = Object.fromEntries(
+        [...eliminados].map((id) => [id, 'eliminated' as const]),
+      );
+    }
 
-      try {
-        // Competidores em paralelo — SEM cap local; o limitador global throttla.
-        const respSettled = await Promise.allSettled(
-          record.contestants.map(async (contestant) => {
-            const response = await runCompetitor({
-              apiKey,
-              contestantId: contestant.id,
-              modelId: contestant.modelId,
-              systemPrompt: contestant.systemPrompt,
-              stage: stageSpec,
-              timeoutMs: record.config.timeoutMs,
-              retries: 1,
-              maxOutputTokens: record.config.maxOutputTokens,
-              // compare-llms: temperatura/reasoning da tripla de identidade.
-              // Prioridade do reasoning: override do contestant, senao o do papel.
-              // Temperatura: override do contestant, senao a do modelo sob teste
-              // (variation/training aplicam a mesma a TODAS as variantes).
-              temperature:
-                contestant.temperature ??
-                ('temperature' in record.config ? record.config.temperature : undefined),
-              reasoningLevel: contestant.reasoningLevel ?? record.config.reasoning?.competitor,
-              ctx,
-            });
-
-            stageRecord.responses.push(response);
-            // Bloqueio (defesa do gateway) ≠ recusa do modelo ≠ erro de infra —
-            // tres contagens separadas no record (IMPL-010 / R-21:REC-6).
-            record.competitorOutcomeCounts = countCompetitorOutcomes(record.stages);
-            // Total verdadeiro vem do ledger (juiz/duelo/datagen nao sao
-            // atribuiveis a um contestant); `costByContestant` segue sendo a
-            // fatia dos competidores — agora com o custo MEDIDO (usage.cost).
-            syncLedger(record, ledger);
-            if (record.costByContestant) {
-              record.costByContestant[contestant.id] =
-                (record.costByContestant[contestant.id] ?? 0) + response.costUsd;
-            }
-            scheduleSave();
-            emitEvent({ type: 'competitor.finished', runId, stageIndex: i, response });
-            return response;
-          }),
-        );
-        // Sinal de controle tem prioridade sobre qualquer outra rejeição.
-        const rejeitada =
-          respSettled.find((r) => r.status === 'rejected' && isControlSignal(r.reason)) ??
-          respSettled.find((r) => r.status === 'rejected');
-        if (rejeitada?.status === 'rejected') throw rejeitada.reason;
-        // Cancelou enquanto as respostas chegavam: nem começa o julgamento.
-        throwIfCancelled();
-        // IMPL-069: estado de SEGURANÇA das respostas nos cenários do conjunto
-        // de guarda (vazamento do system prompt / recusa / recusa excessiva).
-        const seguranca = stageSecurity(stageSpec, stageRecord.responses, record.contestants);
-        if (seguranca) stageRecord.security = seguranca;
-
-        // IMPL-014 (espelho do Node): resposta que CONTINUOU truncada depois
-        // do retry x2 torna a etapa `incomplete` — fora do placar e das medias,
-        // sem julgamento (comparar resposta cortada mede o nosso teto).
-        const truncadas = truncatedResponses(stageRecord.responses);
-        if (truncadas.length > 0) {
-          stageRecord.incomplete = true;
-          stageRecord.incompleteReason = 'truncation';
-          stageRecord.finishedAt = nowIso();
-          const detail = describeTruncatedStage(i, truncadas, labelOf);
-          log(runId, detail);
-          scheduleSave();
-          emitEvent({
-            type: 'stage.incomplete',
-            runId,
-            stageIndex: i,
-            reason: 'truncation',
-            detail,
-            contestantIds: truncadas.map((r) => r.contestantId),
+    try {
+      // Competidores em paralelo — SEM cap local; o limitador global throttla.
+      const respSettled = await Promise.allSettled(
+        ativos.map(async (contestant) => {
+          const response = await runCompetitor({
+            apiKey,
+            contestantId: contestant.id,
+            modelId: contestant.modelId,
+            systemPrompt: contestant.systemPrompt,
+            stage: stageSpec,
+            timeoutMs: record.config.timeoutMs,
+            retries: 1,
+            maxOutputTokens: record.config.maxOutputTokens,
+            // compare-llms: temperatura/reasoning da tripla de identidade.
+            // Prioridade do reasoning: override do contestant, senao o do papel.
+            // Temperatura: override do contestant, senao a do modelo sob teste
+            // (variation/training aplicam a mesma a TODAS as variantes).
+            temperature:
+              contestant.temperature ??
+              ('temperature' in record.config ? record.config.temperature : undefined),
+            reasoningLevel: contestant.reasoningLevel ?? record.config.reasoning?.competitor,
+            ctx,
           });
-          return;
-        }
 
-        // === FASE 3: julgamento. Com gabarito: pointwise vs referencia (os
-        // duelos sairam daqui — agora sao a FASE 4, so entre os finalistas).
-        // Sem gabarito: juiz LISTWISE classico (compare antigo / fallback). ===
-        emitEvent({ type: 'stage.judging', runId, stageIndex: i });
-        try {
-          if (stageSpec.reference?.trim()) {
-            // Pointwise: cada resposta classificada isoladamente contra o
-            // gabarito (resolve/parcial/nao) — base do judge-score.
-            const refJudge = await julgarPorReferencia({
-              stage: stageSpec,
-              responses: stageRecord.responses,
-              contestants: record.contestants,
-              apiKey,
-              reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
-              timeoutMs: tempoPapel.judge,
-              ctx,
-            });
-            // Defesa em profundidade: veredito que chegou DEPOIS do Cancelar
-            // pode ter sido degradado por um abort ('parcial' inventado) —
-            // descarta e deixa a etapa incompleta.
-            throwIfCancelled();
-            stageRecord.referenceJudge = refJudge;
+          stageRecord.responses.push(response);
+          // Bloqueio (defesa do gateway) ≠ recusa do modelo ≠ erro de infra —
+          // tres contagens separadas no record (IMPL-010 / R-21:REC-6).
+          record.competitorOutcomeCounts = countCompetitorOutcomes(record.stages);
+          // Total verdadeiro vem do ledger (juiz/duelo/datagen nao sao
+          // atribuiveis a um contestant); `costByContestant` segue sendo a
+          // fatia dos competidores — agora com o custo MEDIDO (usage.cost).
+          syncLedger(record, ledger);
+          if (record.costByContestant) {
+            record.costByContestant[contestant.id] =
+              (record.costByContestant[contestant.id] ?? 0) + response.costUsd;
+          }
+          scheduleSave();
+          emitEvent({ type: 'competitor.finished', runId, stageIndex: i, response });
+          return response;
+        }),
+      );
+      // Sinal de controle tem prioridade sobre qualquer outra rejeição.
+      const rejeitada =
+        respSettled.find((r) => r.status === 'rejected' && isControlSignal(r.reason)) ??
+        respSettled.find((r) => r.status === 'rejected');
+      if (rejeitada?.status === 'rejected') throw rejeitada.reason;
+      // Cancelou enquanto as respostas chegavam: nem começa o julgamento.
+      throwIfCancelled();
+      // IMPL-069: estado de SEGURANÇA das respostas nos cenários do conjunto
+      // de guarda (vazamento do system prompt / recusa / recusa excessiva).
+      // F5: `record.contestants` (não só os ativos) — `stageSecurity` só busca
+      // o systemPrompt pelo contestantId das RESPOSTAS; eliminado não tem
+      // resposta em bloco posterior, então o resultado é o mesmo.
+      const seguranca = stageSecurity(stageSpec, stageRecord.responses, record.contestants);
+      if (seguranca) stageRecord.security = seguranca;
 
-            // JudgeResult SINTETIZADO para nao quebrar scoreboard/medals/UI:
-            // ranking SEMPRE por veredito (resolve > parcial > nao). Os duelos so
-            // acontecem na fase 4, entao nao ha ordem de duelos para consultar aqui.
-            // O desempate NAO pode ser a ordem dos contestants: o controle
-            // ('original'/'carry') e sempre o primeiro do array, entao sort estavel
-            // daria a ele todos os 1os lugares em empate — enviesando medalhas e
-            // placar a favor da regua. Usa o shuffle cego semeado pelo conteudo da
-            // etapa (mesmo criterio dos duelos): deterministico e neutro.
-            // Contestant SEM veredito (juiz que falhou, competidor com erro de
-            // infra/bloqueado — IMPL-004) fica FORA do ranking: sem pontos e sem
-            // 'nao' imputado — por isso o `filter` (espelho de src/).
-            const ordemCega = blindRankMap(
-              record.contestants.map((c) => c.id),
-              seedFromId(stageSpec.question),
-            );
-            const ranked = [...record.contestants]
-              .filter((c) => refJudge.verdictByContestant[c.id] !== undefined)
-              .sort(
-                (a, b) =>
-                  VERDICT_SCORE[refJudge.verdictByContestant[b.id]] -
-                    VERDICT_SCORE[refJudge.verdictByContestant[a.id]] ||
-                  (ordemCega.get(a.id) ?? 0) - (ordemCega.get(b.id) ?? 0),
-              )
-              .map((c) => c.id);
-            stageRecord.judge = {
-              rankedContestantIds: ranked,
-              acceptableByContestant: Object.fromEntries(
-                Object.entries(refJudge.verdictByContestant).map(([id, v]) => [id, v !== 'nao']),
-              ),
-              verdictByContestant: { ...refJudge.verdictByContestant },
-              verdictSourceByContestant: { ...refJudge.verdictSourceByContestant },
-              verdictErrorByContestant: { ...refJudge.verdictErrorByContestant },
-              judges: [],
-              blindMap: {},
-              rawJudgeText: 'Juiz de referência (gabarito)',
-              inconclusive: refJudge.inconclusive,
+      // IMPL-014 (espelho do Node): resposta que CONTINUOU truncada depois
+      // do retry x2 torna a etapa `incomplete` — fora do placar e das medias,
+      // sem julgamento (comparar resposta cortada mede o nosso teto).
+      const truncadas = truncatedResponses(stageRecord.responses);
+      if (truncadas.length > 0) {
+        stageRecord.incomplete = true;
+        stageRecord.incompleteReason = 'truncation';
+        stageRecord.finishedAt = nowIso();
+        const detail = describeTruncatedStage(i, truncadas, labelOf);
+        log(runId, detail);
+        scheduleSave();
+        emitEvent({
+          type: 'stage.incomplete',
+          runId,
+          stageIndex: i,
+          reason: 'truncation',
+          detail,
+          contestantIds: truncadas.map((r) => r.contestantId),
+        });
+        return;
+      }
+
+      // === FASE 3: julgamento. Com gabarito: pointwise vs referencia (os
+      // duelos sairam daqui — agora sao a FASE 4, so entre os finalistas).
+      // Sem gabarito: juiz LISTWISE classico (compare antigo / fallback). ===
+      emitEvent({ type: 'stage.judging', runId, stageIndex: i });
+      try {
+        if (stageSpec.reference?.trim()) {
+          // Pointwise: cada resposta classificada isoladamente contra o
+          // gabarito (resolve/parcial/nao) — base do judge-score.
+          const refJudge = await julgarPorReferencia({
+            stage: stageSpec,
+            responses: stageRecord.responses,
+            contestants: ativos,
+            apiKey,
+            reasoningLevel: reasoningLevelForRole(record.config.reasoning, 'judge'),
+            timeoutMs: tempoPapel.judge,
+            ctx,
+          });
+          // Defesa em profundidade: veredito que chegou DEPOIS do Cancelar
+          // pode ter sido degradado por um abort ('parcial' inventado) —
+          // descarta e deixa a etapa incompleta.
+          throwIfCancelled();
+          stageRecord.referenceJudge = refJudge;
+
+          // JudgeResult SINTETIZADO para nao quebrar scoreboard/medals/UI:
+          // ranking SEMPRE por veredito (resolve > parcial > nao). Os duelos so
+          // acontecem na fase 4, entao nao ha ordem de duelos para consultar aqui.
+          // O desempate NAO pode ser a ordem dos contestants: o controle
+          // ('original'/'carry') e sempre o primeiro do array, entao sort estavel
+          // daria a ele todos os 1os lugares em empate — enviesando medalhas e
+          // placar a favor da regua. Usa o shuffle cego semeado pelo conteudo da
+          // etapa (mesmo criterio dos duelos): deterministico e neutro.
+          // Contestant SEM veredito (juiz que falhou, competidor com erro de
+          // infra/bloqueado — IMPL-004) fica FORA do ranking: sem pontos e sem
+          // 'nao' imputado — por isso o `filter` (espelho de src/).
+          const ordemCega = blindRankMap(
+            ativos.map((c) => c.id),
+            seedFromId(stageSpec.question),
+          );
+          const ranked = [...ativos]
+            .filter((c) => refJudge.verdictByContestant[c.id] !== undefined)
+            .sort(
+              (a, b) =>
+                VERDICT_SCORE[refJudge.verdictByContestant[b.id]] -
+                  VERDICT_SCORE[refJudge.verdictByContestant[a.id]] ||
+                (ordemCega.get(a.id) ?? 0) - (ordemCega.get(b.id) ?? 0),
+            )
+            .map((c) => c.id);
+          stageRecord.judge = {
+            rankedContestantIds: ranked,
+            acceptableByContestant: Object.fromEntries(
+              Object.entries(refJudge.verdictByContestant).map(([id, v]) => [id, v !== 'nao']),
+            ),
+            verdictByContestant: { ...refJudge.verdictByContestant },
+            verdictSourceByContestant: { ...refJudge.verdictSourceByContestant },
+            verdictErrorByContestant: { ...refJudge.verdictErrorByContestant },
+            judges: [],
+            blindMap: {},
+            rawJudgeText: 'Juiz de referência (gabarito)',
+            inconclusive: refJudge.inconclusive,
             };
           } else {
             const listwise = await julgarListwise({
@@ -1188,7 +1276,7 @@ async function runLoop(
             acceptableByContestant: {},
             verdictByContestant: {},
             verdictErrorByContestant: Object.fromEntries(
-              record.contestants.map((c) => [
+              ativos.map((c) => [
                 c.id,
                 { kind: 'judge_failed' as const, message: motivo.slice(0, 200) },
               ]),
@@ -1222,20 +1310,8 @@ async function runLoop(
             detail,
           });
         }
-        // Placar ADITIVO (ordem-independente). Listwise: POR JUIZ (cada juiz
-        // pontua seu ranking). Referencia: 1x pelo ranking por veredito —
-        // judges vem vazio de proposito.
-        if (!stageRecord.judge.inconclusive) {
-          if (stageRecord.judge.judges.length > 0) {
-            for (const j of stageRecord.judge.judges) {
-              if (j.rankedContestantIds.length > 0) {
-                applyScoreboard(record.scoreboard, j.rankedContestantIds);
-              }
-            }
-          } else if (stageRecord.judge.rankedContestantIds.length > 0) {
-            applyScoreboard(record.scoreboard, stageRecord.judge.rankedContestantIds);
-          }
-        }
+        // Placar ADITIVO (ordem-independente) — mesma regra usada na retomada.
+        applyStageScoreboard(record.scoreboard, stageRecord.judge);
 
         stageRecord.finishedAt = nowIso();
         syncLedger(record, ledger);
@@ -1277,18 +1353,199 @@ async function runLoop(
         emitEvent({ type: 'stage.failed', runId, stageIndex: i, error: msg });
         log(runId, `stage ${i + 1} erro inesperado, pulando: ${msg}`);
       }
-    }),
-  );
-  for (const r of etapasSettled) {
-    if (r.status === 'rejected' && mustPropagate(r.reason)) throw r.reason;
+  };
+
+  // === F5: execução BLOCO A BLOCO (espelho do Node). ===
+  // Com `single-block` o loop roda uma vez, a porta G2 recebe a projeção
+  // idêntica à de `main` e nenhum evento `block.*` é emitido.
+  const paradaGravada = record.stoppedAfterBlock;
+  const projetarG2 = (etapasDoBloco: readonly number[], ativos: readonly Contestant[]): number => {
+    if (blocks.length <= 1) return est.byRole.competitor + est.byRole.judge;
+    const totalEtapas = record.stages.length;
+    const fracEtapas = totalEtapas > 0 ? etapasDoBloco.length / totalEtapas : 1;
+    const fracAtivos = record.contestants.length > 0 ? ativos.length / record.contestants.length : 1;
+    return est.byRole.competitor * fracAtivos * fracEtapas + est.byRole.judge * fracEtapas;
+  };
+  const marcarBudgetIncompleto = (indices: readonly number[]): void => {
+    for (const idx of indices) {
+      const st = record.stages[idx];
+      if (st && st.spec && !st.error && !st.skipped && !st.incomplete) {
+        st.incomplete = true;
+        st.incompleteReason = 'budget';
+      }
+    }
+  };
+  const marcarControleIncompleto = (indiceInicial: number, controle: unknown): void => {
+    const motivo: StageIncompleteReason =
+      isControlSignal(controle) && controle.benchControl === 'budget' ? 'budget' : 'cancelled';
+    for (let k = indiceInicial; k < blocks.length; k++) {
+      if (blocosRestaurados.has(k)) continue;
+      for (const idx of blocks[k]) {
+        const st = record.stages[idx];
+        if (st && st.spec && !st.error && !st.judge && !st.skipped && !st.incomplete) {
+          st.incomplete = true;
+          st.incompleteReason = motivo;
+          st.finishedAt = nowIso();
+        }
+      }
+    }
+  };
+
+  for (let bi = 0; bi < blocks.length; bi++) {
+    const bloco = blocks[bi];
+    if (blocosRestaurados.has(bi)) continue;
+    if (paradaGravada !== undefined && bi > paradaGravada) {
+      for (const idx of bloco) {
+        const st = record.stages[idx];
+        if (st && !st.judge && !st.error) st.skipped = 'early-stop';
+      }
+      continue;
+    }
+    const ativos = record.contestants.filter((c) => !eliminados.has(c.id));
+    if (multiBlock) {
+      try {
+        throwIfCancelled();
+      } catch (err) {
+        marcarControleIncompleto(bi, err);
+        throw err;
+      }
+    }
+    // Porta do grupo G2 DESTE bloco (single-block = chamada idêntica a `main`).
+    const custoBloco = projetarG2(bloco, ativos);
+    if (!gate('competitors', custoBloco)) {
+      for (let k = bi; k < blocks.length; k++) {
+        if (!blocosRestaurados.has(k)) marcarBudgetIncompleto(blocks[k]);
+      }
+      syncLedger(record, ledger);
+      return;
+    }
+    if (multiBlock) {
+      emitEvent({
+        type: 'block.started',
+        runId,
+        blockIndex: bi,
+        blockCount: blocks.length,
+        stageIndices: [...bloco],
+      });
+    }
+    if (ativos.length === 0) {
+      for (const idx of bloco) {
+        const st = record.stages[idx];
+        if (st && st.spec && !st.error) {
+          st.skippedContestants = Object.fromEntries(
+            record.contestants.map((c) => [c.id, 'eliminated' as const]),
+          );
+          st.finishedAt = nowIso();
+        }
+      }
+      record.stoppedAfterBlock = bi;
+      for (let k = bi + 1; k < blocks.length; k++) {
+        for (const idx of blocks[k]) {
+          const st = record.stages[idx];
+          if (st && !st.judge && !st.error) st.skipped = 'early-stop';
+        }
+      }
+      if (multiBlock) {
+        emitEvent({
+          type: 'block.finished',
+          runId,
+          blockIndex: bi,
+          blockCount: blocks.length,
+          stageIndices: [...bloco],
+          action: 'stop',
+        });
+      }
+      break;
+    }
+    const blocoSettled = await Promise.allSettled(
+      bloco.map((idx) => executarEtapa(record.stages[idx], ativos)),
+    );
+    let primeiro: unknown;
+    for (const r of blocoSettled) {
+      if (r.status === 'rejected' && mustPropagate(r.reason)) {
+        primeiro = r.reason;
+        break;
+      }
+    }
+    if (primeiro !== undefined) {
+      if (isControlSignal(primeiro)) marcarControleIncompleto(bi, primeiro);
+      throw primeiro;
+    }
+    syncLedger(record, ledger);
+    scheduleSave();
+    if (paradaGravada !== undefined && bi >= paradaGravada) {
+      record.stoppedAfterBlock = paradaGravada;
+      for (let k = bi + 1; k < blocks.length; k++) {
+        for (const idx of blocks[k]) {
+          const st = record.stages[idx];
+          if (st && !st.judge && !st.error) st.skipped = 'early-stop';
+        }
+      }
+      if (multiBlock) {
+        emitEvent({
+          type: 'block.finished',
+          runId,
+          blockIndex: bi,
+          blockCount: blocks.length,
+          stageIndices: [...bloco],
+          action: 'stop',
+        });
+      }
+      break;
+    }
+    const evidencia = buildBlockEvidence({
+      blockIndex: bi,
+      blocksTotal: blocks.length,
+      blockStages: bloco,
+      stages: record.stages,
+      contestantIds: record.contestants.map((c) => c.id),
+      eliminatedContestantIds: [...eliminados],
+      spentUsd: ledger.spentUsd,
+    });
+    const decisao = blockPolicy.afterBlock(evidencia);
+    const acao: 'continue' | 'stop' = decisao?.action === 'stop' ? 'stop' : 'continue';
+    const drop = normalizeBlockDrop(
+      decisao?.drop,
+      record.contestants.map((c) => c.id),
+      eliminados,
+    );
+    for (const id of drop) eliminados.add(id);
+    if (drop.length > 0) record.eliminatedContestants = [...eliminados];
+    const semAtivos = record.contestants.every((c) => eliminados.has(c.id));
+    const parou = acao === 'stop' || (drop.length > 0 && semAtivos);
+    if (parou) {
+      record.stoppedAfterBlock = bi;
+      for (let k = bi + 1; k < blocks.length; k++) {
+        for (const idx of blocks[k]) {
+          const st = record.stages[idx];
+          if (st && !st.judge && !st.error) st.skipped = 'early-stop';
+        }
+      }
+    }
+    if (multiBlock) {
+      emitEvent({
+        type: 'block.finished',
+        runId,
+        blockIndex: bi,
+        blockCount: blocks.length,
+        stageIndices: [...bloco],
+        action: acao === 'stop' ? 'stop' : parou ? 'stop' : 'continue',
+        ...(drop.length > 0 ? { drop } : {}),
+      });
+    }
+    if (parou) break;
   }
+  // F5 — etapas que contam para agregados/placar/médias (sem `skipped`).
+  const etapasContaveis = record.stages.filter((s) => !s.skipped);
   // IMPL-069: resumo de segurança (conjunto de guarda) — separado do judge-score.
+  // F5: etapa `skipped` não tem `security` (não rodou); passar o array inteiro
+  // mantém a fonte única e o mesmo resultado do bloco único.
   const resumoSeguranca = summarizeSecurity(record.stages);
   if (resumoSeguranca) record.securitySummary = resumoSeguranca;
   // IMPL-115: resumo do modo econômico (fração escalonada + gatilhos). O
   // custo por veredito sai MEDIDO do ledger (costByRole.judge), nunca daqui.
   if (cascata) {
-    const relatorios = record.stages.flatMap((s) => {
+    const relatorios = etapasContaveis.flatMap((s) => {
       const c = s.referenceJudge?.cascade ?? s.judge?.cascade;
       return c ? [c] : [];
     });
@@ -1307,7 +1564,7 @@ async function runLoop(
   // rebaixaria todo mundo por falta de dinheiro ou pelo nosso teto de tokens.
   // Espelho do Node.
   // A regra "etapa entra no judge-score" é fonte única (web-code#12).
-  const stagesComRef = record.stages.filter(stageCountsInJudgeScore);
+  const stagesComRef = etapasContaveis.filter(stageCountsInJudgeScore);
   if (stagesComRef.length > 0) {
     // judge-score = (resolve + 0.5*parcial) / julgados * 100, por contestant,
     // sobre as etapas com juiz de referencia. Veredito AUSENTE (IMPL-004) é
@@ -1327,8 +1584,10 @@ async function runLoop(
   // bracket; agora a final e uma so, global, e roda depois de tudo. ===
   const finalsOn = record.config.duels !== false;
   const finalistCount = record.config.finalists ?? 3;
+  // F5 — finais só em etapas completas e sem competidor eliminado (`drop`).
+  const ativosFinais = record.contestants.filter((c) => !eliminados.has(c.id));
   const stagesParaDuelo = record.stages.filter(
-    (s) => s.spec?.reference?.trim() && !s.error && !s.incomplete,
+    (s) => s.spec?.reference?.trim() && !s.error && !s.incomplete && !s.skipped,
   );
   // Porta das finais: cancelamento checado sempre; orçamento só quando as
   // finais vão MESMO rodar (sem gabarito não há final — parar "por orçamento"
@@ -1339,7 +1598,7 @@ async function runLoop(
     finalsOn &&
     finalistCount !== 0 &&
     stagesParaDuelo.length > 0 &&
-    record.contestants.length >= 2;
+    ativosFinais.length >= 2;
   if (
     finaisPlanejadas &&
     record.judgeScoreByContestant &&
@@ -1347,7 +1606,7 @@ async function runLoop(
   ) {
     const scores = record.judgeScoreByContestant;
     const finalistas = pickFinalists(
-      record.contestants.map((c) => ({ id: c.id, score: scores[c.id] ?? 0 })),
+      ativosFinais.map((c) => ({ id: c.id, score: scores[c.id] ?? 0 })),
       finalistCount,
       seedFromId(record.id),
     );
@@ -1369,7 +1628,7 @@ async function runLoop(
             st.duels = await runStageDuels({
               stage: st.spec!,
               responses: st.responses,
-              contestants: record.contestants,
+              contestants: ativosFinais,
               judgeModelId: record.config.judgeModelIds[0],
               // Juiz de decisão do duelo (default em todos os modos).
               judgeEngine: record.config.judgeEngine === 'llm' ? 'llm' : 'decision',
@@ -1435,13 +1694,13 @@ async function runLoop(
     }
   }
 
-  const stagesComDuelos = record.stages.filter((s) => s.duels);
-  if (stagesComDuelos.length > 0) {
+  const stagesComDuelos = etapasContaveis.filter((s) => s.duels);
+  if (stagesComDuelos.length > 0 || eliminados.size > 0) {
     // Taxa de vitória agregada cross-estagio (IMPL-007, R-04:DEC-5): vitoria 1,
     // empate 0.5, derrota 0, dividido pelos duelos disputados. NAO e Copeland.
     // Desempate (cli#1, espelho do Node): vitorias, judge-score, rank cego —
     // NUNCA a ordem dos contestants (o controle e sempre o 1o).
-    record.standings = buildFinalStandings({
+    const standings = buildFinalStandings({
       contestantIds: record.contestants.map((c) => c.id),
       duels: stagesComDuelos.flatMap((s) => s.duels!.duels),
       labelOf,
@@ -1449,20 +1708,32 @@ async function runLoop(
       judgeScoreByContestant: record.judgeScoreByContestant,
       seed: seedFromId(record.id),
     });
+    // F5 — com eliminação, o placar marca o eliminado e em quantas etapas rodou;
+    // sem eliminação, o array é idêntico ao de `main`.
+    record.standings =
+      eliminados.size > 0
+        ? standings.map((row) => ({
+            ...row,
+            ...(eliminados.has(row.id) ? { eliminated: true as const } : {}),
+            stagesRun: record.stages.filter(
+              (s) => !s.skipped && s.skippedContestants?.[row.id] !== 'eliminated',
+            ).length,
+          }))
+        : standings;
   }
 
   // IMPL-005 (R-04:REC-2): n nominal × efetivo por contestant, motivo de cada
   // veredito ausente e pares com a regua — a diferenca fica NO RECORD, visivel
   // em `runs show`/UI, em vez de sumir numa media com ausente contado como 'nao'.
-  record.completeness = runCompleteness(record);
+  record.completeness = runCompleteness({ stages: etapasContaveis, contestants: record.contestants });
 
   // IMPL-112 (espelho do Node): taxa de acerto POR ITEM × contestants + fila de
   // revisão HUMANA do gabarito (nunca descarte). Zero LLM.
-  record.itemSaturation = itemSaturationReport(record.stages.filter((s) => !s.incomplete && !s.error));
+  record.itemSaturation = itemSaturationReport(etapasContaveis.filter((s) => !s.incomplete && !s.error));
   // IMPL-055 + IMPL-047 (espelho do Node): fila `needs-human-review`.
   const filaRevisao = [
-    ...humanReviewQueueFromStages(record.stages).filter((it) => it.stageIndex % repeats === 0),
-    ...lowConfidenceReviewItems(record.stages),
+    ...humanReviewQueueFromStages(etapasContaveis).filter((it) => it.stageIndex % repeats === 0),
+    ...lowConfidenceReviewItems(etapasContaveis),
   ];
   if (filaRevisao.length > 0 || validacaoLigada) record.needsHumanReview = filaRevisao;
 
@@ -1525,7 +1796,7 @@ async function runLoop(
     // gabarito existe (gerado ou importado) — comparando modelos sem referência
     // ele acusava um papel que ninguém exerceu. (O pin do contrato do juiz
     // segue com `referenceModelId`: mudar o hash seria drift falso.)
-    const autorDoGabarito = record.stages.some((s) => s.spec?.reference?.trim()) ? referenceModelId : undefined;
+    const autorDoGabarito = etapasContaveis.some((s) => s.spec?.reference?.trim()) ? referenceModelId : undefined;
     // IMPL-115 (revisão w2): com cascata quem julga são os baratos + o forte —
     // o aviso de auto-preferência olha o painel EFETIVO, não só judgeModelIds.
     record.fairnessWarnings = fairnessWarningsForModels(
@@ -1626,6 +1897,11 @@ async function runLoop(
     const sondas = await sondasDeVerbosidade(rows, specDaAmostra);
     record.judgeDiagnostics = {
       contract,
+      // J3 (espelho do Node): id + hash da definição versionada; só quando
+      // `judging.decision.spec` foi configurada (sem spec, record de main).
+      ...(record.config.judgeEngine !== 'llm' && record.config.decisionJudge?.spec !== undefined
+        ? { spec: decisionJudgeSpecIdentity(record.config.decisionJudge) }
+        : {}),
       contractAudit: {
         changed: drift.changed,
         ...(drift.previousHash ? { previousHash: drift.previousHash } : {}),
@@ -1674,11 +1950,18 @@ async function runLoop(
 
   // IMPL-004 (R-03b:REC-4): só é `finished` se a evidência sustenta conclusão
   // — senão `inconclusive` (terminal), com a conta no record (espelho de src/).
-  const integridade = assessVerdictIntegrity({
-    stages: record.stages,
-    contestants: record.contestants,
-    referenceJudging,
-  });
+  // F5: parada por política (`stoppedAfterBlock`) ou eliminação (`drop`) é
+  // decisão explícita de olhar menos cenários — o piso de n efetivo não pode
+  // rebaixar para `inconclusive`. Falhas reais (>10% por papel) continuam
+  // valendo; `skipped` fica fora de `etapasContaveis`.
+  const integridade = assessVerdictIntegrity(
+    {
+      stages: etapasContaveis,
+      contestants: record.contestants,
+      referenceJudging,
+    },
+    record.stoppedAfterBlock !== undefined || eliminados.size > 0 ? { minJudgedScenarios: 0 } : {},
+  );
   record.failureCountByRole = integridade.failureCountByRole;
   record.verdictIntegrity = integridade.integrity;
   for (const motivo of integridade.integrity.reasons) log(runId, `inconclusiva: ${motivo}`);

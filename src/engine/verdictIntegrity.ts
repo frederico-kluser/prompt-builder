@@ -126,9 +126,12 @@ const pct = (x: number): string => `${(x * 100).toFixed(1).replace(/\.0$/, '')}%
 
 /**
  * Conta falhas/degradações por papel e o n efetivo por contestant, e decide
- * se a run é inconclusiva. Etapas cortadas (`incomplete`) ou puladas
- * (`error`) ficam FORA — elas já estão fora do placar e das médias; contá-las
- * aqui puniria a run duas vezes pelo mesmo corte.
+ * se a run é inconclusiva. Etapas cortadas (`incomplete`), puladas por parada
+ * antecipada (`skipped`, F5) ou com erro (`error`) ficam FORA — elas já estão
+ * fora do placar e das médias; contá-las aqui puniria a run duas vezes pelo
+ * mesmo corte. Células de competidor eliminado por `drop` (F5,
+ * `skippedContestants`) também não são cobradas como falha: ele não rodou
+ * aquela etapa de propósito, e a etapa segue valendo para os demais.
  */
 export function assessVerdictIntegrity(
   input: IntegrityInput,
@@ -143,7 +146,9 @@ export function assessVerdictIntegrity(
     m[role] = (m[role] ?? 0) + n;
   };
 
-  const counted = (input.stages ?? []).filter((s) => s && s.spec && !s.error && !s.incomplete);
+  const counted = (input.stages ?? []).filter(
+    (s) => s && s.spec && !s.error && !s.incomplete && !s.skipped,
+  );
   // Régua PRIMÁRIA: com julgamento por referência em alguma etapa, o
   // judge-score só usa as etapas pointwise — o n efetivo tem de ser medido na
   // MESMA régua (uma etapa que caiu no listwise por falta de gabarito não
@@ -167,6 +172,10 @@ export function assessVerdictIntegrity(
     }
     const vr: VerdictBearer | undefined = s.referenceJudge ?? s.judge;
     for (const c of input.contestants) {
+      // F5: célula não executada porque o competidor foi eliminado num bloco
+      // anterior — não entra em denominador nem em falha (a etapa conta para
+      // os demais). Sem o campo (records antigos) nada muda.
+      if (s.skippedContestants?.[c.id] === 'eliminated') continue;
       const runnerRole: CostRole = c.runner === 'agent' ? 'agent' : 'competitor';
       bump(expected, runnerRole);
       const v: Verdict | undefined = vr?.verdictByContestant?.[c.id];

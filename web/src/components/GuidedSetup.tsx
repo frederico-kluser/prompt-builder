@@ -15,6 +15,8 @@ import { cn } from '@/lib/utils';
 import type { OpenRouterModel, RunMode } from '../api';
 import { MIN_SCENARIOS_FOR_HOLDOUT } from '../engine/holdout';
 import { TRAINING_DEFAULT_STAGES } from '../arenaForm';
+import { STAGES_ANCHORED_MAX, STAGES_MAX, type StageTerminalRecommendation } from '../newRunRules';
+import { TerminalRecommendation } from './TerminalRecommendation';
 
 /**
  * Fluxo GUIADO da Nova Run (pedido do dono: "configuração totalmente guiada").
@@ -141,6 +143,18 @@ export interface GuidedSetupProps {
   /** O gerador vai ser chamado (ainda falta cenário para o total). */
   precisaGerar: boolean;
   /**
+   * D2/W1: cenários da biblioteca (`scenarios.from: 'library'`) — a SPA não a
+   * resolve; o plano e o passo Limites dizem isso e recomendam o terminal.
+   */
+  library?: { profile: string; count: number } | null;
+  /**
+   * D2/W1: recomendação do terminal (acima do limite da aba ou biblioteca),
+   * com o comando e o config exportado. Ausente = o config roda na aba.
+   */
+  terminal?: StageTerminalRecommendation | null;
+  /** Baixa o config exportado (o mesmo «Exportar JSON» da Nova Run). */
+  onExportConfig?: () => void;
+  /**
    * Julgamento por referência efetivo (gabarito gerado por cenário). Desligado
    * — comparar modelos, o default — o juiz ranqueia lado a lado e não há final
    * (web-live#10), salvo nos cenários importados com referência.
@@ -254,8 +268,9 @@ function RunPlan({ p }: { p: GuidedSetupProps }) {
   // arquivo o gerador cria só o que falta (ou nem é chamado).
   // Concordância: "1 cenário vem", "2 cenários vêm".
   const vem = (n: number) => (n === 1 ? 'vem' : 'vêm');
-  const cenarios =
-    p.importedCount > 0 && !p.precisaGerar
+  const cenarios = p.library
+    ? `Os ${cen(p.library.count)} vêm da biblioteca "${p.library.profile}" — resolvidos no terminal (a SPA não lê a biblioteca).`
+    : p.importedCount > 0 && !p.precisaGerar
       ? p.importedCount === 1
         ? 'O cenário importado é usado como está — o gerador não é chamado.'
         : `Os ${cen(p.importedCount)} importados são usados como estão — o gerador não é chamado.`
@@ -430,6 +445,12 @@ export function GuidedSetup(p: GuidedSetupProps) {
                 O tema guia a geração dos cenários — as perguntas que os participantes vão ter de
                 responder. Uma frase chega: assunto + tipo de situação.
               </p>
+              {p.library && (
+                <Banner tone="warn">
+                  Os cenários vêm da biblioteca "{p.library.profile}" ({p.library.count}) — a SPA não
+                  lê a biblioteca; o config sai daqui para o terminal.
+                </Banner>
+              )}
               <SettingGroup>
                 <AreaRow
                   label="Tema"
@@ -488,23 +509,27 @@ export function GuidedSetup(p: GuidedSetupProps) {
                     tuningFields={isCompare ? ['effort', 'temperature'] : ['effort', 'temperature']}
                   />
                 </SettingRow>
-                <SettingRow
-                  wide
-                  label="Gerador de cenários"
-                  sub="Escreve as perguntas a partir do tema. Um modelo barato e capaz chega."
-                >
-                  <ModelSelector
-                    multi={false}
-                    title="Gerador"
-                    value={p.datagen}
-                    onChange={p.setDatagen}
-                    models={p.models}
-                    loading={p.modelsLoading}
-                    tuning={p.tuning}
-                    onTuningChange={p.onTuningChange}
-                    tuningFields={['effort']}
-                  />
-                </SettingRow>
+                {/* Biblioteca (D2/W1): os cenários vêm dela, resolvida no
+                    terminal — o gerador não é chamado. */}
+                {!p.library && (
+                  <SettingRow
+                    wide
+                    label="Gerador de cenários"
+                    sub="Escreve as perguntas a partir do tema. Um modelo barato e capaz chega."
+                  >
+                    <ModelSelector
+                      multi={false}
+                      title="Gerador"
+                      value={p.datagen}
+                      onChange={p.setDatagen}
+                      models={p.models}
+                      loading={p.modelsLoading}
+                      tuning={p.tuning}
+                      onTuningChange={p.onTuningChange}
+                      tuningFields={['effort']}
+                    />
+                  </SettingRow>
+                )}
                 <SettingRow
                   wide
                   label="Juízes"
@@ -572,7 +597,12 @@ export function GuidedSetup(p: GuidedSetupProps) {
               <SettingGroup>
                 {/* web-live#14: com etapas cruas importadas o arquivo FIXA o
                     total — um campo que não age não é oferecido. */}
-                {p.importedFixed ? (
+                {p.library ? (
+                  <SettingRow
+                    label="Cenários"
+                    sub={`${p.library.count} cenários da biblioteca "${p.library.profile}" — resolvidos no terminal (a SPA não lê a biblioteca).`}
+                  />
+                ) : p.importedFixed ? (
                   <SettingRow
                     label="Cenários"
                     sub={`${p.importedCount === 1 ? '1 cenário importado' : `${p.importedCount} cenários importados`} — o arquivo fixa o total (o gerador não é chamado). Para mudar, importe outro arquivo ou remova-os na configuração completa.`}
@@ -592,8 +622,15 @@ export function GuidedSetup(p: GuidedSetupProps) {
                     value={p.stages}
                     onChange={p.setStages}
                     min={1}
-                    max={50}
+                    max={p.importedCount > 0 ? STAGES_ANCHORED_MAX : STAGES_MAX}
                   />
+                )}
+                {/* D2/W1: acima do limite da aba (ou biblioteca) o terminal é o
+                    caminho; o config exportado é o mesmo do «Exportar JSON». */}
+                {p.terminal && (
+                  <SettingRow wide>
+                    <TerminalRecommendation recommendation={p.terminal} onExport={p.onExportConfig} />
+                  </SettingRow>
                 )}
                 {/* web-live#5: aviso de poder ao lado do campo que o resolve. */}
                 {p.mode === 'training' && p.trainingPower && (
@@ -647,6 +684,9 @@ export function GuidedSetup(p: GuidedSetupProps) {
             <div className="flex flex-col gap-4">
               <h2 className="font-heading text-base font-medium">O plano da run</h2>
               <RunPlan p={p} />
+              {p.terminal && (
+                <TerminalRecommendation recommendation={p.terminal} onExport={p.onExportConfig} />
+              )}
 
               {p.problems.length > 0 ? (
                 <div className="rounded-lg border border-border p-3">

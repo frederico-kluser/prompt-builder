@@ -13,6 +13,10 @@
 // allowlist, snapshot ausente/vencido, política malformada) a chamada lança
 // `LgpdPolicyError` ANTES do fetch — nunca sai requisição sensível sem eles.
 //
+// J9: no mesmo ponto único, mídia (imagem/vídeo) em requisição sensível é
+// recusada ANTES do envio — a cascata de dado pessoal varre texto, não mídia.
+// Vale para o chat (`messages`) e para o estado das decisões (`buildDecisionBody`).
+//
 // Onde a política mora: no LEDGER da run/sessão (`CostSink.sensitiveRouting`),
 // que já viaja em toda chamada dos 6 papéis (IMPL-021). O gateway lê do sink —
 // não de estado de módulo — então não há como o modo "sumir" por instância
@@ -22,6 +26,7 @@
 // Puro (sem `node:*`/`process.env`): roda igual no Node e no navegador.
 
 import {
+  hasSensitiveMedia,
   isSensitiveCompliance,
   LGPD_BLOCK_REASON_TEXT,
   LgpdPolicyError,
@@ -114,6 +119,24 @@ export function hasSensitiveProviderFields(provider: unknown): provider is Sensi
 }
 
 /**
+ * J9 — recusa mídia (imagem/vídeo) numa requisição sensível, ANTES do envio.
+ * Sem política = modo desligado. O chamador (`buildDecisionBody`) chama antes
+ * da cascata de PII para não varrer Base64; `applySensitiveRouting` repete a
+ * checagem como backstop de qualquer corpo.
+ */
+export function assertNoSensitiveMedia(
+  payload: unknown,
+  routing: SensitiveRouting | undefined,
+  modelId: string,
+  role: string,
+): void {
+  if (!routing) return;
+  if (hasSensitiveMedia(payload)) {
+    recusa(role, modelId, routing.area, 'midia_sensivel', LGPD_BLOCK_REASON_TEXT.midia_sensivel);
+  }
+}
+
+/**
  * Aplica o modo sensível ao corpo de UMA requisição de chat (chamado só por
  * `OpenRouterGateway.buildBody`). Sem política = modo desligado, corpo intacto.
  * Com política: sobrescreve os 4 campos (nada montado antes pode afrouxá-los;
@@ -126,6 +149,9 @@ export function applySensitiveRouting(
   role: string,
 ): void {
   if (!routing) return;
+  // J9: mídia em corpo sensível não sai (backstop; o chat já recusa em buildBody
+  // e as decisões em buildDecisionBody).
+  assertNoSensitiveMedia(body, routing, modelId, role);
   const route = routing.routeFor(modelId);
   if (!route.ok) recusa(role, modelId, routing.area, route.motivo, LGPD_BLOCK_REASON_TEXT[route.motivo]);
   const provider = (body.provider ?? {}) as Record<string, unknown>;

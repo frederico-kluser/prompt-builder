@@ -17,6 +17,7 @@ export const COMMANDS = [
   'init',
   'models',
   'estimate',
+  'noise',
   'key',
   'compare',
   'vary',
@@ -30,6 +31,7 @@ export const COMMANDS = [
   'registry',
   'baseline',
   'calib',
+  'judge',
   'prompts',
   'doctor',
   'limits',
@@ -70,6 +72,7 @@ const RESUMO: Record<string, string> = {
   init: 'instala a skill no diretório de skills do seu agente',
   models: 'catálogo do OpenRouter e capacidades de ajuste',
   estimate: 'estima o custo de uma run antes de gastar',
+  noise: 'mede o ruído do prompt de controle (controle × controle) e calibra o planejador',
   key: 'key do OpenRouter (validar/gravar/remover)',
   compare: 'compara modelos no mesmo desafio',
   vary: 'testa variações de prompt num modelo',
@@ -83,6 +86,7 @@ const RESUMO: Record<string, string> = {
   registry: 'guarda de drift dos prompts de produção',
   baseline: 'pina e confere juiz/gabarito/contrato de uma run',
   calib: 'calibração juiz × humano (α de Krippendorff, AC2 de Gwet, IC95%)',
+  judge: 'banco do juiz e definição versionada (judge-spec@1): mede o juiz de decisão, o júri e a cascata',
   prompts: 'regressão dos meta-prompts internos (reescritor, reflexão, datagen, gabarito, juiz)',
   doctor: 'diagnostica key, limites e o ambiente do modo agente',
   limits: 'teto diário de gasto da máquina',
@@ -120,6 +124,20 @@ const USO: Record<string, string> = {
   estimate -c <arq> --pilot-run <runId> | --pilot-session <id>
                            plano de poder com σd calibrado pelo IC95% MEDIDO do
                            piloto gravado (sem a flag: σd de tabela, não calibrado)`,
+  noise: `  noise -c <arena.json> --scenarios N --budget <usd> [--dry-run]
+                           mede o ruído do prompt de controle: roda o MESMO
+                           prompt DUAS vezes nos mesmos N cenários (respostas
+                           novas, sem cache de vereditos) e grava
+                           <data-dir>/noise/<chave>.json — chave = hash de
+                           (modelo, temperatura, esforço, contrato do juiz,
+                           conjunto de cenários). O σd medido (limite superior
+                           do IC) e a taxa de troca (Wilson) alimentam o
+                           \`estimate\` e todo \`--dry-run\` (origem measured);
+                           sem perfil, o histórico de sessões com a mesma chave
+                           (origem history) e, por fim, a tabela.
+                           Mesmo pré-voo, orçamento e --dry-run dos comandos
+                           de run; orçamento estourado = exit 7, nenhum perfil
+                           parcial; <5 pares efetivos = estimate.pilot_unusable.`,
   key: `  key check                valida a key e mostra o saldo
   key set --stdin          grava a key (leia da entrada padrão, nunca de argv)
   key path | rm            onde está a key gravada | remove`,
@@ -127,6 +145,9 @@ const USO: Record<string, string> = {
   compare --config <arq>   usa um arena-config@1 (ver: docs config)
   Comuns: --theme --stages --judge --budget <usd|none> --dry-run
   --output-format ndjson --idempotency-key <k> --allow-concurrent --detach
+  --max-scenarios <N>      teto de cenários ancorados (51..5000): lista inline
+                           acima de 50 exige o campo; a biblioteca roda a seleção
+                           inteira sem ele; o teto sintético (datagen) segue 50
   --require-approved       biblioteca: item não aprovado recusa (exit 3)
   --languages pt-BR,en     idiomas do datagen (opt-in; sem a flag, 100% pt-BR —
                            cenário fora da política vira aviso no record)
@@ -136,18 +157,37 @@ const USO: Record<string, string> = {
                            tipada com cascata para os juízes nas bandas de baixa
                            confiança; llm = painel de juízes puro)
   --judge-decision-model <id>  modelo de decisão do juiz (default liquid/d1.3-ultra)
+  --judge-spec <id|arquivo>  definição versionada do juiz: builtin@1 (default)
+                           ou arquivo judge-spec@1 (ver: docs judge)
+  --judge-panel a,b,c      júri de modelos de decisão: 2 a 5 ids de snapshot
+                           (o primeiro é o principal; sem alias ~); o acordo decide
+  --judge-aggregation <m>  agregação do júri: unanimous (default) ou majority
   --semantic-dedup         dedup semântico dos cenários (embeddings, papel datagen)`,
   vary: `  vary --model <id>        testa variações de prompt num modelo
   vary --config <arq>      usa um arena-config@1 (ver: docs config)
   Comuns: --theme --stages --judge --techniques --budget --dry-run --detach
+  --max-scenarios <N>      teto de cenários ancorados (51..5000): lista inline
+                           acima de 50 exige o campo; o teto sintético segue 50
   --judge-engine decision|llm  motor do juiz (default decision, com cascata — ver docs compare)
+  --judge-spec <id|arquivo>  definição versionada do juiz: builtin@1 (default)
+                           ou arquivo judge-spec@1 (ver: docs judge)
+  --judge-panel a,b,c      júri de modelos de decisão: 2 a 5 ids de snapshot
+                           (o primeiro é o principal; sem alias ~); o acordo decide
+  --judge-aggregation <m>  agregação do júri: unanimous (default) ou majority
   --reference <id>         quem escreve o gabarito — OBRIGATÓRIO (≠ juiz, ≠ --model)
   --require-approved       biblioteca: item não aprovado recusa (exit 3)
   --languages pt-BR,en     idiomas do datagen (opt-in; sem a flag, 100% pt-BR)`,
   train: `  train --model <id>       treina um prompt ao longo de iterações
   train --config <arq>     usa um arena-config@1 (ver: docs config)
   Comuns: --iterations --holdout-ratio --budget --dry-run --detach
+  --max-scenarios <N>      teto de cenários ancorados (51..5000): lista inline
+                           acima de 50 exige o campo; o teto sintético segue 50
   --judge-engine decision|llm  motor do juiz (default decision, com cascata — ver docs compare)
+  --judge-spec <id|arquivo>  definição versionada do juiz: builtin@1 (default)
+                           ou arquivo judge-spec@1 (ver: docs judge)
+  --judge-panel a,b,c      júri de modelos de decisão: 2 a 5 ids de snapshot
+                           (o primeiro é o principal; sem alias ~); o acordo decide
+  --judge-aggregation <m>  agregação do júri: unanimous (default) ou majority
   --reference <id>         quem escreve o gabarito — OBRIGATÓRIO (≠ juiz, ≠ --model)
   --require-approved       biblioteca: item não aprovado recusa (exit 3); sem a flag
                            a run relata curatedKofN e avisa (run.warning); o holdout
@@ -214,6 +254,28 @@ const USO: Record<string, string> = {
                                      ou prompt-builder-exchange@1 (diretório ou .json);
                                      campo desconhecido é PRESERVADO e toda perda sai
                                      em lostFields (stderr e resultado)
+  library add --profile <id> --file <dados.csv|dados.jsonl>
+              --map question=<col>,expected=<col>,reference=<col>,context=<col>,
+                   tags=<col>,tier=<col>,id=<col>,observedAt=<col>
+              --max-tokens <N> [--product-context "<texto>"]
+              [--label-set a,b,c | --label-set-from-data]
+              [--allow-partial] [--semantic-dedup] [--origin import] [--allow-pii]
+                                     dados REAIS em CSV/JSONL com relatório de
+                                     qualidade (lidos/aceitos/recusados com linha,
+                                     coluna e motivo; duplicatas; rótulos; fatias;
+                                     PII). tags vira dimensionTags (valores por "|").
+                                     Campos obrigatórios sem coluna: title = início
+                                     da pergunta; tier = mft; productContext =
+                                     coluna context ou --product-context; maxTokens
+                                     = --max-tokens (obrigatória). Item entra SEM
+                                     state e é idempotente por id (ou hash do
+                                     conteúdo): reimportar acrescenta 0. Linha
+                                     inválida sai em rejected[]: exit 0 com
+                                     --allow-partial, exit 3 sem (nada gravado).
+                                     Duplicatas exatas (pergunta+contexto) saem;
+                                     quase-duplicatas só avisam; semântico só com
+                                     --semantic-dedup (embeddings; --budget fora
+                                     de TTY). PII real recusa sem --allow-pii.
   library seed --profile <id> --file <arq|dir> [--allow-pii]
                                      seed IDEMPOTENTE por id (o que existe não é
                                      sobrescrito)
@@ -241,6 +303,20 @@ const USO: Record<string, string> = {
                                      aprovado conta como âncora humana no treino.
                                      Sem TTY, --reviewer é obrigatório. Tudo ou nada:
                                      id ruim = exit 2, aprovar sem gabarito = exit 3
+  library review --profile <id> --approve-file <ids.txt> --reviewer "Nome <email>"
+                                     aprova em lote os ids do arquivo (um por
+                                     linha; linhas vazias e # comentário são
+                                     ignoradas), pela MESMA lógica de --approve.
+                                     Sem TTY, --reviewer é obrigatório
+                                     (usage.reviewer_required).
+  library review --profile <id> --suspects
+                                     fila de RÓTULOS SUSPEITOS: nas respostas
+                                     gravadas das runs/sessões, aponta cenário
+                                     com expected em que 2+ modelos distintos (ou
+                                     ≥80% de um só modelo) concordam em resposta
+                                     ≠ rótulo. Só leitura: não corrige, não aprova
+                                     e não grava; usa o rótulo ATUAL do item
+                                     (editar caduca a aprovação antiga).
   library coverage --profile <id>    cobertura tier × dimensão + lacunas
   library export --profile <id> [-o <dir|arq.json>] [--format exchange|pack]
                                      exchange (default): prompt-builder-exchange@1
@@ -259,7 +335,8 @@ const USO: Record<string, string> = {
   chega ao gerador (o init e o seed avisam).
   Item: title, tier (mft|invariance|adversarial|edge|benign-twin), persona,
   context, successCriteria[], rationale, dimensionTags[], question,
-  productContext, maxTokens, rubric, reference | expected (+ labelSet), origin.
+  productContext, maxTokens, rubric, reference | expected (+ labelSet), observedAt,
+  origin.
   Rótulo curto em expected (≤ 5 palavras) exige labelSet com TODOS os rótulos
   válidos da etapa (ex.: "labelSet": ["positivo","negativo","neutro"]).
   Veja também: \`docs quickstart\``,
@@ -291,6 +368,50 @@ const USO: Record<string, string> = {
   calib template [-o <arq.jsonl>]
            exemplo comentado do formato calibration-jsonl@1 (itens SINTÉTICOS)
   Formato e protocolo do piloto: \`prompt-builder docs calibration\``,
+  judge: `  judge bench build -o <dir> [--from-runs [--since <data>] | --from-calib <arq> |
+          --from-file <arq> --map campo=coluna,…] [--inject <frases>]
+          [--max-per-scenario 3] [--seed 1] [--holdout-ratio 0.2]
+          [--calib-ratio 0.2] [--allow-pii]
+           monta o banco do juiz: cases.jsonl (jev-dataset@1), verdict.config.json
+           (jev-config@1 só com a pergunta verdict) e manifest.json (composição,
+           seeds, hashes). Camadas: objective (runs com expected, veredito de
+           matchExpected; referência = rótulo esperado), human (calibração só
+           com gold) e file (CSV/JSONL com pergunta, referência, resposta e
+           veredito; --map canonical=coluna, ex.: question=pergunta,answer=resposta,
+           verdict=veredito). Split por CENÁRIO, estratificado por veredito e
+           camada; um cenário nunca se divide entre splits. Teto
+           --max-per-scenario e respostas idênticas removidas. --inject grava
+           cópias marcadas de casos "nao" em injection.jsonl (fora de
+           cases.jsonl). Dado pessoal: mesma cascata da importação (exit 3 sem
+           --allow-pii). Banco padrão: <data-dir>/judge-bench/ (fora do git).
+           build e show NÃO chamam o gateway.
+  judge bench run --bench <dir> --split train|calib|holdout --budget <usd|none>
+          [--model <id>] [--cascade] [--judge <ids>|--panel <ids>] [--again] [--dry-run]
+          [--auto-band 0.9] [--hitl-band 0.5] [--no-rubric-questions]
+          [--allow-pii] [--out <arq>]
+           passa cada caso pelo caminho real do juiz (buildDecisionJudgeSpec com
+           a rubrica do caso, bandas e, com --cascade, escalada ao painel LLM
+           --judge). Grava por caso veredito declarado, banda, veredito final e
+           custo; reporta acerto, matriz de confusão, cobertura por banda e taxa
+           de escalada. Custo no papel judge; mesmo pré-voo, --dry-run e
+           orçamento dos comandos de run (fora de terminal, --budget é
+           obrigatório). Holdout: cada consulta acrescenta uma linha em
+           looks.jsonl; a 2ª com o mesmo modelo e spec exige --again (exit 2 sem
+           a flag) e fica marcada como repetição no relatório.
+  judge bench show [<dir>]
+           relatório de composição, avisos (classe < 30 casos; camada human
+           < 150), hashes, injeção e consultas ao holdout (sem rede)
+  judge spec show [--id builtin@1]
+           mostra a definição versionada do juiz (judge-spec@1): texto do
+           contrato, estado, veredito, checklist e duelo, com o hash da
+           definição (sem rede)
+  judge spec validate <arquivo.json>
+           valida um arquivo judge-spec@1 (forma, keyMap do veredito, duelo e
+           imutabilidade de builtin@1) com caminho do campo em PT-BR; inválido
+           = exit 3 (ex.: verdict.questions[0].keyMap)
+  judge spec export [--id builtin@1] [-o <arquivo.json>]
+           grava a definição embutida em JSON — ponto de partida para editar
+           e usar em \`judging.decision.spec\` ou \`--judge-spec <arquivo>\``,
   prompts: `  prompts regression --model <id> --judge <id> [--roles a,b] [--budget <usd|none>] [--dry-run]
            roda a suíte FIXA dos meta-prompts: 80 reescritas × técnicas + 40
            canários de contrato + reflexão, datagen, gabarito e juiz rotulados.

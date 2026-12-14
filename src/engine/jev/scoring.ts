@@ -49,7 +49,7 @@ import {
   uniformDist,
   type Dist,
 } from './dist.js';
-import { expectedList } from './wire.js';
+import { REFUSAL_INVALID_CODE, expectedList } from './wire.js';
 
 export const DEFAULT_SCORE_TOLERANCE = 0.5;
 /**
@@ -157,6 +157,8 @@ function worstCaseOf(brier: number | null): { brier: number | null; pTrue: numbe
 export interface ScoreOptions {
   tolerance?: number;
   invalid?: boolean;
+  /** Recusa declarada (`type: "refusal"`): inválida e pior caso, contada em `nRefused`. */
+  refused?: boolean;
   flipped?: boolean;
   /** Política ajustada (T + limiares): preenche `calibrated`. */
   calibratedPolicy?: JevQuestionPolicy;
@@ -174,40 +176,42 @@ export function scoreDist(
   const expected = expectedList(expectedRaw);
   const tol = opts.tolerance ?? DEFAULT_SCORE_TOLERANCE;
   const predicted = predictedOf(d);
-  const pior = opts.invalid ? worstCaseOf(brierOf(d, expected)) : null;
+  const invalid = opts.invalid === true || opts.refused === true;
+  const pior = invalid ? worstCaseOf(brierOf(d, expected)) : null;
   const pTrue = pior ? pior.pTrue : pTrueOf(d, expected);
   const pTop = pTopOf(d);
-  const topCorrect = !opts.invalid && expected.includes(predicted);
+  const topCorrect = !invalid && expected.includes(predicted);
   let correct = topCorrect;
   let absError: number | undefined;
   if (d.type === 'score') {
     const nums = expected.filter((y): y is number => typeof y === 'number');
     absError = nums.length ? Math.min(...nums.map((y) => Math.abs(d.expectation - y))) : undefined;
-    correct = !opts.invalid && absError !== undefined && absError <= tol + 1e-9;
+    correct = !invalid && absError !== undefined && absError <= tol + 1e-9;
   }
   const signal = signalOf(d, policy);
   const out: JevScoredAnswer = {
     qid: q.id,
     caseId,
     type: q.type,
-    predicted: opts.invalid ? null : predicted,
+    predicted: invalid ? null : predicted,
     correct,
     pTrue,
     pTop,
     topCorrect,
     signal,
     // Fora do contrato nunca fica em "auto": abstém.
-    band: opts.invalid ? 'abstain' : bandFor(signal, policy),
+    band: invalid ? 'abstain' : bandFor(signal, policy),
     brier: pior ? pior.brier : brierOf(d, expected),
     logLoss: pior ? pior.logLoss : logLossOf(pTrue),
     ...(absError !== undefined ? { absError } : {}),
-    ...(opts.invalid ? { invalid: true } : {}),
+    ...(invalid ? { invalid: true } : {}),
+    ...(opts.refused ? { refused: true } : {}),
     ...(opts.flipped ? { flipped: true } : {}),
   };
   const cal = opts.calibratedPolicy;
   if (cal) {
     const dc = applyTemperature(d, cal.temperature);
-    const cpior = opts.invalid ? worstCaseOf(brierOf(dc, expected)) : null;
+    const cpior = invalid ? worstCaseOf(brierOf(dc, expected)) : null;
     const pT = cpior ? cpior.pTrue : pTrueOf(dc, expected);
     const sig = signalOf(dc, cal);
     out.calibrated = {
@@ -216,7 +220,7 @@ export function scoreDist(
       brier: cpior ? cpior.brier : brierOf(dc, expected),
       logLoss: cpior ? cpior.logLoss : logLossOf(pT),
       signal: sig,
-      band: opts.invalid ? 'abstain' : bandFor(sig, cal),
+      band: invalid ? 'abstain' : bandFor(sig, cal),
     };
   }
   return out;
@@ -230,6 +234,8 @@ export interface CaseQuestionOutcome {
   /** `null` = sem nota (error/blocked/skipped em alguma rep, ou sem ouro). */
   dist: Dist | null;
   invalid: boolean;
+  /** Alguma rep foi recusa declarada (`answer.refusal`). */
+  refused: boolean;
   flipped: boolean;
 }
 
@@ -240,21 +246,24 @@ export interface CaseQuestionOutcome {
  * como marcador; `scoreDist` a pontua errada e no pior caso).
  */
 export function aggregateReps(q: JevQuestionSpec, reps: readonly JevCell[]): CaseQuestionOutcome {
-  if (reps.length === 0) return { dist: null, invalid: false, flipped: false };
+  if (reps.length === 0) return { dist: null, invalid: false, refused: false, flipped: false };
   const dists: Dist[] = [];
   let invalid = false;
+  let refused = false;
   for (const c of reps) {
-    if (c.status !== 'ok' && c.status !== 'invalid') return { dist: null, invalid: false, flipped: false };
+    if (c.status !== 'ok' && c.status !== 'invalid') return { dist: null, invalid: false, refused: false, flipped: false };
     const a = c.answers?.[q.id];
-    if (c.status === 'invalid' || c.invalid?.[q.id] || !a) {
+    const code = c.invalid?.[q.id];
+    if (c.status === 'invalid' || code || !a) {
       invalid = true;
+      if (code === REFUSAL_INVALID_CODE) refused = true;
       continue;
     }
     dists.push(distFromAnswer(q, a));
   }
-  if (invalid) return { dist: uniformDist(q), invalid: true, flipped: false };
+  if (invalid) return { dist: uniformDist(q), invalid: true, refused, flipped: false };
   const preds = new Set(dists.map((d) => JSON.stringify(predictedOf(d))));
-  return { dist: averageDists(dists), invalid: false, flipped: preds.size > 1 };
+  return { dist: averageDists(dists), invalid: false, refused: false, flipped: preds.size > 1 };
 }
 
 // ---------------------------------------------------------------------------
@@ -439,11 +448,13 @@ export function computeMetrics(inp: MetricsInput): JevMetrics {
   const pending = despachadas.reduce((s, c) => s + (c.cost?.pendingUsd ?? 0), 0);
   const unknown = despachadas.filter((c) => c.cost && c.cost.source !== 'usage').length;
   const decisoes = respondidas.length * inp.questionsPerCell;
+  const nRefused = items.filter((i) => i.refused).length;
 
   const m: JevMetrics = {
     n: inp.planned,
     nScored,
     nInvalid: items.filter((i) => i.invalid).length,
+    ...(nRefused > 0 ? { nRefused } : {}),
     nNoScore: inp.noScore,
     accuracy: nScored ? items.filter((i) => i.correct).length / nScored : null,
     ...(f1s.length ? { macroF1: mean(f1s) } : {}),
@@ -509,6 +520,7 @@ export function headlineOf(m: JevMetrics): JevMetricsHeadline {
     coverageAtAuto: m.coverageAtAuto,
     precisionAtAuto: m.precisionAtAuto,
     wrongAuto: m.wrongAuto,
+    ...(m.nRefused ? { nRefused: m.nRefused } : {}),
     p50Ms: m.latencyP50,
     p95Ms: m.latencyP95,
     costPer1kDecisions: m.costPer1kDecisions,
@@ -600,6 +612,7 @@ export function scoreRun(inp: ScoreRunInput): ScoredRun {
         const it = scoreDist(q, c.id, oc.dist, c.expected[q.id], policy, {
           tolerance: inp.tolerance,
           invalid: oc.invalid,
+          refused: oc.refused,
           flipped: oc.flipped,
           ...(fitted ? { calibratedPolicy: policyFor(spec, q, inp.bands, fitted) } : {}),
         });

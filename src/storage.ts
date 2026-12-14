@@ -4,6 +4,29 @@ import os from 'node:os';
 import path from 'node:path';
 import { contentHash } from './engine/hash.js';
 import { journalEntryId, parseJournalEntry, type JournalEntry, type JournalStore } from './engine/callJournal.js';
+import {
+  hasSidecarMarker,
+  parseRunResponsesNdjson,
+  rehydrateRunFromSidecar,
+  responsesStatusInfo,
+  serializeRunCellLines,
+  sidecarFileName,
+  sidecarTextsComplete,
+  stripRunForSidecar,
+  usesResponseSidecar,
+  type RehydrateOutcome,
+  type RunCellSidecarLine,
+} from './engine/runSidecar.js';
+import {
+  MIN_NOISE_PAIRS,
+  makeNoiseKey,
+  noiseHistoryFromEntries,
+  noiseKeyPartsForConfig,
+  noiseProfileMatchesParts,
+  parseNoiseProfile,
+  type NoiseHistoryEntry,
+  type NoiseProfile,
+} from './engine/noiseProfile.js';
 import { migrateLegacyJudgeConfig, normalizeRunRecord } from './normalize.js';
 import {
   assertValidRecordId,
@@ -19,7 +42,8 @@ import {
 } from './pathSafety.js';
 import { OWNER_HEARTBEAT_MS, OWNER_STALE_AFTER_MS } from './jobs.js';
 import { currentOwner, isOwnerAlive, isSignalStoppable, type ProcessOwner } from './procOwner.js';
-import type { RunMode, RunRecord, SessionRecord } from './types.js';
+import type { NoiseCalibration } from './stats.js';
+import type { RunConfig, RunMode, RunRecord, SessionRecord } from './types.js';
 
 // Raiz de persistencia. MUTAVEL de proposito: o servidor mantem o default
 // historico (`./data`), enquanto o CLI aponta para `~/.prompt-builder` — se o
@@ -131,6 +155,124 @@ async function ensureDir(): Promise<void> {
 function fileFor(runId: string): string {
   assertValidRecordId(runId, 'id de run');
   return resolveInside(runsDir(), `${runId}.json`);
+}
+
+// ---------------------------------------------------------------------------
+// D3 — sidecar de respostas de runs grandes (`runs/<id>.responses.ndjson`)
+// ---------------------------------------------------------------------------
+// Append-only, 1 linha JSON por etapa × competidor (e textos de veredito da
+// célula). O record principal (`<id>.json`) fica enxuto: veredito, hashes e
+// métricas; `loadRunDetailed` reidrata os textos de forma transparente.
+// A escrita do sidecar vem ANTES do record: um kill entre os dois deixa linhas
+// a mais (ignoradas na leitura); o contrário deixaria o record apontando para
+// textos que nunca chegaram ao disco.
+//
+// Estado em memória (`sidecarStates`) evita reler/re-hashear o arquivo inteiro
+// a cada saveRun; o `size` do stat detecta alteração externa (ou arquivo
+// apagado) e força releitura/reconstrução. Fila por run = a mesma de saveRun.
+
+function responsesFileFor(runId: string): string {
+  assertValidRecordId(runId, 'id de run');
+  return resolveInside(runsDir(), sidecarFileName(runId));
+}
+
+async function readResponsesSidecar(runId: string): Promise<{ ndjson: string } | null> {
+  try {
+    const data = await readFileInside(runsDir(), sidecarFileName(runId));
+    return { ndjson: data };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+interface SidecarState {
+  /** Tamanho do arquivo na última leitura/escrita deste processo. */
+  size: number;
+  /** Linhas já presentes, por chave `stage\0cid\0hash`. */
+  lines: Map<string, RunCellSidecarLine>;
+  corrupt: boolean;
+  torn: boolean;
+}
+
+const sidecarStates = new Map<string, SidecarState>();
+
+function sidecarLineKey(l: RunCellSidecarLine): string {
+  return `${l.stage}\u0000${l.cid}\u0000${l.hash}`;
+}
+
+function addSidecarLines(map: Map<string, RunCellSidecarLine>, lines: readonly RunCellSidecarLine[]): void {
+  for (const l of lines) {
+    const k = sidecarLineKey(l);
+    if (!map.has(k)) map.set(k, l);
+  }
+}
+
+/**
+ * Garante que as linhas das células atuais estão no sidecar (append-only):
+ * acrescenta só o que falta e fsync; se o arquivo estiver corrompido ou com o
+ * rabo rasgado (kill no meio do append), reescreve-o atomicamente com as
+ * linhas válidas + novas (auto-cura; nunca perde linha íntegra).
+ */
+async function syncRunResponses(runId: string, lines: readonly RunCellSidecarLine[]): Promise<void> {
+  if (lines.length === 0) return;
+  await ensureDir();
+  const file = responsesFileFor(runId);
+  const st = await fs.stat(file).catch(() => null);
+  let state = sidecarStates.get(runId);
+  let rewrite = false;
+  if (!st) {
+    // Arquivo ausente (1ª gravação ou apagado por fora): começa do zero.
+    state = { size: 0, lines: new Map(), corrupt: false, torn: false };
+    sidecarStates.set(runId, state);
+  } else if (!state || state.size !== st.size) {
+    const txt = await fs.readFile(file, 'utf-8');
+    const parsed = parseRunResponsesNdjson(txt);
+    const map = new Map<string, RunCellSidecarLine>();
+    addSidecarLines(map, parsed.lines);
+    state = {
+      size: st.size,
+      lines: map,
+      corrupt: parsed.corruptLines > 0 || parsed.errors.length > 0,
+      torn: parsed.tornTail,
+    };
+    sidecarStates.set(runId, state);
+    rewrite = state.corrupt || state.torn;
+  }
+
+  const novos: RunCellSidecarLine[] = [];
+  for (const l of lines) {
+    const k = sidecarLineKey(l);
+    if (!state.lines.has(k)) {
+      state.lines.set(k, l);
+      novos.push(l);
+    }
+  }
+
+  if (rewrite) {
+    // Auto-cura: reescreve atômico/durável com tudo que é válido + as novas.
+    const texto = serializeRunCellLines([...state.lines.values()]);
+    await writeDurableAtomic(file, texto);
+    const st2 = await fs.stat(file).catch(() => null);
+    state.size = st2?.size ?? Buffer.byteLength(texto);
+    state.corrupt = false;
+    state.torn = false;
+    return;
+  }
+  if (novos.length === 0) return;
+  const append = serializeRunCellLines(novos);
+  let fh: fs.FileHandle | null = null;
+  try {
+    fh = await fs.open(file, 'a', PRIVATE_FILE_MODE);
+    await fh.writeFile(append);
+    await fh.sync(); // checkpoint: kill depois daqui não perde a célula já gravada
+    await fh.close();
+    fh = null;
+  } catch (err) {
+    if (fh) await fh.close().catch(() => undefined);
+    throw err;
+  }
+  state.size += Buffer.byteLength(append);
 }
 
 // ---------------------------------------------------------------------------
@@ -249,7 +391,27 @@ export async function saveRun(record: RunRecord): Promise<void> {
   // JSON corrompido por mutacao concorrente do record. Nada de `await` antes
   // de entrar na fila (IMPL-030): o dono da run é gravado DENTRO da fila — um
   // await fora dela deixaria a escrita terminal passar à frente da 'running'.
-  const data = JSON.stringify(record, null, 2);
+  //
+  // D3: run > 200 etapas grava os textos no sidecar e o record enxuto (compacto);
+  // runs pequenas/antigas seguem byte a byte como antes (pretty).
+  const preserveStripped = hasSidecarMarker(record) && !sidecarTextsComplete(record);
+  let sidecarLines: RunCellSidecarLine[] = [];
+  let data: string;
+  if (preserveStripped) {
+    // Record já enxuto sem textos (lido com sidecar ausente): não há como
+    // recompor as linhas — grava como está, sem tocar no sidecar.
+    data = JSON.stringify(record);
+  } else if (usesResponseSidecar(record) || hasSidecarMarker(record)) {
+    const out = stripRunForSidecar(record, { file: sidecarFileName(record.id) });
+    if (out.stripped) {
+      sidecarLines = out.lines;
+      data = JSON.stringify(out.record);
+    } else {
+      data = JSON.stringify(record, null, 2);
+    }
+  } else {
+    data = JSON.stringify(record, null, 2);
+  }
   // IMPL-091: o resumo do índice vem do MESMO snapshot (e não do record vivo).
   const summary = runSummary(record);
   const running = record.status === 'running';
@@ -259,8 +421,14 @@ export async function saveRun(record: RunRecord): Promise<void> {
     // IMPL-030: quem grava 'running' é o DONO — o arquivo de dono nasce antes
     // do primeiro record 'running' e some depois do terminal.
     if (running) await acquireOwner('run', record.id, owner);
+    // D3: sidecar ANTES do record (ver comentário do bloco do sidecar).
+    if (sidecarLines.length > 0) await syncRunResponses(record.id, sidecarLines);
     await writeAtomic(target, data);
-    await indexSavedRecord(runsDir(), target, summary); // cache do listRuns
+    // D3 — saveRun de run VIVA não reescreve o índice durável: em run grande o
+    // índice (fsync + fsync do diretório) custava ~40 ms por save e não é
+    // fonte de verdade (a listagem relê o record quando o par mtime/size não
+    // bate). A escrita terminal atualiza o índice; o índice nunca mente.
+    if (!running) await indexSavedRecord(runsDir(), target, summary); // cache do listRuns
     if (!running) await releaseOwner(owner);
   };
 
@@ -272,23 +440,76 @@ export async function saveRun(record: RunRecord): Promise<void> {
     await job;
   } finally {
     if (saveQueues.get(record.id) === job) saveQueues.delete(record.id);
+    // Run terminal: o estado do sidecar em memória já não serve para nada.
+    if (!running && sidecarStates.has(record.id)) sidecarStates.delete(record.id);
   }
 }
 
-export async function loadRun(runId: string): Promise<RunRecord | null> {
+/** Estado de leitura das respostas (D3) — `inline` em runs pequenas/antigas. */
+export type RunResponsesInfo = ReturnType<typeof responsesStatusInfo>;
+
+/** Resultado da leitura detalhada: record + estado do sidecar de respostas. */
+export interface LoadedRun {
+  record: RunRecord | null;
+  responses: RunResponsesInfo;
+}
+
+/**
+ * Leitura TRANSPARENTE (D3): reidrata os textos do sidecar, specs por
+ * `specIndex`, judge sintetizado e `itemSaturation` derivado. Com sidecar
+ * ausente/corrompido devolve o record SEM textos (nunca meio-texto) e o
+ * `responses.state` diz qual foi o problema (`run.responses_missing`).
+ */
+export async function loadRunDetailed(runId: string): Promise<LoadedRun> {
   // Id fora do formato nunca foi gravado por `saveRun`: "não existe", sem
   // tocar o disco. Quem expõe a leitura (rota/tool/comando) valida ANTES para
   // responder 400/uso inválido em vez de 404.
-  if (!isValidRecordId(runId)) return null;
+  if (!isValidRecordId(runId)) return { record: null, responses: { state: 'inline' } };
+  let data: string;
   try {
     // contenção léxica + realpath (symlink plantado em runs/ não escapa);
     // EISDIR/EACCES propagam — a rota responde 500 sem derrubar o processo.
-    const data = await readFileInside(runsDir(), `${runId}.json`);
-    return normalizeRunRecord(JSON.parse(data));
+    data = await readFileInside(runsDir(), `${runId}.json`);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { record: null, responses: { state: 'inline' } };
     throw err;
   }
+  let record = normalizeRunRecord(JSON.parse(data));
+  let outcome: RehydrateOutcome = { record, status: 'inline', missingCells: 0, corruptLines: 0 };
+  if (hasSidecarMarker(record)) {
+    let sidecar: { ndjson: string } | null = null;
+    let readError: string | undefined;
+    try {
+      sidecar = await readResponsesSidecar(runId);
+    } catch (err) {
+      // Falha de leitura real (EACCES etc.): não é "sem sidecar" — é corrupção
+      // do ponto de vista de quem lê; o record volta sem textos.
+      readError = publicErrorMessage(err);
+      sidecar = { ndjson: '' };
+    }
+    outcome = rehydrateRunFromSidecar(record, sidecar);
+    record = outcome.record;
+    if (readError) {
+      outcome = {
+        ...outcome,
+        status: 'corrupt',
+        detail: `não consegui ler o sidecar de respostas: ${readError}`,
+      };
+    }
+  }
+  return {
+    record,
+    responses: responsesStatusInfo(outcome.status, record.responsesSidecar, outcome.detail),
+  };
+}
+
+/**
+ * Lê a run com leitura TRANSPARENTE (D3): os textos voltam do sidecar quando
+ * presentes; sidecar ausente/corrompido devolve o record sem textos (use
+ * `loadRunDetailed` para saber o estado e avisar/falhar).
+ */
+export async function loadRun(runId: string): Promise<RunRecord | null> {
+  return (await loadRunDetailed(runId)).record;
 }
 
 export interface RunSummary {
@@ -825,6 +1046,191 @@ export async function loadSession(id: string): Promise<SessionRecord | null> {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw err;
   }
+}
+
+// ---------------------------------------------------------------------------
+// Perfis de ruído medido (F3) — `<data-dir>/noise/<chave>.json`
+// ---------------------------------------------------------------------------
+// A chave é o sha256 hex de (modelo × temperatura × esforço × contrato do juiz
+// × conjunto de cenários) — ver `src/engine/noiseProfile.ts`. O arquivo é
+// escrito só DEPOIS de uma medição completa (sem perfil parcial: orçamento
+// estourado no meio não grava nada) e com a mesma proteção do data dir (0700/0600).
+
+function noiseDir(): string {
+  return path.join(baseDir, 'noise');
+}
+
+/** Nome seguro de arquivo: aceita a chave hex do perfil (ou fixture de teste), nunca separador. */
+function noiseFileFor(key: string): string {
+  const k = String(key ?? '').trim();
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(k)) {
+    throw new Error('chave de perfil de ruído inválida');
+  }
+  return resolveInside(noiseDir(), `${k}.json`);
+}
+
+/** Grava o perfil em `<data-dir>/noise/<chave>.json` (atômico, 0600). Devolve o caminho. */
+export async function saveNoiseProfile(profile: NoiseProfile): Promise<string> {
+  const target = noiseFileFor(profile.key);
+  await writePrivateDataFile(target, `${JSON.stringify(profile, null, 2)}\n`);
+  return target;
+}
+
+/**
+ * Lê o perfil da chave, se existir. `null` = nenhum perfil ainda (fallback
+ * silencioso). Arquivo inválido/corrompido LANÇA — o resolvedor do CLI traduz
+ * em `estimate.pilot_unusable` em vez de ignorar um perfil quebrado.
+ */
+export async function loadNoiseProfile(key: string): Promise<NoiseProfile | null> {
+  const target = noiseFileFor(key);
+  let raw: string;
+  try {
+    raw = await readFileInside(noiseDir(), `${path.basename(target)}`);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(raw) as unknown;
+  } catch (err) {
+    throw new Error(`JSON inválido no perfil de ruído: ${(err as Error).message}`);
+  }
+  const parsed = parseNoiseProfile(json, { key });
+  if (!parsed) throw new Error('arquivo de perfil de ruído fora do formato noise-profile@1');
+  return parsed;
+}
+
+/** Resultado do resolvedor de σd do CLI (estimate e --dry-run). */
+export interface NoiseResolution {
+  /** Perfil `noise` (measured) ou histórico de sessões (history); ausente = tabela. */
+  calibration?: NoiseCalibration;
+  /** Perfil presente para a chave mas INUTILIZÁVEL (<5 pares ou corrompido) — o CLI recusa. */
+  error?: { message: string; details?: unknown; hint: string };
+  /** Avisos não-fatais (perfil de outro config, histórico curto…). */
+  warnings: string[];
+}
+
+/**
+ * Ordem da F3 para o σd do planejador (depois do `--pilot-*`, que o `estimate`
+ * lê antes): **perfil `noise` gravado** (origem `measured`) → **histórico de
+ * sessões gravadas com a mesma chave** (origem `history`) → tabela (`undefined`).
+ *
+ * A chave é a mesma de `noiseProfileKeyForConfig(config)` neste instante: o
+ * perfil antigo de outro modelo/temperatura/esforço/contrato do juiz/conjunto
+ * de cenários tem OUTRA chave e não é lido. Um perfil que existe para a chave
+ * mas tem < 5 pares efetivos é devolvido em `error` (o CLI lança
+ * `estimate.pilot_unusable`, como o piloto atual) — nunca é usado em silêncio.
+ */
+export async function resolveNoiseCalibration(config: RunConfig): Promise<NoiseResolution> {
+  const warnings: string[] = [];
+  let key: string;
+  let parts: ReturnType<typeof noiseKeyPartsForConfig>;
+  try {
+    parts = noiseKeyPartsForConfig(config);
+    key = makeNoiseKey(parts).key;
+  } catch {
+    return { warnings };
+  }
+  if (!parts.modelId) return { warnings };
+
+  let profile: NoiseProfile | null = null;
+  try {
+    profile = await loadNoiseProfile(key);
+  } catch (err) {
+    return {
+      warnings,
+      error: {
+        message: `Perfil de ruído "${key.slice(0, 12)}…" inválido: ${(err as Error).message}`,
+        details: { key, path: path.join(noiseDir(), `${key}.json`) },
+        hint: 'Regere o perfil com `prompt-builder noise -c <arena.json>` ou apague o arquivo.',
+      },
+    };
+  }
+  if (profile) {
+    if (profile.key !== key || !noiseProfileMatchesParts(profile, parts)) {
+      warnings.push(
+        `perfil de ruído ${key.slice(0, 12)}… não corresponde a este config (modelo/juiz/cenários) — ignorando.`,
+      );
+    } else {
+      if (profile.pairs < MIN_NOISE_PAIRS) {
+        return {
+          warnings,
+          error: {
+            message:
+              `O perfil de ruído tem ${profile.pairs} par(es) efetivo(s) — menos de ${MIN_NOISE_PAIRS}, ` +
+              'sem σd utilizável.',
+            details: {
+              key,
+              pairs: profile.pairs,
+              minPairs: MIN_NOISE_PAIRS,
+              path: path.join(noiseDir(), `${key}.json`),
+            },
+            hint: 'Rode `prompt-builder noise` com pelo menos 5 cenários julgados nos dois lados.',
+          },
+        };
+      }
+      return {
+        warnings,
+        calibration: {
+          source: 'measured',
+          sigmaD: profile.sigmaD,
+          n: profile.pairs,
+          ...(profile.createdAt ? { date: profile.createdAt } : {}),
+          key,
+        },
+      };
+    }
+  }
+
+  // Histórico: sessões gravadas com a MESMA chave (régua × variantes). Só
+  // sessões encerradas; os runs de iteração são os de `bestPromptByIteration`
+  // (holdout/re-avaliação não entram — não são "régua × variantes").
+  const summaries = await listSessions().catch(() => []);
+  const entries: NoiseHistoryEntry[] = [];
+  for (const s of summaries) {
+    if (s.status !== 'finished' && s.status !== 'inconclusive') continue;
+    const session = await loadSession(s.id).catch(() => null);
+    if (!session?.config) continue;
+    let sessionKey: string;
+    try {
+      sessionKey = makeNoiseKey(noiseKeyPartsForConfig(session.config)).key;
+    } catch {
+      continue;
+    }
+    if (sessionKey !== key) continue;
+    const iterRunIds = (session.bestPromptByIteration ?? [])
+      .map((b) => b.runId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const runIds = iterRunIds.length > 0 ? iterRunIds : (session.runIds ?? []);
+    const runs: RunRecord[] = [];
+    for (const id of runIds) {
+      const run = await loadRun(id).catch(() => null);
+      if (run) runs.push(run);
+    }
+    if (runs.length > 0) {
+      entries.push({ id: session.id, date: session.finishedAt ?? session.startedAt, runs });
+    }
+  }
+  const evidence = noiseHistoryFromEntries(entries);
+  if (evidence && evidence.pairs >= MIN_NOISE_PAIRS) {
+    return {
+      warnings,
+      calibration: {
+        source: 'history',
+        sigmaD: evidence.sigmaD,
+        n: evidence.pairs,
+        ...(evidence.date ? { date: evidence.date } : {}),
+        key,
+      },
+    };
+  }
+  if (evidence) {
+    warnings.push(
+      `histórico com a mesma chave tem ${evidence.pairs} par(es) efetivo(s) — menos de ${MIN_NOISE_PAIRS}; usando a tabela.`,
+    );
+  }
+  return { warnings };
 }
 
 export interface SessionSummary {

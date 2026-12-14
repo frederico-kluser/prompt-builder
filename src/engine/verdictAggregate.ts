@@ -87,6 +87,8 @@ export function judgeScaleWarning(
 export interface JudgeScoreStageLike {
   referenceJudge?: { verdictByContestant?: Record<string, Verdict> } | null;
   incomplete?: boolean;
+  /** F5 — etapa não executada por parada antecipada (fora do placar/médias). */
+  skipped?: 'early-stop';
 }
 
 /**
@@ -95,7 +97,7 @@ export interface JudgeScoreStageLike {
  * (sem gabarito) é outro instrumento: fica FORA da nota por referência.
  */
 export function stageCountsInJudgeScore(stage: JudgeScoreStageLike): boolean {
-  return Boolean(stage.referenceJudge) && !stage.incomplete;
+  return Boolean(stage.referenceJudge) && !stage.incomplete && !stage.skipped;
 }
 
 /** Contagem que FORMA o judge-score de um contestant (resolve/parcial/nao sobre as etapas que valem). */
@@ -126,6 +128,8 @@ export function judgeScoreTally(
 export interface ConfidenceStageLike {
   index: number;
   incomplete?: boolean;
+  /** F5 — etapa não executada por parada antecipada (não gera fila). */
+  skipped?: 'early-stop';
   referenceJudge?: { confidenceByContestant?: Record<string, JudgeConfidence> } | null;
 }
 
@@ -133,7 +137,7 @@ export interface ConfidenceStageLike {
 export function lowConfidenceReviewItems(stages: ReadonlyArray<ConfidenceStageLike>): HumanReviewItem[] {
   const itens: HumanReviewItem[] = [];
   for (const st of stages) {
-    if (st.incomplete) continue;
+    if (st.incomplete || st.skipped) continue;
     for (const [contestantId, conf] of Object.entries(st.referenceJudge?.confidenceByContestant ?? {})) {
       if (conf !== 'baixa') continue;
       itens.push({

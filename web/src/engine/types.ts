@@ -12,7 +12,12 @@ import type {
   CostEntry,
   CostRole,
   FinishSignalCounts,
+  HoldoutPlanConfig,
   JudgeCutKind,
+  RigorProfile,
+  SamplingConfig,
+  ScenarioSampleConfig,
+  TrainingCandidatesConfig,
   PricingTier,
   RunPhase,
   StageIncompleteReason,
@@ -21,6 +26,7 @@ import type {
   TruncationSignal,
 } from '../../../src/types.js';
 import type { ModelLifecycleSnapshot } from '../../../src/engine/modelLifecycle.js';
+import type { JudgeSpecIdentity } from '../../../src/engine/judgeSpec/index.js';
 
 // Ciclo de vida de modelos (IMPL-019): fonte única em src/engine/modelLifecycle.ts.
 export type {
@@ -120,7 +126,23 @@ export type {
   DecisionJudgeCell,
   DecisionJudgeConfig,
   DecisionJudgeFallback,
+  DecisionJudgeMember,
+  DecisionJudgeMemberFailure,
 } from '../../../src/types.js';
+// F2 — contrato de configuração v2: campos reservados (opcionais; recusados
+// antes do zod até a task dona liberar — src/engine/featureGate.ts).
+export type {
+  RigorProfile,
+  SamplingConfig,
+  ScenarioSampleConfig,
+  TrainingCandidatesConfig,
+  HoldoutPlanConfig,
+  JudgeSpecRef,
+  JudgePolicyRef,
+} from '../../../src/types.js';
+// J3 — definição versionada do juiz (`judge-spec@1`): fonte única em
+// src/engine/judgeSpec/ (shim `web/src/engine/judgeSpec.ts`).
+export type { JudgeSpec, JudgeSpecIdentity } from '../../../src/engine/judgeSpec/index.js';
 // Fila `needs-human-review` + voto de cada juiz + diagnóstico de verbosidade em
 // camadas (IMPL-055/057/053): FONTE ÚNICA em src/types.ts, como acima — os
 // juízes (refJudge/judgeCalibration) já são shim/compartilhados e devolvem
@@ -132,6 +154,8 @@ export type {
   JudgeVote,
   VerbosityDiag,
 } from '../../../src/types.js';
+// D3 — marcador/hash do sidecar de runs grandes: fonte única em src/types.ts.
+export type { ResponsesSidecarRef, SidecarOmittedPart } from '../../../src/types.js';
 export { TERMINAL_RUN_STATUSES, isTerminalRunStatus } from '../../../src/types.js';
 import type {
   DuelFailure,
@@ -145,6 +169,7 @@ import type {
   JudgeContractComponents,
   JudgeEngine,
   JudgeVote,
+  ResponsesSidecarRef,
   VerdictError,
   VerdictIntegrity,
   VerdictSampleSource,
@@ -241,6 +266,10 @@ export interface Contestant {
   temperature?: number;
   /** Nivel de reasoning deste contestant (compare-llms; identidade = tripla modelo/temp/reasoning). */
   reasoningLevel?: ReasoningLevel;
+  /** F4 (espelho de src/types.ts): origem do candidato — id da fonte que o propôs (`techniques` não grava). */
+  candidateSource?: string;
+  /** F4 (espelho de src/types.ts): metadados livres da fonte de candidatos. */
+  candidateMeta?: Record<string, unknown>;
 }
 
 /** Variacao de prompt fornecida manualmente (toggle de otimizacao desligado). */
@@ -428,6 +457,17 @@ export interface RunConfigBase {
    * fallback, `require_parameters`). Espelho de src/types.ts.
    */
   auditable?: boolean;
+  // ── F2: campos RESERVADOS (opcionais; recusados até a task dona liberar) ──
+  /** Perfil de rigor (F2 reservado; E1). */
+  rigor?: RigorProfile;
+  /** Amostragem/paradas (F2 reservado; D2/E1/E2/E4/E5). */
+  sampling?: SamplingConfig;
+  /** Amostragem da biblioteca — espelho de `scenarios.sample` (F2 reservado; D2). */
+  scenarioSample?: ScenarioSampleConfig;
+  /** Candidatos do treino — espelho de `training.candidates` (F2 reservado; E3/P1/P2/P4). */
+  candidates?: TrainingCandidatesConfig;
+  /** Holdout pinado — espelho de `training.holdout` (F2 reservado; D4). */
+  holdout?: HoldoutPlanConfig;
 }
 
 /** Campos comuns aos modos de 1 LLM (variation/training). */
@@ -614,6 +654,11 @@ export interface StageSpec {
   adversarialCategory?: string;
   turnLabel?: string;
   basePromptHash?: string;
+  /**
+   * Data ISO-8601 do caso real (D1) — chega da biblioteca via `toStageSpec`;
+   * o D4 usa no split por data. Opcional: etapa antiga sem o campo valida.
+   */
+  observedAt?: string;
 }
 
 /**
@@ -635,6 +680,8 @@ export interface CompetitorResponse {
   contestantId: string;
   modelId: string;
   text: string;
+  /** D3 — hash `sidecarHash(text)` quando o texto mora no sidecar (runs > 200 etapas). */
+  textHash?: string;
   latencyMs: number;
   tokensIn: number;
   tokensOut: number;
@@ -679,6 +726,8 @@ export interface JudgeVerdict {
    * raciocinio primeiro, rotulo depois). Curta (1-2 frases).
    */
   motivo: string;
+  /** D3 — hash do `motivo` quando o texto mora no sidecar (listwise). */
+  motivoHash?: string;
   /** @deprecated compat: records antigos guardavam so o binario. Derive de `verdict`. */
   acceptable?: boolean;
   /** Canário do veredito (IMPL-006) — espelho de src/types.ts. */
@@ -758,6 +807,8 @@ export interface ReferenceJudgeResult {
   verdictByContestant: Record<string, Verdict>;
   /** Explicacao curta (1 frase) por contestant — so para vereditos presentes. */
   explanationByContestant: Record<string, string>;
+  /** D3 — hash por contestant quando as explicações moram no sidecar. */
+  explanationHashByContestant?: Record<string, string>;
   /**
    * Confiança do juiz no veredito (IMPL-047): campo `confianca` do JSON do
    * juiz, por veredito (triagem de revisão humana). Com painel, vale o MENOR
@@ -882,6 +933,8 @@ export interface StageRecord {
   security?: Record<string, ResponseSecurity>;
   index: number;
   spec?: StageSpec;
+  /** D3 — spec guardada como referência a `config.customStages[k]` (runs grandes). */
+  specIndex?: number;
   responses: CompetitorResponse[];
   /** @deprecated Estado ao vivo dos competidores; so em records antigos (ninguem mais escreve). */
   live?: Record<string, CompetitorLiveState>;
@@ -903,6 +956,17 @@ export interface StageRecord {
   incomplete?: boolean;
   /** Motivo do `incomplete` (CONVENTIONS §4; `truncation` desde o IMPL-014). */
   incompleteReason?: StageIncompleteReason;
+  /**
+   * F5 — etapa NÃO executada porque a política de blocos parou antes (`stop`):
+   * fora do placar/médias/finais, não é falha nem `incomplete` (espelho de
+   * src/types.ts).
+   */
+  skipped?: 'early-stop';
+  /**
+   * F5 — células (etapa × competidor) não executadas por eliminação (`drop`)
+   * num bloco anterior; a etapa segue valendo para os demais.
+   */
+  skippedContestants?: Record<string, 'eliminated'>;
   /** Sinais de fim da chamada do gabarito (so no 1o clone com repeats) — IMPL-014. */
   gabaritoCall?: CallFinishSignals;
   startedAt: string;
@@ -927,6 +991,8 @@ export interface RunRecord {
   mode: RunMode; // denormalizado para listagem barata
   contestants: Contestant[]; // fonte de verdade para heatmap/standings
   stages: StageRecord[];
+  /** D3 — run grande: textos das respostas no sidecar (arquivo/IndexedDB), record enxuto. */
+  responsesSidecar?: ResponsesSidecarRef;
   scoreboard: Record<string, number>; // contestantId -> wins points (N-1 for first, ...)
   /** Custo acumulado por contestant (opcional, p/ painel de variantes). */
   costByContestant?: Record<string, number>;
@@ -1011,6 +1077,12 @@ export interface RunRecord {
       components?: JudgeContractComponents;
     };
     /**
+     * J3 — definição versionada do juiz (id + hash + embutida?). Presente
+     * quando `judging.decision.spec` foi configurada; o corpo só vive no
+     * record (`config.decisionJudge.spec`) quando a spec NÃO é embutida.
+     */
+    spec?: JudgeSpecIdentity;
+    /**
      * Auditoria do contrato ENTRE runs (IMPL-049/IMPL-057): o pin da última
      * run gravada antes desta (a âncora sobrevive a processos/abas) e a linha
      * curta "juiz: <modelo> (mesmo contrato desde a última run)" — `detail`
@@ -1068,6 +1140,10 @@ export interface RunRecord {
     ties: number;
     losses: number;
     winRate: number;
+    /** F5 — eliminado por `drop` num bloco anterior (não duelou). */
+    eliminated?: boolean;
+    /** F5 — em quantas etapas o competidor rodou (só quando houve eliminação). */
+    stagesRun?: number;
   }[];
   /**
    * Custo TOTAL da run — todos os papéis, lido do ledger (`usage.cost` medido;
@@ -1104,6 +1180,10 @@ export interface RunRecord {
    * (Web Locks) ficou livre com o record ainda 'running'.
    */
   stoppedReason?: 'budget' | 'cancelled' | 'orphan';
+  /** F5 — bloco (0-based) após o qual a política decidiu `stop` (etapas seguintes `skipped`). */
+  stoppedAfterBlock?: number;
+  /** F5 — competidores eliminados por `drop` na ordem em que saíram. */
+  eliminatedContestants?: string[];
   /** Desfechos nao-ok dos competidores, separados (blocked/refused/error) — IMPL-010. */
   competitorOutcomeCounts?: CompetitorOutcomeCounts;
   /** Fracao das chamadas de LLM da run (TODOS os papeis) truncadas no teto — IMPL-014; alerta > 2%. */
@@ -1139,6 +1219,33 @@ export interface RunRecord {
 // Sessao de treino (encadeia varias runs)
 // ----------------------------------------------------------------------------
 
+/**
+ * E2 — estado de UMA parada pré-registrada do gate sequencial (`sampling.looks`)
+ * — espelho de `src/types.ts`. Gravado em `SessionIterationSummary.looks` e
+ * emitido em `iteration.look`; o `gainPp` daqui é o bruto da parada (auditoria).
+ */
+export interface IterationLookRecord {
+  look: number;
+  blockIndex: number;
+  stageIndices: number[];
+  nSelection: number;
+  t: number;
+  alpha: number;
+  alphaCumulative: number;
+  mcB: number;
+  futilityOnly: boolean;
+  nRevealed?: number;
+  spentUsd?: number;
+  outcome: 'continue' | 'promote' | 'no-gain' | 'held' | 'inconclusive';
+  tested: boolean;
+  futility?: boolean;
+  pAdjusted?: number;
+  gainPp?: number;
+  bestId?: string;
+  candidateId?: string;
+  alphaSpent?: number;
+}
+
 export interface SessionIterationSummary {
   iteration: number;
   runId: string;
@@ -1153,6 +1260,8 @@ export interface SessionIterationSummary {
   bronzes?: number;
   /** Gate da iteracao com o pareamento honesto (IMPL-005). */
   gate?: IterationGate;
+  /** E2 — estado das paradas pré-registradas da iteração (ausente sem `sampling.looks`). */
+  looks?: IterationLookRecord[];
 }
 
 /**
@@ -1211,6 +1320,11 @@ export interface SessionRecord {
   holdoutSkipReason?: HoldoutSkipReason;
   /** Runs de re-avaliação limpa (IMPL-013) — fora de `runIds` de propósito (espelho de src/types.ts). */
   reevalRunIds?: string[];
+  /**
+   * E2 — paradas já concluídas da iteração em andamento (gravadas a cada parada;
+   * movidas para `bestPromptByIteration[].looks` ao fechar a iteração).
+   */
+  pendingLooks?: { iteration: number; runId: string; looks: IterationLookRecord[] };
   startedAt: string;
   finishedAt?: string;
   error?: string;
@@ -1317,6 +1431,18 @@ export type RunEvent =
   | { type: 'run.started'; runId: string; record: RunRecord }
   | { type: 'variants.generating'; runId: string }
   | { type: 'variants.generated'; runId: string; contestants: Contestant[] }
+  /** F5 — bloco começou (só emitido quando há mais de um bloco). */
+  | { type: 'block.started'; runId: string; blockIndex: number; blockCount: number; stageIndices: number[] }
+  /** F5 — bloco terminou; `action` é a decisão da política (`continue`/`stop`). */
+  | {
+      type: 'block.finished';
+      runId: string;
+      blockIndex: number;
+      blockCount: number;
+      stageIndices: number[];
+      action: 'continue' | 'stop';
+      drop?: string[];
+    }
   | { type: 'stage.generating'; runId: string; stageIndex: number }
   | {
       type: 'stage.generated';
@@ -1416,6 +1542,8 @@ export type StorageEvent<Scope> =
 export type SessionEvent =
   | { type: 'session.started'; sessionId: string; record: SessionRecord }
   | { type: 'iteration.started'; sessionId: string; iteration: number; runId: string }
+  /** E2 — parada pré-registrada do gate sequencial concluída (teste/futilidade). */
+  | { type: 'iteration.look'; sessionId: string; iteration: number; runId: string; look: IterationLookRecord }
   | {
       type: 'iteration.finished';
       sessionId: string;

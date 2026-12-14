@@ -1096,6 +1096,46 @@ export const POWER_UNCALIBRATED = 'estimativa não calibrada';
 const zOf = (p: number): number => invNormalCdf(p);
 
 /**
+ * Limite SUPERIOR de confiança (95%) para o desvio-padrão a partir do desvio
+ * amostral `s` (n−1 gl): `s·√((n−1)/χ²_{0,05;n−1})`. É a MESMA conta que o
+ * `sigmaFromPilot` fazia inline — agora fonte única para o piloto e para o
+ * perfil de ruído (`engine/noiseProfile.ts`). Devolve `undefined` quando não
+ * há dispersão conhecível (n < 2 ou s inválido); `0` é um valor legítimo (três
+ * trocas zero em 40 pares ⇒ s = 0).
+ */
+export function upperSigmaFromSample(sampleSd: number, n: number): number | undefined {
+  const nn = Math.max(0, Math.floor(n));
+  if (nn < 2 || !Number.isFinite(sampleSd) || sampleSd < 0) return undefined;
+  const chi2Low = chi2Quantile(0.05, nn - 1);
+  if (!(chi2Low > 0)) return undefined;
+  return Math.min(1, sampleSd * Math.sqrt((nn - 1) / chi2Low));
+}
+
+/**
+ * Origem do σd do planejador. `pilot` = IC95% de uma run/sessão-piloto
+ * (`--pilot-run`/`--pilot-session`); `measured` = perfil gravado pelo comando
+ * `noise` (controle × controle); `history` = sessões gravadas com a mesma
+ * chave (régua × variantes); `fallback` = tabela (`DEFAULT_SIGMA_D`).
+ * `measured`/`history` nascem na F3 sem quebrar quem lê os dois valores
+ * antigos (`pilot`/`fallback`).
+ */
+export type SigmaSource = 'pilot' | 'measured' | 'history' | 'fallback';
+
+/** Calibração de σd vinda de perfil medido ou do histórico (fora do piloto). */
+export interface NoiseCalibration {
+  /** σd (escala 0–1), já com o limite superior do IC. */
+  sigmaD: number;
+  /** `measured` = perfil `noise`; `history` = sessões gravadas com a mesma chave. */
+  source: 'measured' | 'history';
+  /** Pares efetivos que sustentam o σd. */
+  n?: number;
+  /** Data ISO da evidência (perfil gravado ou última sessão usada). */
+  date?: string;
+  /** Chave do conjunto (hash de modelo/temp/esforço/contrato/cenários). */
+  key?: string;
+}
+
+/**
  * σd estimado de uma run-piloto pelo LIMITE SUPERIOR do IC (R-04:REC-5:
  * "planejando pelo limite superior do IC; nunca tabela fixa σ=0,5").
  *
@@ -1116,9 +1156,7 @@ export function sigmaFromPilot(
   if (!(half > 0)) return fallback;
   const se = half / zOf(0.975); // escala 0–1
   const s = se * Math.sqrt(nn);
-  const chi2Low = chi2Quantile(0.05, nn - 1);
-  if (!(chi2Low > 0)) return fallback;
-  return Math.min(1, s * Math.sqrt((nn - 1) / chi2Low));
+  return upperSigmaFromSample(s, nn) ?? fallback;
 }
 
 /**
@@ -1162,8 +1200,17 @@ export interface PowerPlan {
   power: number;
   /** σd usado (escala 0–1). */
   sigmaD: number;
-  /** `pilot` = calibrado de run-piloto (limite superior do IC); `fallback` = tabela. */
-  sigmaSource: 'pilot' | 'fallback';
+  /**
+   * `pilot` = calibrado de run-piloto (limite superior do IC); `measured` =
+   * perfil `noise`; `history` = sessões gravadas; `fallback` = tabela.
+   */
+  sigmaSource: SigmaSource;
+  /** Data ISO da evidência do σd (perfil measured/history ou piloto), se houver. */
+  sigmaDate?: string;
+  /** Pares efetivos que sustentaram o σd, quando a evidência informa. */
+  sigmaPairs?: number;
+  /** Chave do perfil `noise` (measured/history), quando houver. */
+  sigmaKey?: string;
   /** Menor Δ (p.p.) detectável com o n configurado. */
   deltaDetectavelPp: number;
   /** Δ alvo (p.p.) do planejamento de n; default 20. */
@@ -1184,6 +1231,12 @@ export function planPower(input: {
   sigmaD?: number;
   pilotCi95Pp?: readonly [number, number];
   pilotN?: number;
+  /** Data ISO do piloto (opcional; exibida no plano). */
+  pilotDate?: string;
+  /** Perfil `noise` gravado (F3): prevalece sobre o histórico e a tabela. */
+  measured?: { sigmaD: number; n?: number; date?: string; key?: string };
+  /** Sessões gravadas com a mesma chave (F3): entra depois do perfil noise. */
+  history?: { sigmaD: number; n?: number; date?: string; key?: string };
   alpha?: number;
   power?: number;
   targetDeltaPp?: number;
@@ -1191,18 +1244,63 @@ export function planPower(input: {
   const alpha = input.alpha ?? POWER_ALPHA;
   const power = input.power ?? POWER_TARGET;
   const fallback = input.sigmaD ?? DEFAULT_SIGMA_D;
-  const fromPilot = input.pilotCi95Pp && input.pilotN ? sigmaFromPilot(input.pilotCi95Pp, input.pilotN, fallback) : undefined;
-  const sigmaD = fromPilot ?? fallback;
+  const fromPilot =
+    input.pilotCi95Pp && input.pilotN ? sigmaFromPilot(input.pilotCi95Pp, input.pilotN, fallback) : undefined;
+
+  const validSigma = (v: unknown): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.min(1, v) : undefined;
+  const validPairs = (v: unknown): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : undefined;
+  const validDate = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.trim() ? v.trim() : undefined;
+  const validKey = (v: unknown): string | undefined =>
+    typeof v === 'string' && v.trim() ? v.trim() : undefined;
+
+  let sigmaD = fallback;
+  let sigmaSource: SigmaSource = 'fallback';
+  let sigmaDate: string | undefined;
+  let sigmaPairs: number | undefined;
+  let sigmaKey: string | undefined;
+
+  if (fromPilot !== undefined) {
+    // Compatibilidade: `--pilot-*` presente SEMPRE marca a origem `pilot`,
+    // mesmo quando o IC degenera e o `sigmaFromPilot` devolve o fallback.
+    sigmaD = fromPilot;
+    sigmaSource = 'pilot';
+    sigmaDate = validDate(input.pilotDate);
+    sigmaPairs = validPairs(input.pilotN);
+  } else {
+    // Ordem da F3: perfil `noise` (measured) → histórico (history) → tabela.
+    const medido = validSigma(input.measured?.sigmaD);
+    const historico = validSigma(input.history?.sigmaD);
+    if (medido !== undefined) {
+      sigmaD = medido;
+      sigmaSource = 'measured';
+      sigmaDate = validDate(input.measured?.date);
+      sigmaPairs = validPairs(input.measured?.n);
+      sigmaKey = validKey(input.measured?.key);
+    } else if (historico !== undefined) {
+      sigmaD = historico;
+      sigmaSource = 'history';
+      sigmaDate = validDate(input.history?.date);
+      sigmaPairs = validPairs(input.history?.n);
+      sigmaKey = validKey(input.history?.key);
+    }
+  }
+
   return {
     n: Math.max(0, Math.floor(input.n)),
     alpha,
     power,
     sigmaD,
-    sigmaSource: fromPilot !== undefined ? 'pilot' : 'fallback',
+    sigmaSource,
+    ...(sigmaDate !== undefined ? { sigmaDate } : {}),
+    ...(sigmaPairs !== undefined ? { sigmaPairs } : {}),
+    ...(sigmaKey !== undefined ? { sigmaKey } : {}),
     deltaDetectavelPp: round2(deltaDetectavelPp(Math.max(1, Math.floor(input.n)), sigmaD, { alpha, power })),
     targetDeltaPp: input.targetDeltaPp ?? 20,
     nParaDelta: nParaDeltaPp(input.targetDeltaPp ?? 20, sigmaD, { alpha, power }),
-    uncalibrated: fromPilot === undefined,
+    uncalibrated: sigmaSource === 'fallback',
   };
 }
 
@@ -1212,6 +1310,7 @@ export function planPower(input: {
  */
 export function formatPowerPlan(p: PowerPlan): string[] {
   const pct = (x: number): string => `${Math.round(x * 100)}%`;
+  const dataCurta = (iso: string | undefined): string | undefined => iso?.slice(0, 10);
   const lines = [
     `poder: Δ detectável ≥ ${fmtPpText(p.deltaDetectavelPp)} p.p. com n=${p.n} (α=${p.alpha}, poder ${pct(p.power)}, unilateral)`,
     `n para Δ=${fmtPpText(p.targetDeltaPp)} p.p.: ${p.nParaDelta} cenários (σd=${p.sigmaD.toFixed(2)})`,
@@ -1221,7 +1320,25 @@ export function formatPowerPlan(p: PowerPlan): string[] {
       `σd ${POWER_UNCALIBRATED} (${DEFAULT_SIGMA_D.toFixed(2)} por tabela; calibre com run-piloto — o IC do piloto traz o limite superior)`,
     );
   } else {
-    lines.push(`σd=${p.sigmaD.toFixed(2)} calibrado de run-piloto (limite superior do IC)`);
+    const data = dataCurta(p.sigmaDate);
+    if (p.sigmaSource === 'pilot') {
+      lines.push(
+        `σd=${p.sigmaD.toFixed(2)} calibrado de run-piloto (limite superior do IC)${data ? `; data: ${data}` : ''}`,
+      );
+    } else {
+      const rotulo =
+        p.sigmaSource === 'measured'
+          ? 'medido de perfil noise'
+          : 'derivado do histórico de sessões';
+      const detalhe = [
+        p.sigmaPairs !== undefined ? `n=${p.sigmaPairs}` : undefined,
+        data ? `data: ${data}` : undefined,
+      ].filter((x): x is string => x !== undefined);
+      lines.push(
+        `σd=${p.sigmaD.toFixed(2)} ${rotulo} (limite superior do IC; origem: ${p.sigmaSource}` +
+          `${detalhe.length ? `; ${detalhe.join('; ')}` : ''})`,
+      );
+    }
   }
   return lines;
 }

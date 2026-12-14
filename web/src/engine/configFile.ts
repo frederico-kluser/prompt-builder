@@ -20,7 +20,45 @@ import type { ReasoningLevel } from './types';
 import { promptContractsSchema } from '../../../src/engine/contracts.js';
 // Motor do juiz (nomes + recusa do `jev` removido): fonte única em src/engine/judgeEngine.ts.
 import { JUDGE_ENGINES, judgeEngineValueMessage } from '../../../src/engine/judgeEngine.js';
+// J6 — júri de modelos de decisão: schema único do painel/agregação (fonte
+// única em src/engine/judgeJury.ts, o mesmo dos parsers do Node).
+import { juryAggregationSchema, juryPanelSchema } from '../../../src/engine/judgeJury.js';
+// J3 — definição versionada do juiz: schema de referência do módulo puro
+// (aceita nome embutido, `{ path }` e objeto inline; a SPA aplica só o objeto).
+import { judgeSpecRefArenaSchema } from '../../../src/engine/judgeSpec/index.js';
+// D2/W1 — teto por origem/coerência, amostragem da biblioteca e limite da aba:
+// fonte única em src/engine/stageCount.ts. Acima de `SPA_STAGE_COUNT_MAX` (200,
+// medido na W1) o config continua válido para o CLI; o formulário recomenda o
+// terminal e o motor do navegador recusa antes de qualquer chamada.
+import {
+  MAX_SCENARIOS_MAX,
+  MAX_SCENARIOS_MIN,
+  SCENARIO_COUNT_ABSOLUTE_MAX,
+  SCENARIO_SAMPLE_SIZE_MAX,
+  SCENARIO_SAMPLE_SIZE_MIN,
+  SPA_STAGE_COUNT_MAX,
+  arenaStageCountIssues,
+  arenaScenarioPlan,
+  stageCountMessage,
+  spaStageLimitMessage,
+} from '../../../src/engine/stageCount.js';
+import { TRAINING_DEFAULT_STAGES } from '../../../src/engine/trainingPolicy.js';
 import type { PromptContracts } from '../../../src/engine/contracts.js';
+import {
+  FEATURE_PENDING_CODE,
+  featurePendingMessage,
+  pendingFeatureIssues,
+  type PendingFeatureIssue,
+} from './featureGate';
+import type {
+  HoldoutPlanConfig,
+  JudgePolicyRef,
+  JudgeSpecRef,
+  RigorProfile,
+  SamplingConfig,
+  ScenarioSampleConfig,
+  TrainingCandidatesConfig,
+} from './types';
 
 /** Valor do campo `format` — versão do contrato do arquivo de configuração. */
 export const ARENA_CONFIG_FORMAT = 'arena-config@1';
@@ -55,6 +93,8 @@ export interface ArenaConfigLibraryRef {
   from: 'library';
   profile: string;
   ids?: string[];
+  /** Amostragem determinística da biblioteca (`scenarios.sample`, D2). */
+  sample?: ScenarioSampleConfig;
 }
 
 /** Contratos never-break do prompt base (F2/P0.3) — perfil do prompt. IMPL-011: + judgeDiff/canaries (3 camadas). */
@@ -72,7 +112,8 @@ export interface ArenaConfigFile {
    * Aplicado pelo CLI; a SPA avisa no import e gera só pt-BR.
    */
   languages?: string[];
-  stages?: number; // int 1..50
+  /** Nº de cenários (1..5000; a SPA recusa >50 até a W1). */
+  stages?: number;
   /** Cenários pinados (viram scenarioSeed) OU referência à biblioteca (F1). */
   scenarios?: ArenaConfigScenario[] | ArenaConfigLibraryRef;
   /**
@@ -103,6 +144,11 @@ export interface ArenaConfigFile {
     rewriter?: ReasoningLevel;
     datagen?: ReasoningLevel;
   };
+  // ── F2: campos RESERVADOS (opcionais; recusados até a task dona liberar) ──
+  /** Perfil de rigor (F2 reservado; E1). */
+  rigor?: RigorProfile;
+  /** Amostragem/paradas (F2 reservado; D2/E1/E2/E4/E5). */
+  sampling?: SamplingConfig;
   variation?: {
     optimize?: boolean; // default true
     techniques?: string[]; // ids validados contra getTechnique — id desconhecido = ERRO
@@ -132,6 +178,10 @@ export interface ArenaConfigFile {
     duels?: boolean;
     /** Aceito aqui por compat; o lugar canônico é a raiz do arquivo. */
     finalists?: number; // int 0..12
+    /** Candidatos do treino (F2 reservado; E3/P1/P2/P4). */
+    candidates?: TrainingCandidatesConfig;
+    /** Holdout pinado (F2 reservado; D4). */
+    holdout?: HoldoutPlanConfig;
   };
   /** Liga/desliga a fase de finais (duelos). Default: true onde há gabarito. */
   duels?: boolean;
@@ -151,7 +201,26 @@ export interface ArenaConfigFile {
      */
     engine?: 'decision' | 'llm';
     /** Config do juiz de decisão (modelo de decisão + bandas de ação). */
-    decision?: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean };
+    decision?: {
+      model?: string;
+      autoBand?: number;
+      hitlBand?: number;
+      rubricQuestions?: boolean;
+      // ── J6: júri de modelos de decisão (liberado; schema em judgeJury.ts) ──
+      /** Júri de 2 a 5 ids de snapshot distintos, sem alias `~`/`-latest`; o primeiro é o principal. */
+      panel?: string[];
+      /** Agregação do júri: `unanimous` (default) ou `majority` (J6). */
+      aggregation?: 'unanimous' | 'majority';
+      /** Definição versionada do juiz (J3). */
+      spec?: JudgeSpecRef;
+      // ── F2: campos RESERVADOS (opcionais; recusados até a task dona liberar) ──
+      /** Política de bandas calibradas (J7). */
+      policy?: JudgePolicyRef;
+      /** Sombra do juiz (J8). */
+      shadow?: 'off' | 'judge-only' | 'pipeline';
+      /** Fração de células na sombra, 0..1 (J8). */
+      shadowRate?: number;
+    };
   };
   limits?: { maxOutputTokens?: number; timeoutMs?: number; concurrency?: number }; // int positivos
   compliance?: { area: string; includeRessalvas: boolean };
@@ -219,13 +288,44 @@ const scenarioSchema = z.object({
 });
 
 // Referencia a biblioteca de cenarios persistente (`scenarios.from: 'library'`).
+const scenarioSampleSchema = z.object(
+  {
+    size: z
+      .number('sample.size obrigatório (inteiro 1..5000)')
+      .int('sample.size deve ser número inteiro')
+      .min(SCENARIO_SAMPLE_SIZE_MIN, `sample.size deve ser ao menos ${SCENARIO_SAMPLE_SIZE_MIN}`)
+      .max(SCENARIO_SAMPLE_SIZE_MAX, `sample.size não pode passar de ${SCENARIO_SAMPLE_SIZE_MAX}`),
+    stratifyBy: z
+      .enum(['label', 'dimensionTags', 'tier'], "sample.stratifyBy deve ser 'label', 'dimensionTags' ou 'tier'")
+      .optional(),
+    seed: z.number('sample.seed deve ser número inteiro').int('sample.seed deve ser número inteiro').optional(),
+  },
+  'sample deve ser { size, stratifyBy?, seed? }',
+);
+
 const libraryRefSchema = z.object(
   {
     from: z.literal('library', "from deve ser 'library'"),
     profile: z.string('profile obrigatório').min(1, 'profile obrigatório'),
     ids: z.array(z.string().min(1)).optional(),
+    // D2: amostragem determinística da biblioteca (resolvida pelo CLI).
+    sample: scenarioSampleSchema.optional(),
   },
-  'library deve ser { from: "library", profile, ids? }',
+  'library deve ser { from: "library", profile, ids?, sample? }',
+);
+
+// D2 — `sampling.maxScenarios` (51..5000): teto de cenários ancorados. Os
+// demais campos seguem reservados (recusa antes do zod na F2).
+const samplingSchema = z.object(
+  {
+    maxScenarios: z
+      .number('sampling.maxScenarios deve ser número inteiro')
+      .int('sampling.maxScenarios deve ser número inteiro')
+      .min(MAX_SCENARIOS_MIN, `sampling.maxScenarios deve ser ao menos ${MAX_SCENARIOS_MIN}`)
+      .max(MAX_SCENARIOS_MAX, `sampling.maxScenarios não pode passar de ${MAX_SCENARIOS_MAX}`)
+      .optional(),
+  },
+  'sampling deve ser um objeto com { maxScenarios }',
 );
 
 // Fonte única (IMPL-011): neverBreak/placeholders/minLengthRatio + judgeDiff/canaries.
@@ -292,12 +392,17 @@ export const arenaConfigSchema = z
         .number('deve ser número inteiro')
         .int('deve ser número inteiro')
         .min(1, 'deve ser ao menos 1')
-        .max(50, 'não pode passar de 50')
+        .max(SCENARIO_COUNT_ABSOLUTE_MAX, `não pode passar de ${SCENARIO_COUNT_ABSOLUTE_MAX}`)
         .optional(),
       scenarios: z
         .union(
-          [z.array(scenarioSchema, 'deve ser uma lista de cenários'), libraryRefSchema],
-          "scenarios deve ser uma lista de cenários OU { from: 'library', profile, ids? }",
+          [
+            z
+              .array(scenarioSchema, 'deve ser uma lista de cenários')
+              .max(SCENARIO_COUNT_ABSOLUTE_MAX, `não pode passar de ${SCENARIO_COUNT_ABSOLUTE_MAX} cenários`),
+            libraryRefSchema,
+          ],
+          "scenarios deve ser uma lista de cenários OU { from: 'library', profile, ids?, sample? }",
         )
         .optional(),
       prompt: z
@@ -321,6 +426,8 @@ export const arenaConfigSchema = z
         )
         .optional(),
       models: modelsSchema,
+      // D2: teto de cenários ancorados (51..5000). A SPA avisa/recusa >50 até a W1.
+      sampling: samplingSchema.optional(),
       effort: z
         .object(
           {
@@ -431,6 +538,12 @@ export const arenaConfigSchema = z
                   autoBand: z.number('deve ser número').min(0, 'mínimo 0').max(1, 'máximo 1').optional(),
                   hitlBand: z.number('deve ser número').min(0, 'mínimo 0').max(1, 'máximo 1').optional(),
                   rubricQuestions: z.boolean('deve ser boolean').optional(),
+                  // J6: júri de 2 a 5 modelos de decisão (primeiro = principal)
+                  // e agregação (`unanimous` default | `majority`).
+                  panel: juryPanelSchema.optional(),
+                  aggregation: juryAggregationSchema.optional(),
+                  // J3: nome embutido, `{ path }` (lido pelo CLI) ou objeto judge-spec@1.
+                  spec: judgeSpecRefArenaSchema.optional(),
                 },
                 'judging.decision deve ser um objeto',
               )
@@ -629,7 +742,16 @@ export function parseArenaConfig(
   opts: { allowPii?: boolean } = {},
 ):
   | { ok: true; config: ArenaConfigFile; warnings?: string[] }
-  | { ok: false; error: string; pii?: PiiImportCheck } {
+  | {
+      ok: false;
+      error: string;
+      pii?: PiiImportCheck;
+      /** `config.feature_pending` quando o arquivo traz campo reservado pela F2. */
+      code?: string;
+      /** Recusas de campos reservados (caminho + task dona). */
+      pending?: PendingFeatureIssue[];
+      /** `spa.stage_cap` quando o config pede mais de 50 cenários (W1). */
+    } {
   // O discriminador `format` é checado à mão ANTES do zod, para garantir a
   // mensagem exata quando o arquivo não é uma configuração (ou é de outra versão).
   const formato =
@@ -641,6 +763,17 @@ export function parseArenaConfig(
       error: `Arquivo não é uma configuração do prompt-builder (formato ${desc})`,
     };
   }
+  // F2: campo RESERVADO recusa ANTES do zod (`config.feature_pending`), citando
+  // caminho e task dona — espelho de src/configFile.ts (fonte única do gate).
+  const pending = pendingFeatureIssues(json, { dialect: 'arena' });
+  if (pending.length > 0) {
+    return {
+      ok: false,
+      error: featurePendingMessage(pending),
+      code: FEATURE_PENDING_CODE,
+      pending,
+    };
+  }
   const result = arenaConfigSchema.safeParse(json);
   if (!result.success) return { ok: false, error: descreverIssues(result.error) };
   // LGPD (IMPL-042): dado pessoal de aparência real BLOQUEIA a importação com
@@ -650,8 +783,31 @@ export function parseArenaConfig(
     const pii = checkImportPii(result.data);
     if (!pii.ok) return { ok: false, error: pii.message!, pii };
   }
+  // D2/W1 — teto por origem e âncora pela FONTE ÚNICA (`src/engine/stageCount.ts`):
+  // sintético para em 50 (`config.synthetic_stage_cap`); lista inline/biblioteca
+  // ancorada até `sampling.maxScenarios` (absoluto 5.000) e, acima de 50, todo
+  // cenário precisa de âncora (`config.scenarios_not_anchored`). São as MESMAS
+  // recusas do CLI — o arquivo que o formulário recusa o terminal também recusa.
+  const plano = arenaScenarioPlan(result.data, {
+    defaultStages: 5,
+    trainingDefaultStages: TRAINING_DEFAULT_STAGES,
+  });
+  const issues = arenaStageCountIssues(result.data, {
+    defaultStages: 5,
+    trainingDefaultStages: TRAINING_DEFAULT_STAGES,
+  });
+  if (issues.length > 0) {
+    return { ok: false, error: stageCountMessage(issues), code: issues[0]!.code };
+  }
   const config = opts.allowPii ? { ...result.data, allowPii: true } : result.data;
   const warnings = deprecationWarnings(json);
+  // W1 — passou do limite da aba (200 cenários, medido): o config é ACEITO no
+  // formulário (que mostra a recomendação do terminal com comando + config
+  // exportado); a recusa efetiva é do motor do navegador, antes de qualquer
+  // chamada. O aviso já leva o comando do terminal.
+  if (plano.count > SPA_STAGE_COUNT_MAX) {
+    warnings.push(spaStageLimitMessage(plano.count, { mode: result.data.mode }));
+  }
   return warnings.length ? { ok: true, config, warnings } : { ok: true, config };
 }
 

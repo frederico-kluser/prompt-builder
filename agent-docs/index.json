@@ -106,5 +106,17 @@
     "title": "Benchmark de visão (UI grounding)",
     "summary": "o que é clicável numa imagem 1080p: modos map/action, dataset versionado com caixas do DOM, placar determinístico (ponto na caixa + rótulo/tipo), custo por imagem e como adicionar cenários",
     "approxTokens": 1900
+  },
+  {
+    "topic": "rigor",
+    "title": "Rigor, ruído medido e cenários em escala (`noise`, `sampling`, `scenarios.sample`)",
+    "summary": "cenários em escala (D2): teto por origem (sintético 50; ancorado até `sampling.maxScenarios` 51..5000/absoluto 5000; lista inline sem o campo 50; biblioteca roda a seleção inteira), âncora obrigatória acima de 50 (`config.scenarios_not_anchored` com ids), coerência de `config.stages`, `scenarios.sample` determinístico e estratificado (`size`, `stratifyBy`, `seed`), flag `--max-scenarios`, recusa da SPA em 50 até a W1; e o ruído medido (F3): o que `noise` mede (σd, troca, n efetivo), a chave do perfil, a ordem piloto → measured → history → tabela no `estimate`/`--dry-run` e os códigos de recusa",
+    "approxTokens": 2400
+  },
+  {
+    "topic": "judge",
+    "title": "Juiz de decisão: definição versionada (`judge-spec@1`) e júri de modelos",
+    "summary": "o juiz de decisão em dados: `judging.decision.spec` (nome embutido, `{ path }` ou objeto inline), `builtin@1` imutável, formato `judge-spec@1` (contrato, stateView, verdict `choice-keymap` + keyMap, checklist e duelo), precedência de `rubricQuestions: false`, hash do contrato, record/reprodução e os comandos `judge spec show|validate|export`; e o júri (J6): `judging.decision.panel`/`aggregation` (2–5 ids de snapshot, sem alias `~`), agregação por veredito DECLARADO (`unanimous`/`majority`), `members[]` no record, LGPD (membro sem ZDR sai do júri), limite de perguntas por fornecedor no pré-voo, estimativa multiplicada pelo júri e flags `--judge-panel`/`--judge-aggregation`",
+    "approxTokens": 4900
   }
 ]

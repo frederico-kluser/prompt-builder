@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Gera src/data/lgpd-allowlist.generated.json — a allowlist LGPD POR ENDPOINT
-// (provedor + região/variante), derivada de GET /models + GET /endpoints/zdr.
-// Os dois endpoints são PÚBLICOS e gratuitos: não precisa de API key.
+// (provedor + região/variante), derivada de GET /models +
+// GET /models?output_modalities=decisions + GET /endpoints/zdr (J9: chat e
+// modelos de decisão, cada modelo com a sua modalidade). Os endpoints são
+// PÚBLICOS e gratuitos: não precisa de API key.
 //
 // ⚠️ Este script NÃO classifica nada (IMPL-041): antes ele era a 3ª cópia da
 // regra de classificação. Agora só BUSCA e GRAVA; derivação e classificação
@@ -32,7 +34,8 @@ export const SNAPSHOT_FILE = path.join(ROOT, 'src', 'data', 'lgpd-allowlist.gene
 const DEFAULT_BASE = 'https://openrouter.ai/api/v1';
 
 /**
- * Busca os dois catálogos públicos e deriva o snapshot pelo núcleo único.
+ * Busca os catálogos públicos (chat + decisões) e a lista ZDR, e deriva o
+ * snapshot pelo núcleo único.
  * `fetchImpl` é injetável (testes usam transporte falso: zero rede).
  */
 export async function generateAllowlist({ baseUrl = DEFAULT_BASE, fetchImpl = fetch, now = new Date() } = {}) {
@@ -43,22 +46,34 @@ export async function generateAllowlist({ baseUrl = DEFAULT_BASE, fetchImpl = fe
     if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
     return res.json();
   };
-  const [models, zdr] = await Promise.all([getJson(`${base}/models`), getJson(`${base}/endpoints/zdr`)]);
+  const decisionsUrl = `${base}/models?output_modalities=decisions`;
+  const [models, decisions, zdr] = await Promise.all([
+    getJson(`${base}/models`),
+    getJson(decisionsUrl),
+    getJson(`${base}/endpoints/zdr`),
+  ]);
   return buildAllowlistSnapshot({
     models,
+    decisions,
     zdr,
     now,
-    fonte: `${base}/models + ${base}/endpoints/zdr (públicos)`,
+    fonte: `${base}/models + ${decisionsUrl} + ${base}/endpoints/zdr (públicos)`,
   });
 }
 
 /** Linhas do relatório (idade, contagens, por área) — o mesmo de `models allowlist --check`. */
 export function reportLines(snapshot, compliance, now = new Date()) {
   const r = allowlistReport({ ...compliance, allowlist: snapshot }, now);
+  const split =
+    typeof snapshot.total_modelos_chat === 'number'
+      ? ` (${snapshot.total_modelos_chat} chat + ${snapshot.total_modelos_decisao} decisões)`
+      : '';
   const out = [
     `${r.health.message}`,
-    `  catálogo: ${snapshot.total_modelos_catalogo} modelos · ${r.health.modelosComZdr} com endpoint ZDR · ` +
+    `  catálogo: ${snapshot.total_modelos_catalogo} modelos${split} · ${r.health.modelosComZdr} com endpoint ZDR · ` +
       `${r.health.endpoints} endpoints ZDR (${snapshot.endpoints_zdr_fora_do_catalogo} fora do catálogo)`,
+    `  modalidades: chat=${r.modalidades.chat.modelos} (com ZDR=${r.modalidades.chat.comZdr}) · ` +
+      `decisões=${r.modalidades.decisao.modelos} (com ZDR=${r.modalidades.decisao.comZdr})`,
     `  modelos com endpoint elegível na UE: ${r.modelosComEndpointUe}`,
   ];
   if (r.provedoresForaDoMapa.length) {
@@ -67,9 +82,12 @@ export function reportLines(snapshot, compliance, now = new Date()) {
     );
   }
   for (const [area, a] of Object.entries(r.porArea)) {
+    const chat = a.porModalidade.chat.permitidos + a.porModalidade.chat.com_ressalvas;
+    const decisao = a.porModalidade.decisao.permitidos + a.porModalidade.decisao.com_ressalvas;
     out.push(
       `  ${area.padEnd(22)} ${a.sensivel ? 'sensível ' : 'consultiva'}  permitidos=${a.permitidos}  ` +
-        `ressalvas=${a.com_ressalvas}  bloqueados=${a.bloqueados}  desconhecidos_liberados=${a.desconhecidos_liberados}`,
+        `ressalvas=${a.com_ressalvas}  bloqueados=${a.bloqueados}  desconhecidos_liberados=${a.desconhecidos_liberados}  ` +
+        `(chat=${chat} · decisões=${decisao})`,
     );
   }
   return out;

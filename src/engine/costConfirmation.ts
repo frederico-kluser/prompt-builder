@@ -122,21 +122,31 @@ function callsPerIteration(input: EstimateInput, a: CostEstimate['assumptions'])
   const judges = input.judgeModelIds.length;
   // Etapas EXECUTADAS (repeats clona cenários no compare); gabarito segue 1×/cenário.
   const exec = a.stages * a.repeats;
+  // F6: cenário com `expected` não chama juiz nem duelo LLM (ground-truth +
+  // oráculo). A fração não rotulada estima também a re-avaliação e o holdout
+  // (o recorte exato do minibatch/split não muda o teto por papel).
+  const labeled = Math.min(a.stages, Math.max(0, Math.floor(input.labeledStages ?? 0)));
+  const unlabeledBase = Math.max(0, a.stages - labeled);
+  const unlabeledFraction = a.stages > 0 ? unlabeledBase / a.stages : 0;
+  const execUnlabeled = unlabeledBase * a.repeats;
+  const refStages = Math.min(a.stages, Math.max(0, input.referenceStages ?? a.stages));
+  const duelUnlabeled = Math.max(0, refStages - Math.min(labeled, refStages)) * a.repeats;
   // IMPL-013: a re-avaliação limpa do treino executa 2 contestants × minibatch
   // (candidato + régua) — chamadas que o `usd` do papel JÁ paga em
   // `estimateRunCost`; sem contá-las aqui o driver mostrava chamadas a menos
   // do que o custo dele cobria (a contabilidade tem de fechar com a faixa).
   const reeval = input.mode === 'training' ? Math.max(0, Math.floor(a.reevalStages ?? 0)) : 0;
-  const reevalJudge = input.referenceJudging ? reeval * 2 : reeval * input.judgePasses;
+  const reevalUnlabeled = Math.round(reeval * unlabeledFraction);
+  const reevalJudge = input.referenceJudging ? reevalUnlabeled * 2 : reevalUnlabeled * input.judgePasses;
   return {
     datagen: a.datagenBatches,
     gabarito: input.referenceJudging ? a.stages : 0,
     rewriter: input.optimizerModelId ? (input.variantsPerIteration ?? 0) : 0,
     competitor: exec * input.contestantModelIds.length + reeval * 2,
     judge:
-      (input.referenceJudging ? exec * a.contestants * judges : exec * input.judgePasses * judges) +
+      (input.referenceJudging ? execUnlabeled * a.contestants * judges : execUnlabeled * input.judgePasses * judges) +
       reevalJudge * judges,
-    duel: input.referenceJudging ? exec * a.duelPairs * 2 : 0,
+    duel: input.referenceJudging ? duelUnlabeled * a.duelPairs * 2 : 0,
     agent: input.agentRuns ?? 0,
   };
 }
@@ -162,6 +172,12 @@ export function estimateLaunchCost(
   const iterations = est.assumptions.iterations;
   const porIter = callsPerIteration(input, est.assumptions);
   const judges = input.judgeModelIds.length;
+  // F6: o holdout também é ground-truth nos cenários rotulados (fração).
+  const labeled = Math.min(est.assumptions.stages, Math.max(0, Math.floor(input.labeledStages ?? 0)));
+  const holdoutUnlabeled =
+    est.assumptions.stages > 0
+      ? Math.round(holdoutStages * ((est.assumptions.stages - labeled) / est.assumptions.stages))
+      : 0;
 
   const drivers: CostDriver[] = [];
   for (const role of COST_ROLES) {
@@ -169,7 +185,7 @@ export function estimateLaunchCost(
     const usd = semHoldout.byRole[role] * iterations + holdoutUsd;
     let calls = porIter[role] * iterations;
     if (holdoutStages > 0 && role === 'competitor') calls += holdoutStages * 2;
-    if (holdoutStages > 0 && role === 'judge') calls += holdoutStages * 2 * judges;
+    if (holdoutStages > 0 && role === 'judge') calls += holdoutUnlabeled * 2 * judges;
     if (usd <= 0 && calls <= 0) continue;
     drivers.push({ role, label: COST_DRIVER_LABEL[role], usd, calls, share: 0 });
   }

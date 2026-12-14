@@ -197,6 +197,26 @@ export function emitRunEvent(out: Output, e: RunEvent, opts: NdjsonMapperOptions
         })),
       });
       break;
+    case 'block.started':
+      // F5 — só existe quando há mais de um bloco (com um bloco só o stream é
+      // exatamente o de `main`). Enxuto: índices, sem dados de etapa.
+      out.event('block.started', {
+        ...base,
+        blockIndex: e.blockIndex,
+        blockCount: e.blockCount,
+        stageIndices: e.stageIndices,
+      });
+      break;
+    case 'block.finished':
+      out.event('block.finished', {
+        ...base,
+        blockIndex: e.blockIndex,
+        blockCount: e.blockCount,
+        stageIndices: e.stageIndices,
+        action: e.action,
+        ...(e.drop?.length ? { drop: e.drop } : {}),
+      });
+      break;
     case 'stage.generating':
       out.event('stage.generating', { ...base, stageIndex: e.stageIndex });
       break;
@@ -345,6 +365,7 @@ export function emitRunEvent(out: Output, e: RunEvent, opts: NdjsonMapperOptions
       break;
     case 'run.finished': {
       const agentSummary = buildAgentSummary(e.record);
+      const skippedStages = e.record.stages.filter((s) => s.skipped === 'early-stop').length;
       out.event('run.finished', {
         ...base,
         status: e.record.status,
@@ -352,6 +373,11 @@ export function emitRunEvent(out: Output, e: RunEvent, opts: NdjsonMapperOptions
         // IMPL-017: spent/committed/pending (6 números, cabem no stream).
         ...(e.record.costLedger ? { costLedger: leanLedger(e.record.costLedger) } : {}),
         stages: e.record.stages.length,
+        ...(skippedStages > 0 ? { skippedStages } : {}),
+        ...(e.record.stoppedAfterBlock !== undefined ? { stoppedAfterBlock: e.record.stoppedAfterBlock } : {}),
+        ...(e.record.eliminatedContestants?.length
+          ? { eliminatedContestants: e.record.eliminatedContestants }
+          : {}),
         ...(agentSummary ? { agentSummary } : {}),
         ...(e.record.budgetExhausted ? { budgetExhausted: true } : {}),
         ...(e.record.stoppedAtPhase ? { stoppedAtPhase: e.record.stoppedAtPhase } : {}),
@@ -486,6 +512,15 @@ export function emitSessionEventNdjson(out: Output, e: SessionEvent): void {
       break;
     case 'iteration.started':
       out.event('iteration.started', { ...base, iteration: e.iteration, runId: e.runId });
+      break;
+    case 'iteration.look':
+      // E2 — parada pré-registrada do gate sequencial (enxuto: α_k, t, p, desfecho).
+      out.event('iteration.look', {
+        ...base,
+        iteration: e.iteration,
+        runId: e.runId,
+        ...e.look,
+      });
       break;
     case 'iteration.finished':
       out.event('iteration.finished', {

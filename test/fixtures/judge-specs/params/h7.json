@@ -1,0 +1,10 @@
+{
+  "project_state": {
+    "keep": [
+      "tarefa",
+      "rubrica",
+      "referencia",
+      "resposta_candidato"
+    ]
+  }
+}

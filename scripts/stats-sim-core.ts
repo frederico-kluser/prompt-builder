@@ -16,11 +16,23 @@
 // probabilidade q = 0,10/0,275 — como a marginal de toda resposta é 60/25/15
 // (E[1 − s] = 0,275), o efeito verdadeiro é EXATAMENTE +10 p.p.
 // As premissas de ruído não foram calibradas com dados reais (como na N1).
+//
+// F1 (ROADMAP §7): o regime NOVO (n até 1.600, K até 24, paradas e eliminação
+// de candidatos) vive em `src/engine/gateLab/` — gerador de sessão com
+// parâmetros explícitos, interface `GateDesign` (desenho `fixed-n` sobre o
+// código real), métricas por célula e a grade de referência §1. Este arquivo
+// importa as primitivas compartilhadas (hash FNV, Wilson, arredondamento) e
+// re-exporta o laboratório novo; a grade completa roda por `npm run gate:lab`.
+// O harness antigo continua aqui, inalterado, para os testes de regressão.
 
+import { fnv1a, round2, round4, wilsonUpper } from '../src/engine/gateLab/primitives.js';
 import { mulberry32 } from '../src/stats.js';
 import { judgeScoreFromVerdicts, pickWinner, type RankEntry } from '../src/rank.js';
 import type { MultiplicityMethod, Verdict } from '../src/types.js';
 import { pickReevalMinibatch, reevalDecision, shouldStopForPatience, TRAINING_PATIENCE } from '../src/engine/trainingPolicy.js';
+
+// F1 — o laboratório do gate em escala (regime novo) tem uma porta só.
+export * from '../src/engine/gateLab/index.js';
 
 /** Efeito verdadeiro de H1 (p.p.). */
 export const H1_EFFECT_PP = 10;
@@ -72,25 +84,11 @@ export interface CellResult extends CellSpec {
 /** Seed determinística por célula (independe da ordem/paralelismo de execução). */
 export function cellSeed(c: Pick<CellSpec, 'n' | 'K' | 'flip' | 'mode'>): number {
   const key = `${c.mode}|${c.n}|${c.K}|${c.flip}`;
-  let h = 2166136261;
-  for (let i = 0; i < key.length; i += 1) {
-    h ^= key.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
+  return fnv1a(key);
 }
 
-function wilsonUpper(x: number, n: number, z = 1.96): number {
-  if (n === 0) return 1;
-  const p = x / n;
-  const den = 1 + (z * z) / n;
-  const center = p + (z * z) / (2 * n);
-  const half = z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n));
-  return Math.min(1, (center + half) / den);
-}
-
-const r4 = (x: number): number => Number(x.toFixed(4));
-const r2 = (x: number): number => Number(x.toFixed(2));
+const r4 = round4;
+const r2 = round2;
 
 /** Roda UMA célula da grade com o `pickWinner` real. Determinística por `cellSeed`. */
 export function simulateCell(spec: CellSpec): CellResult {

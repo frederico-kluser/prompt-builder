@@ -12,7 +12,8 @@
 
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { getDataDir, loadRun, loadSession, ownerStateOf, saveRun, saveSession } from '../storage.js';
+import { getDataDir, loadRun, loadRunDetailed, loadSession, ownerStateOf, saveRun, saveSession } from '../storage.js';
+import { comparableRunRecord, exportableRunRecord, hasSidecarMarker } from '../engine/runSidecar.js';
 import { isValidRecordId, readFileInside } from '../pathSafety.js';
 import {
   autoPrune,
@@ -42,7 +43,7 @@ import { sessionRunIds } from './approval.js';
 import { findJevRecord } from '../jev/store.js';
 import { readJsonFile } from './context.js';
 import { CliError, EXIT, type Output } from './output.js';
-import type { SessionRecord } from '../types.js';
+import type { RunRecord, SessionRecord } from '../types.js';
 
 type RecordKind = 'run' | 'session';
 
@@ -233,6 +234,32 @@ async function lerCru(kind: RecordKind, id: string): Promise<Record<string, unkn
   }
 }
 
+/**
+ * D3 — record pronto para EXPORTAR em exchange@1: run pequena sai VERBATIM
+ * como antes; run grande (sidecar) sai com os textos REIDRATADOS e sem o
+ * marcador/specIndex — o pacote fica autocontido. Sidecar ausente/corrompido
+ * falha com `run.responses_missing` (nunca exporta parcial sem os textos).
+ */
+async function lerParaExportar(kind: RecordKind, id: string): Promise<Record<string, unknown> | null> {
+  const cru = await lerCru(kind, id);
+  if (!cru) return null;
+  if (kind !== 'run' || !hasSidecarMarker(cru)) return cru;
+  const det = await loadRunDetailed(id);
+  if (!det.record) return null;
+  if (det.responses.state === 'missing' || det.responses.state === 'corrupt') {
+    throw new CliError(
+      `A run "${id}" tem sidecar de respostas ausente/corrompido: ${det.responses.message ?? 'sem os textos'}.`,
+      EXIT.ERROR,
+      { id, responses: det.responses },
+      {
+        code: 'run.responses_missing',
+        hint: 'Restaure `runs/<id>.responses.ndjson` (ou o data-dir de origem) para exportar o record com os textos.',
+      },
+    );
+  }
+  return exportableRunRecord(det.record) as unknown as Record<string, unknown>;
+}
+
 /** Grava o pacote como o `library export` (dir, `.json` único ou stdout). */
 async function entregarPacote(
   out: Output,
@@ -265,7 +292,7 @@ const produtor = (): string => `prompt-builder-cli@${pkgVersion()}`;
 
 /** `runs export <id> --format exchange [-o <dir|arq.json>]`: a run VERBATIM. */
 export async function runsExportExchange(out: Output, id: string, destino: string | undefined): Promise<number> {
-  const cru = await lerCru('run', id);
+  const cru = await lerParaExportar('run', id);
   if (!cru) throw new CliError(`Run "${id}" não encontrada no diretório de dados.`, EXIT.USAGE);
   if (cru.status === 'running') out.warn(`a run ${id} ainda está rodando: o pacote leva o parcial gravado até agora.`);
   // `importedAt` é metadado local (TTL deste data-dir): o pacote leva o record
@@ -286,7 +313,7 @@ export async function sessionsExportExchange(out: Output, id: string, destino: s
   const runs: Record<string, unknown>[] = [];
   const faltando: string[] = [];
   for (const rid of runIdsOfSession(cru as unknown as SessionRecord)) {
-    const r = await lerCru('run', rid);
+    const r = await lerParaExportar('run', rid);
     if (r) runs.push(semImportedAt(r));
     else faltando.push(rid);
   }
@@ -349,6 +376,11 @@ function problemaDeForma(kind: RecordKind, r: unknown): string | null {
   if (typeof o.startedAt !== 'string') return 'startedAt ausente';
   if (!o.config || typeof o.config !== 'object') return 'config ausente';
   if (kind === 'run' && (!Array.isArray(o.stages) || !Array.isArray(o.contestants))) return 'stages/contestants ausentes';
+  // D3 — o marcador de sidecar não viaja em pacote: os textos têm de estar
+  // embutidos (exporte com `runs export`, que reidrata do sidecar).
+  if (kind === 'run' && hasSidecarMarker(o as { responsesSidecar?: unknown })) {
+    return 'record com sidecar de respostas (responsesSidecar) mas sem os textos — exporte com `runs export` (o artefato embute os textos)';
+  }
   if (kind === 'session' && (!Array.isArray(o.runIds) || !Array.isArray(o.bestPromptByIteration))) {
     return 'runIds/bestPromptByIteration ausentes';
   }
@@ -394,9 +426,22 @@ export async function importRecords(
   for (const e of entradas) {
     const id = String(e.record.id);
     const atual = await lerCru(e.kind, id);
-    // `importedAt` é metadado DESTE data-dir (carimbado abaixo): fica fora da
-    // comparação — reimportar o mesmo pacote segue idempotente.
-    const acao = !atual ? 'novo' : contentHash(semImportedAt(atual)) === contentHash(semImportedAt(e.record)) ? 'identico' : 'conflito';
+    let acao: 'novo' | 'identico' | 'conflito';
+    if (!atual) {
+      acao = 'novo';
+    } else if (e.kind === 'run' && hasSidecarMarker(atual)) {
+      // D3 — run grande gravada com sidecar: compara o conteúdo LÓGICO
+      // (reidratado, sem marcador/hashes/specIndex) com o pacote; reimportar o
+      // mesmo pacote segue idempotente e conteúdo diferente é conflito.
+      const det = await loadRunDetailed(id);
+      const atualLogico = det.record ? comparableRunRecord(det.record) : null;
+      const novoLogico = comparableRunRecord(e.record as unknown as RunRecord);
+      acao = atualLogico && contentHash(atualLogico) === contentHash(novoLogico) ? 'identico' : 'conflito';
+    } else {
+      // `importedAt` é metadado DESTE data-dir (carimbado abaixo): fica fora da
+      // comparação — reimportar o mesmo pacote segue idempotente.
+      acao = contentHash(semImportedAt(atual)) === contentHash(semImportedAt(e.record)) ? 'identico' : 'conflito';
+    }
     plano.push({ ...e, acao });
   }
   const conflitos = plano.filter((p) => p.acao === 'conflito');

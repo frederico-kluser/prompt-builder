@@ -73,6 +73,65 @@ const cenarios = [
   },
 ];
 
+/**
+ * J3 — definição versionada do juiz (`judge-spec@1`) direto no arquivo.
+ * O objeto inline é o que a SPA/API aceitam (o `{ path }` só o CLI lê).
+ */
+const SPEC_JUIZ_FIXTURE = {
+  format: 'judge-spec@1',
+  id: 'fixture-spec@1',
+  contractText: 'Escala de veredito: resolve, parcial ou nao.',
+  stateView: {
+    fields: [
+      { from: 'tarefa', as: 'tarefa' },
+      { from: 'contexto', as: 'contexto' },
+      { from: 'rubrica', as: 'rubrica' },
+      { from: 'referencia', as: 'referencia' },
+      { from: 'resposta_candidato', as: 'resposta_candidato', untrusted: true },
+    ],
+  },
+  verdict: {
+    form: 'choice-keymap',
+    questions: [
+      {
+        id: 'verdict',
+        type: 'choice',
+        instructions: '{{contract}} Decida o veredito da resposta.',
+        criteria: {
+          atende: { what: 'Atende plenamente.' },
+          em_parte: { what: 'Atende em parte.' },
+          nao_atende: { what: 'Não atende.' },
+        },
+        keyMap: { atende: 'resolve', em_parte: 'parcial', nao_atende: 'nao' },
+      },
+    ],
+  },
+  criteria: {
+    enabled: true,
+    max: 6,
+    qidPrefix: 'criterio_',
+    instructions: 'Critério {{i}}: "{{item}}" foi atendido?',
+    labels: { true: 'Sim.', false: 'Não.' },
+  },
+  duel: {
+    question: {
+      id: 'vencedor',
+      type: 'choice',
+      instructions: 'Qual resposta é melhor?',
+      criteria: { a: 'A.', b: 'B.', empate: 'Empate.' },
+      keyMap: { a: 'A', b: 'B', empate: 'tie' },
+    },
+    stateView: {
+      fields: [
+        { from: 'tarefa', as: 'tarefa' },
+        { from: 'contexto', as: 'contexto' },
+        { from: 'resposta_a', as: 'resposta_a', untrusted: true },
+        { from: 'resposta_b', as: 'resposta_b', untrusted: true },
+      ],
+    },
+  },
+} as const;
+
 const comum = {
   format: 'arena-config@1',
   theme: 'Preparo para exames',
@@ -81,6 +140,10 @@ const comum = {
   languages: ['pt-BR', 'en'],
   stages: 7,
   scenarios: cenarios,
+  // D2/W1: teto de cenários ancorados (só-JSON aplicado; round-trip). Com a
+  // lista inline de 2 cenários o plano segue sintético (7) — o campo só é
+  // exigido/emitido para lista ancorada acima de 50.
+  sampling: { maxScenarios: 300 },
   duels: false,
   finalists: 5,
   judging: {
@@ -88,7 +151,13 @@ const comum = {
     passes: 2,
     // Juiz de decisão (motor + config do modelo de decisão/bandas).
     engine: 'decision' as const,
-    decision: { model: 'liquid/d1.2', autoBand: 0.85, hitlBand: 0.45, rubricQuestions: false },
+    decision: {
+      model: 'liquid/d1.2',
+      autoBand: 0.85,
+      hitlBand: 0.45,
+      rubricQuestions: false,
+      spec: SPEC_JUIZ_FIXTURE,
+    },
   },
   limits: { maxOutputTokens: 900, timeoutMs: 45000, concurrency: 4 },
   compliance: { area: 'saude', includeRessalvas: false },
@@ -123,6 +192,26 @@ const FIXTURES: Record<string, Record<string, unknown>> = {
       ],
     },
     effort: { judge: 'minimal' },
+  },
+  // D2/W1 — referência à biblioteca (`scenarios.from: 'library'`): a SPA não a
+  // resolve; o estado guarda a referência (round-trip) para o formulário
+  // recomendar o terminal com o MESMO config exportado.
+  biblioteca: {
+    ...comum,
+    mode: 'compare',
+    stages: 300,
+    scenarios: {
+      from: 'library',
+      profile: 'atendimento',
+      ids: ['c1', 'c2'],
+      sample: { size: 300, stratifyBy: 'dimensionTags', seed: 7 },
+    },
+    models: {
+      datagen: 'gen/a',
+      judges: ['judge/a'],
+      reference: 'ref/a',
+      competitors: ['comp/a', 'comp/b'],
+    },
   },
   variation: {
     ...comum,
@@ -334,6 +423,21 @@ describe('IMPL-045 (c) — round-trip export→import preserva todos os campos a
     expect(segundo.reflection).toBeUndefined();
     expect(segundo.paretoPool).toBeUndefined();
     expect(segundo.refJudgingChoice).toBeNull();
+    // D2/W1: os campos da biblioteca e o teto de cenários também não vazam.
+    const comBiblioteca = importar(FIXTURES.biblioteca).state;
+    expect(comBiblioteca.library?.profile).toBe('atendimento');
+    const semBiblioteca = {
+      ...FIXTURES.training,
+      scenarios: undefined,
+      sampling: undefined,
+    };
+    const depois = applyArenaConfigToForm(
+      comBiblioteca,
+      parse(JSON.parse(JSON.stringify(semBiblioteca))),
+      { now: NOW },
+    ).state;
+    expect(depois.library).toBeUndefined();
+    expect(depois.samplingMaxScenarios).toBeUndefined();
   });
 });
 
@@ -363,11 +467,17 @@ describe('IMPL-045 (b) — import com campo não aplicável avisa NOMEANDO o cam
     expect(jsonOnlyRunPatch(state).repeats).toBeUndefined();
   });
 
-  it('scenarios da biblioteca (só CLI) → UM aviso nomeando scenarios.from', () => {
-    const { warnings } = importar({ ...FIXTURES.training, scenarios: { from: 'library', profile: 'clinica', ids: ['a'] } });
-    expect(warnings.filter((w) => w.path.startsWith('scenarios'))).toEqual([
-      expect.objectContaining({ path: 'scenarios.from' }),
-    ]);
+  it('scenarios da biblioteca: estado guarda a referência (W1), o export a devolve e não há aviso de ignorado', () => {
+    const cfg = {
+      ...FIXTURES.training,
+      scenarios: { from: 'library', profile: 'clinica', ids: ['a'] },
+      sampling: undefined,
+    };
+    const { state, warnings } = importar(cfg);
+    expect(warnings.filter((w) => w.path.startsWith('scenarios'))).toEqual([]);
+    expect(state.library).toMatchObject({ from: 'library', profile: 'clinica', ids: ['a'] });
+    const { reread } = exportarEReler(state);
+    expect(reread.scenarios).toEqual({ from: 'library', profile: 'clinica', ids: ['a'] });
   });
 
   it('chave desconhecida (typo) que o zod descartaria calado → aviso nomeando o caminho', () => {

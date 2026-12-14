@@ -89,6 +89,28 @@ const CLASSIFICACAO: Record<string, 'shim' | 'mirror' | 'web-only'> = {
   // ocorrência, replay, política de retomada) em src/engine/callJournal.ts; o
   // shim do web acrescenta só o adaptador IndexedDB (o do Node é src/storage.ts).
   callJournal: 'shim',
+  // F2: reserva de nomes do contrato de configuração v2 (campos/flags que
+  // recusam com `config.feature_pending` até a task dona liberar) — puro em
+  // src/engine/featureGate.ts.
+  featureGate: 'shim',
+  // F5: costura pura do orquestrador em blocos (plano, evidência, stop/drop e
+  // retomada) — fonte única em src/engine/blockPolicy.ts.
+  blockPolicy: 'shim',
+  // J3: definição versionada do juiz (`judge-spec@1`) — builtin@1, validação,
+  // hash e derivação do veredito, fonte única em src/engine/judgeSpec/.
+  judgeSpec: 'shim',
+  // J6: júri de modelos de decisão — contrato do painel/agregação, filtro LGPD
+  // dos membros, perfis de limite de perguntas e `aggregateJury`, fonte única
+  // em src/engine/judgeJury.ts.
+  judgeJury: 'shim',
+  // F4: costuras do treinador (tipos, registro de fontes/políticas, visão de
+  // seleção/gate, fonte `techniques` e política `fixed-n`) — fonte única em
+  // src/engine/training/; o web re-exporta o barrel.
+  training: 'shim',
+  // D3: sidecar de runs grandes (formato `run-responses@1`, strip/reidratação,
+  // hashes e validação) — fonte única em src/engine/runSidecar.ts; os seams de
+  // armazenamento (arquivo/IndexedDB) ficam nos mirrors de storage.
+  runSidecar: 'shim',
   // Pares mantidos à mão (seams diferentes). Ao mudar UM lado, mude o outro.
   configFile: 'mirror',
   duels: 'mirror', // a MATEMÁTICA é compartilhada via src/engine/duelCore.ts (src lê dossiê de agente do disco)
@@ -122,6 +144,12 @@ const CANONICO_EM: Record<string, string> = {
   jev: 'engine/jev/index',
   vision: 'engine/vision/index',
   callJournal: 'engine/callJournal',
+  featureGate: 'engine/featureGate',
+  blockPolicy: 'engine/blockPolicy',
+  judgeSpec: 'engine/judgeSpec/index',
+  judgeJury: 'engine/judgeJury',
+  training: 'engine/training/index',
+  runSidecar: 'engine/runSidecar',
 };
 
 /**

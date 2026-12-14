@@ -60,14 +60,19 @@ import { CostConfirmDialog } from '../components/CostConfirmDialog';
 import { KeySetup } from '../components/KeySetup';
 import { AreaRow, LinkButton, NumRow, SwitchRow, TextRow, TxtNumRow } from '../components/formRows';
 import { GuidedSetup, SECTION_STEP, type GuidedStep } from '../components/GuidedSetup';
+import { TerminalRecommendation } from '../components/TerminalRecommendation';
+import type { ArenaConfigLibraryRef } from '../engine/configFile';
 import {
+  STAGES_MAX,
   clampStages,
   defaultReferenceFor,
   effortOfTuning,
   reasoningFromTuning,
   referenceProblemTexts,
+  stageFormPlan,
   stagesProblem,
 } from '../newRunRules';
+import { stageCountMessage } from '../../../src/engine/stageCount.js';
 import {
   AREA_LIVRE,
   allowlistNotice,
@@ -279,6 +284,11 @@ export function NewRun() {
   // Cenários prontos: pacote importado (seed do datagen) OU etapas cruas (array
   // JSON), que substituem o gerador por completo.
   const [pack, setPack] = useState<ScenarioPack | null>(INIT.pack);
+  // D2/W1 — biblioteca (`scenarios.from: 'library'`): a SPA não a resolve; o
+  // estado guarda a referência para o export e para a recomendação do terminal.
+  // `samplingMaxScenarios` = `sampling.maxScenarios` no round-trip do arquivo.
+  const [library, setLibrary] = useState<ArenaConfigLibraryRef | undefined>(INIT.library);
+  const [samplingMaxScenarios, setSamplingMaxScenarios] = useState<number | undefined>(INIT.samplingMaxScenarios);
   // Campos SÓ-JSON (IMPL-045): sem controle na tela, chegam pelo arena-config
   // importado e vão para o RunConfig (`jsonOnlyRunPatch`). A lista visível com o
   // valor ativo de cada um fica em Avançado › "Só pelo arquivo JSON".
@@ -540,13 +550,39 @@ export function NewRun() {
   const importedList: StageSpec[] = rawStages ?? pack?.scenarios ?? [];
   const importedCount = rawStages ? rawStages.length : seedCount;
   const importedRefs = importedList.filter((s) => s.reference?.trim()).length;
-  // Nº de cenários efetivo (inteiro 1–50): o input aceita qualquer coisa na
-  // digitação — o clamp mora AQUI, uma vez, e envio/estimativa/textos leem ele.
-  const stagesNum = clampStages(stages);
+  // D2/W1 — teto por origem, âncora e limite da aba pela FONTE ÚNICA do motor
+  // (`stageFormPlan` lê src/engine/stageCount.ts): sintético (datagen) para em
+  // 50; lista/pacote ancorado aceita >50 (até 5.000); biblioteca só no terminal;
+  // acima de `SPA_STAGE_COUNT_MAX` (200, medido) recomenda o terminal.
+  const stagePlan = stageFormPlan({
+    mode,
+    stages,
+    imported: importedList,
+    importedFixed: !!rawStages,
+    library: library ?? null,
+    samplingMaxScenarios,
+    budgetUsd: budgetNum,
+  });
+  // Nº de cenários efetivo: o campo aceita qualquer coisa na digitação — o
+  // clamp mora AQUI, uma vez, e envio/estimativa/textos leem ele. Com cenário
+  // ancorado/importado o teto é o absoluto da D2 (5.000), não 50.
+  const stagesNum = clampStages(stages, { anchored: stagePlan.anchoredField });
   // O orchestrator só gera o que falta p/ `stages`; garante etapas >= seed.
-  const plannedStages = rawStages ? rawStages.length : Math.max(stagesNum, seedCount);
+  // Biblioteca: o total é o que a D2 planeja (stages × sample.size × maxScenarios).
+  const plannedStages = rawStages
+    ? rawStages.length
+    : library
+      ? Math.max(stagesNum, stagePlan.planned)
+      : Math.max(stagesNum, seedCount);
   // Só chama o gerador quando ainda faltam cenários para completar `stages`.
-  const precisaGerar = !rawStages && plannedStages > seedCount;
+  // Biblioteca não chama datagen: quem resolve a seleção é o CLI.
+  const precisaGerar = !rawStages && !library && plannedStages > seedCount;
+  // Pendência do campo "Quantos" (vazia com etapas cruas/biblioteca) e issues
+  // da fonte única D2 (âncora, maxScenarios, absoluto, teto sintético).
+  const cenariosProblem = rawStages ? null : stagesProblem(stages, { anchored: stagePlan.anchoredField });
+  const stageIssuesText =
+    cenariosProblem ?? (stagePlan.issues.length ? stageCountMessage(stagePlan.issues) : null);
+  const terminalReady = stagePlan.issues.length === 0 ? stagePlan.terminal : null;
   // Finais (duelos) só existem em etapa COM gabarito — gerado (julgamento por
   // referência) ou importado no cenário. Sem nenhum, o duelo nunca roda
   // (web-live#10): a tela não pode prometê-lo nem oferecer controle que não age.
@@ -612,7 +648,7 @@ export function NewRun() {
       feedbackDriven, duelsOn, finalists, twoPassJudge, judgeEngine, decisionJudge,
       maxOutputTokens, timeoutMs, concurrency,
       complianceArea, includeRessalvas, piiMode, refJudgingChoice, promptContracts, promptGroup, promptId,
-      repeats, reflection, paretoPool,
+      repeats, reflection, paretoPool, samplingMaxScenarios, library,
     };
   }
 
@@ -663,6 +699,8 @@ export function NewRun() {
     setRepeats(f.repeats);
     setReflection(f.reflection);
     setParetoPool(f.paretoPool);
+    setSamplingMaxScenarios(f.samplingMaxScenarios);
+    setLibrary(f.library);
   }
 
   // Aplica uma configuração importada (arena-config@1) no estado da tela. A
@@ -724,15 +762,24 @@ export function NewRun() {
       return;
     }
     if (res.data.kind === 'pack') {
+      const packData = res.data.pack;
+      setLibrary(undefined);
+      setSamplingMaxScenarios(undefined);
       setCustomStages(null);
-      setPack(res.data.pack);
-      setTheme(res.data.pack.theme);
-      if (res.data.pack.prompt.text.trim()) {
-        setBasePrompt(res.data.pack.prompt.text);
+      setPack(packData);
+      // W1: pacote com mais cenários que o total da tela passa a fixar o total
+      // dele (ex.: `library export --format pack` com 300 itens ancorados) —
+      // o campo "Quantos" reflete o que a run vai usar, não o default 5.
+      setStages((atual) => Math.max(atual, packData.scenarios.length));
+      setTheme(packData.theme);
+      if (packData.prompt.text.trim()) {
+        setBasePrompt(packData.prompt.text);
         setPromptImported(true);
       }
       return;
     }
+    setLibrary(undefined);
+    setSamplingMaxScenarios(undefined);
     setPack(null);
     setCustomStages(res.data.stages);
   }
@@ -805,9 +852,25 @@ export function NewRun() {
     })) {
       out.push({ section: 'avancado', step: 'participantes', text });
     }
-    // Cenários: só quando o campo aparece (com etapas cruas, `stages` nem vale).
-    const cenarios = rawStages ? null : stagesProblem(stages);
-    if (cenarios) out.push({ section: 'avancado', text: cenarios });
+    // Cenários (D2/W1): o teto por origem/âncora e o limite da aba vêm da
+    // fonte única (`stageFormPlan`). Ordem: campo inválido/acima do teto
+    // sintético (ex.: datagen pedindo 60) → recusas D2 (âncora, maxScenarios,
+    // absoluto) → recomendação do terminal (acima do limite da aba ou
+    // biblioteca) → poder do gate do treino.
+    if (cenariosProblem) out.push({ section: 'avancado', text: cenariosProblem });
+    else if (stagePlan.issues.length > 0) {
+      out.push({
+        section: rawStages || library ? 'cenarios' : 'avancado',
+        ...(rawStages ? { onlyComplete: true } : {}),
+        ...(library ? { step: 'limites' as const } : {}),
+        text: stageCountMessage(stagePlan.issues),
+      });
+    } else if (terminalReady) {
+      // Acima do limite da aba (ou biblioteca): o formulário ACEITA o config e
+      // recomenda o terminal; a recomendação (com o comando) fica na seção
+      // Cenários / passo Limites, e o botão de Iniciar fica pendente.
+      out.push({ section: 'cenarios', step: 'limites', text: terminalReady.message });
+    }
     // web-live#5: treino que MATEMATICAMENTE não promove nada (menor p possível
     // > α) não sai — é sessão paga sem resultado possível. O campo que resolve é
     // o nº de cenários (Avançado na completa, "Limites" no guiado); com etapas
@@ -937,6 +1000,9 @@ export function NewRun() {
       timeoutMs: Math.max(1000, Math.min(300000, Math.round(timeoutMs))),
       maxOutputTokens: maxTokensNum,
       ...(rawStages ? { customStages: rawStages } : {}),
+      // D2/W1: teto de cenários ancorados (o mesmo que vai no config exportado;
+      // o motor do navegador não exige, mas o RunConfig fica reimportável no CLI).
+      ...(stagePlan.maxScenarios !== undefined ? { sampling: { maxScenarios: stagePlan.maxScenarios } } : {}),
       ...(isLivre ? {} : { compliance: { area: complianceArea, includeRessalvas } }),
       ...(piiMode === 'synthetic' ? { piiMode } : {}),
       ...(scenarioBrief.trim() ? { scenarioBrief: scenarioBrief.trim() } : {}),
@@ -963,6 +1029,9 @@ export function NewRun() {
               ...(decisionJudge.autoBand !== undefined ? { autoBand: decisionJudge.autoBand } : {}),
               ...(decisionJudge.hitlBand !== undefined ? { hitlBand: decisionJudge.hitlBand } : {}),
               ...(decisionJudge.rubricQuestions !== undefined ? { rubricQuestions: decisionJudge.rubricQuestions } : {}),
+              // J3: definição versionada inline (objeto judge-spec@1) segue na
+              // run da aba; o motor do navegador é o MESMO (shim base-url).
+              ...(decisionJudge.spec !== undefined ? { spec: decisionJudge.spec } : {}),
             },
           }
         : {}),
@@ -1374,6 +1443,9 @@ export function NewRun() {
             importedRefs={importedRefs}
             importedFixed={!!rawStages}
             precisaGerar={precisaGerar}
+            library={library ? { profile: library.profile, count: stagePlan.planned } : null}
+            terminal={terminalReady}
+            onExportConfig={handleExport}
             referenceJudging={referenceJudging}
             trainingPower={trainingPower}
             budget={budget}
@@ -1410,12 +1482,25 @@ export function NewRun() {
             title="Cenários"
             pending={pendenciaEm('cenarios')}
             status={
-              importedCount > 0
-                ? `${importedCount} importados${precisaGerar ? ` · +${plannedStages - seedCount} a gerar` : ''}`
-                : `${plannedStages} a gerar`
+              library
+                ? `${stagePlan.planned} da biblioteca`
+                : importedCount > 0
+                  ? `${importedCount} importados${precisaGerar ? ` · +${plannedStages - seedCount} a gerar` : ''}`
+                  : `${plannedStages} a gerar`
             }
           >
-                {importedCount > 0 ? (
+                {library ? (
+                  <>
+                    <SettingRow wide>
+                      <ImportedLine
+                        text={`biblioteca "${library.profile}"${library.sample?.size ? ` · amostra de ${library.sample.size}` : ''} · ${stagePlan.planned} cenários ancorados (resolvidos no terminal)`}
+                        action="remover"
+                        onAction={() => setLibrary(undefined)}
+                      />
+                    </SettingRow>
+                    <AreaRow label="Tema" value={theme} onChange={setTheme} />
+                  </>
+                ) : importedCount > 0 ? (
                   <>
                     <SettingRow wide>
                       <ImportedLine
@@ -1477,6 +1562,16 @@ export function NewRun() {
                       />
                     </SettingRow>
                   </>
+                )}
+                {(rawStages || library) && stagePlan.issues.length > 0 && (
+                  <SettingRow wide>
+                    <Banner tone="warn">{stageCountMessage(stagePlan.issues)}</Banner>
+                  </SettingRow>
+                )}
+                {terminalReady && (
+                  <SettingRow wide>
+                    <TerminalRecommendation recommendation={terminalReady} onExport={handleExport} />
+                  </SettingRow>
                 )}
           </SettingGroup>
 
@@ -1746,23 +1841,36 @@ export function NewRun() {
             {/* Volume de cenários + geração do prompt base: opcionais, mas com
                 valor sempre à vista quando o Avançado abre. */}
             <SettingGroup title="Cenários e prompts">
-              {!rawStages && (
+              {!rawStages && !library && (
                 <NumRow
                   label="Quantos"
                   value={stages}
                   onChange={setStages}
                   min={1}
-                  max={50}
+                  max={stagePlan.fieldMax}
                   sub={
-                    importedCount > 0
+                    (importedCount > 0
                       ? precisaGerar
                         ? `Serão gerados mais ${plannedStages - seedCount} para completar ${plannedStages}.`
                         : `Os ${seedCount} cenários do arquivo já cobrem o total — nada a gerar.`
                       : mode === 'training'
                         ? `Quantos cenários o gerador cria. No treino, poucos cenários impedem a promoção (teste de significância): o padrão é ${TRAINING_DEFAULT_STAGES}.`
-                        : 'Quantos cenários o gerador cria para a run.'
+                        : 'Quantos cenários o gerador cria para a run.') +
+                    (stagePlan.anchoredField && !terminalReady && stagePlan.issues.length === 0
+                      ? ` Cenário ancorado: o total pode passar de ${STAGES_MAX} até ${stagePlan.fieldMax}.`
+                      : '') +
+                    (terminalReady
+                      ? ` Acima de ${terminalReady.limit} cenários, só o terminal roda este config — veja a recomendação em Cenários.`
+                      : '')
                   }
                 />
+              )}
+              {/* D2/W1: issues do teto por origem/âncora (ex.: datagen pedindo 60
+                  → teto sintético de 50; lista acima de sampling.maxScenarios). */}
+              {!rawStages && !library && stageIssuesText && (
+                <SettingRow wide>
+                  <Banner tone="warn">{stageIssuesText}</Banner>
+                </SettingRow>
               )}
               {/* web-live#5: poder do gate de promoção — aviso ao lado do campo
                   que o resolve (o bloqueante também vira pendência). */}

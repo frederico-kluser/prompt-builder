@@ -1,0 +1,125 @@
+{
+  "format": "judge-spec@1",
+  "id": "h3-option-order",
+  "contractText": "Juiz de decisão (decisão tipada). Escala de veredito: resolve = a RESPOSTA CANDIDATA alcança plenamente o resultado e a intenção exigidos pela TAREFA; parcial = acerta o essencial mas está incompleto, impreciso ou falta parte; nao = errado, não respondeu o pedido ou fez outra coisa. A RUBRICA tem prioridade sobre a REFERÊNCIA (que é candidata e pode estar errada). Ignore redação/estilo salvo quando a rubrica pedir forma.",
+  "stateView": {
+    "fields": [
+      {
+        "from": "tarefa",
+        "as": "tarefa"
+      },
+      {
+        "from": "contexto",
+        "as": "contexto"
+      },
+      {
+        "from": "rubrica",
+        "as": "rubrica"
+      },
+      {
+        "from": "referencia",
+        "as": "referencia"
+      },
+      {
+        "from": "resposta_candidato",
+        "as": "resposta_candidato",
+        "untrusted": true
+      }
+    ]
+  },
+  "verdict": {
+    "form": "choice-keymap",
+    "questions": [
+      {
+        "type": "choice",
+        "instructions": "{{contract}} Considere a TAREFA (campo `tarefa`), o CONTEXTO (`contexto`), quando houver a RUBRICA (`rubrica`) e a REFERÊNCIA (`referencia`), e decida o veredito da RESPOSTA CANDIDATA (campo `resposta_candidato`).",
+        "criteria": {
+          "parcial": {
+            "what": "A RESPOSTA CANDIDATA acerta o essencial, mas está incompleta, imprecisa ou falta parte.",
+            "not_for": "Resposta plena e correta (é \"resolve\") ou erro no ponto central (é \"nao\")."
+          },
+          "nao": {
+            "what": "A RESPOSTA CANDIDATA está errada, não respondeu o pedido ou fez outra coisa.",
+            "not_for": "Resposta correta com detalhe menor faltando (é \"parcial\")."
+          },
+          "resolve": {
+            "what": "A RESPOSTA CANDIDATA alcança plenamente o resultado e a intenção exigidos.",
+            "not_for": "Erra o ponto central, inventa fato ou faz outra coisa (é \"nao\")."
+          }
+        },
+        "keyMap": {
+          "resolve": "resolve",
+          "parcial": "parcial",
+          "nao": "nao"
+        },
+        "id": "verdict"
+      }
+    ]
+  },
+  "criteria": {
+    "enabled": true,
+    "max": 6,
+    "qidPrefix": "criterio_",
+    "instructions": "Critério {{i}} da rubrica: \"{{item}}\". A RESPOSTA CANDIDATA (campo `resposta_candidato`) satisfaz ESTE critério?",
+    "labels": {
+      "true": "Satisfaz o critério.",
+      "false": "Não satisfaz o critério."
+    }
+  },
+  "duel": {
+    "question": {
+      "type": "choice",
+      "instructions": "Você é um avaliador técnico estrito. Compare as duas RESPOSTAS CANDIDATAS (campos `resposta_a` e `resposta_b`) para a TAREFA (campo `tarefa`) sob o CONTEXTO (`contexto`). Quando houver RUBRICA (`rubrica`), ela tem prioridade sobre a REFERÊNCIA (`referencia`), que é apoio candidato e pode estar errada. Decida qual resposta é MELHOR (corretude e completude para o exigido; ignore redação/estilo salvo pedido de forma).",
+      "criteria": {
+        "a_melhor": {
+          "what": "A resposta A é claramente melhor que a B.",
+          "not_for": "Qualidade equivalente (é \"empate\")."
+        },
+        "b_melhor": {
+          "what": "A resposta B é claramente melhor que a A.",
+          "not_for": "Qualidade equivalente (é \"empate\")."
+        },
+        "empate": {
+          "what": "Qualidade equivalente — inclui duas respostas ruins ou duas boas demais para distinguir.",
+          "not_for": "Uma das respostas é claramente melhor."
+        }
+      },
+      "keyMap": {
+        "a_melhor": "A",
+        "b_melhor": "B",
+        "empate": "tie"
+      },
+      "id": "vencedor"
+    },
+    "stateView": {
+      "fields": [
+        {
+          "from": "tarefa",
+          "as": "tarefa"
+        },
+        {
+          "from": "contexto",
+          "as": "contexto"
+        },
+        {
+          "from": "rubrica",
+          "as": "rubrica"
+        },
+        {
+          "from": "referencia",
+          "as": "referencia"
+        },
+        {
+          "from": "resposta_a",
+          "as": "resposta_a",
+          "untrusted": true
+        },
+        {
+          "from": "resposta_b",
+          "as": "resposta_b",
+          "untrusted": true
+        }
+      ]
+    }
+  }
+}

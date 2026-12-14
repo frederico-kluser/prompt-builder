@@ -107,6 +107,15 @@ export function normalizeRunRecord(raw: any): RunRecord {
   return {
     ...raw,
     ...(standings ? { standings } : {}),
+    // F5: campos de bloco/parada/eliminação sobrevivem à releitura (o `...raw`
+    // já os espalha; reafirmamos só os tipos válidos para não depender do
+    // spread). `standings[].eliminated/stagesRun` também vêm no `...raw`.
+    ...(typeof raw?.stoppedAfterBlock === 'number' && Number.isInteger(raw.stoppedAfterBlock)
+      ? { stoppedAfterBlock: raw.stoppedAfterBlock }
+      : {}),
+    ...(Array.isArray(raw?.eliminatedContestants)
+      ? { eliminatedContestants: raw.eliminatedContestants.filter((id: unknown) => typeof id === 'string') }
+      : {}),
     id: raw.id,
     status: raw.status,
     config,
@@ -196,8 +205,25 @@ function normalizeStage(raw: any): StageRecord {
   judge = migrateLegacyJudgeResult(judge);
   const referenceJudge = migrateLegacyJudgeResult(raw?.referenceJudge);
 
+  // F5 — etapa não executada por `stop` (`skipped: 'early-stop'`) e células
+  // não executadas por `drop` (`skippedContestants[id]: 'eliminated'`). O
+  // `...raw` abaixo já preserva; explicitamos a forma canônica.
+  const skipped = raw?.skipped === 'early-stop' ? { skipped: 'early-stop' as const } : {};
+  const skippedContestants =
+    raw?.skippedContestants && typeof raw.skippedContestants === 'object'
+      ? {
+          skippedContestants: Object.fromEntries(
+            Object.entries(raw.skippedContestants as Record<string, unknown>).filter(
+              ([, v]) => v === 'eliminated',
+            ),
+          ) as Record<string, 'eliminated'>,
+        }
+      : {};
+
   return {
     ...raw,
+    ...skipped,
+    ...skippedContestants,
     responses,
     judge,
     ...(referenceJudge ? { referenceJudge } : {}),

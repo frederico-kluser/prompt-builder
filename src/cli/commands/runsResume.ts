@@ -19,7 +19,7 @@ import { subscribe } from '../../events.js';
 import { makeCallEstimator } from '../../estimate.js';
 import { LOCKLESS_ORPHAN_AFTER_MS } from '../../jobs.js';
 import { isValidRecordId } from '../../pathSafety.js';
-import { sweepOrphanRecords } from '../../storage.js';
+import { loadRunDetailed, sweepOrphanRecords } from '../../storage.js';
 import { priorPendingUsdOf, priorSpentUsdOf, resumeBudgetUsd } from '../../engine/callJournal.js';
 import { CliError, EXIT, failAndExit, fmtUsd } from '../output.js';
 import { isAgentContext, loadCatalog, resolveKey, type CliContext } from '../context.js';
@@ -54,6 +54,25 @@ export async function runsResume(ctx: CliContext): Promise<number> {
   }
   // Dono morto (SIGKILL/queda) => 'aborted' agora, sem esperar timeout.
   await sweepOrphanRecords({ only: { kind: 'run', id }, locklessAfterMs: LOCKLESS_ORPHAN_AFTER_MS });
+  // D3 — a retomada reaproveita blocos já completos do record anterior; com o
+  // sidecar ausente/corrompido esses textos não existem (e o fallback de
+  // blocos restaurados gravaria um parcial sem textos). Recusa com o código.
+  const carregada = await loadRunDetailed(id);
+  if (
+    carregada.record &&
+    carregada.responses.state !== 'ok' &&
+    carregada.responses.state !== 'inline'
+  ) {
+    throw new CliError(
+      `Retomada recusada: ${carregada.responses.message ?? 'sidecar de respostas ausente/corrompido'}.`,
+      EXIT.ERROR,
+      { runId: id, responses: carregada.responses },
+      {
+        code: 'run.responses_missing',
+        hint: 'Restaure `runs/<id>.responses.ndjson` (ou rode a run de novo com o mesmo config) — sem os textos o parcial não é retomável com segurança.',
+      },
+    );
+  }
   const plano = await planResume(id);
   if (!plano.ok) {
     throw new CliError(`Retomada recusada: ${plano.reason}`, EXIT.USAGE, { runId: id, status: plano.record?.status ?? null }, {

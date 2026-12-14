@@ -64,7 +64,13 @@ const MODELOS_FAKE = [
   'meta-llama/llama-z', // nenhum endpoint ZDR
 ];
 
-type ZdrRow = { model_id: string; provider_name: string; tag: string; supports_implicit_caching?: boolean };
+type ZdrRow = {
+  model_id: string;
+  provider_name: string;
+  tag: string;
+  supports_implicit_caching?: boolean;
+  safety_retention?: boolean;
+};
 
 const ZDR_FAKE: ZdrRow[] = [
   { model_id: 'mistralai/mistral-large', provider_name: 'Mistral', tag: 'mistral/eu' },
@@ -79,20 +85,46 @@ const ZDR_FAKE: ZdrRow[] = [
   { model_id: 'fora/do-catalogo', provider_name: 'DeepInfra', tag: 'deepinfra' },
 ];
 
+// J9 — catálogo de DECISÕES sintético: um com ZDR, um sem ZDR e um com
+// `safety_retention: true` (retenção de segurança ⇒ fora em área sensível).
+const DECISOES_FAKE = ['mistralai/decisao-zdr', 'mistralai/decisao-sem-zdr', 'anthropic/decisao-safety'];
+const ZDR_DECISOES_FAKE: ZdrRow[] = [
+  { model_id: 'mistralai/decisao-zdr', provider_name: 'Mistral', tag: 'mistral/eu' },
+  { model_id: 'anthropic/decisao-safety', provider_name: 'Amazon Bedrock', tag: 'amazon-bedrock/us', safety_retention: true },
+];
+
 const payloadModels = (ids: string[]) => ({ data: ids.map((id) => ({ id, name: id })) });
 
-function snapshotDe(zdr: ZdrRow[], ids = MODELOS_FAKE, now: Date | number = Date.now()): core.LgpdAllowlistSnapshot {
-  return core.buildAllowlistSnapshot({ models: payloadModels(ids), zdr: { data: zdr }, now, fonte: 'teste' });
+function snapshotDe(
+  zdr: ZdrRow[],
+  ids = MODELOS_FAKE,
+  now: Date | number = Date.now(),
+  decisions?: string[],
+): core.LgpdAllowlistSnapshot {
+  return core.buildAllowlistSnapshot({
+    models: payloadModels(ids),
+    ...(decisions ? { decisions: payloadModels(decisions) } : {}),
+    zdr: { data: zdr },
+    now,
+    fonte: 'teste',
+  });
 }
 
 const dataCom = (snap: core.LgpdAllowlistSnapshot | null): core.LgpdData => ({ ...BASE, allowlist: snap });
 
-/** fetch falso para os DOIS endpoints públicos que o gerador consulta. */
-function fetchFalso(ids: string[], zdr: ZdrRow[]) {
+/** fetch falso para os TRÊS endpoints públicos que o gerador consulta (chat, decisões, ZDR). */
+function fetchFalso(ids: string[], zdr: ZdrRow[], decisoes: string[] = DECISOES_FAKE) {
   const urls: string[] = [];
   const fn = async (url: string): Promise<Response> => {
     urls.push(url);
-    const body = url.endsWith('/endpoints/zdr') ? { data: zdr } : url.endsWith('/models') ? payloadModels(ids) : null;
+    const u = new URL(url);
+    const body = u.pathname.endsWith('/endpoints/zdr')
+      ? { data: zdr }
+      : u.searchParams.get('output_modalities') === 'decisions'
+        ? payloadModels(decisoes)
+        : u.pathname.endsWith('/models')
+          ? payloadModels(ids)
+          : null;
     if (!body) return new Response('not found', { status: 404 });
     return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
   };
@@ -116,6 +148,14 @@ describe('IMPL-041 (1) — snapshot regenerado (≤ 90 dias) e consumido em runt
     // Derivado do catálogo inteiro (não de um recorte): todo modelo tem chave.
     expect(Object.keys(arquivo.modelos).length).toBe(arquivo.total_modelos_catalogo);
     expect(h.modelosComZdr).toBeGreaterThan(0);
+    // J9: snapshot cobre chat + decisões e marca a modalidade de cada modelo.
+    expect(arquivo.total_modelos_chat).toBeGreaterThan(0);
+    expect(arquivo.total_modelos_decisao).toBeGreaterThan(0);
+    expect(Object.keys(arquivo.modalidades).sort()).toEqual(Object.keys(arquivo.modelos).sort());
+    expect(arquivo.modalidades['liquid/d1.3-ultra']).toEqual(['decisao']);
+    expect(h.modalidades.chat.modelos).toBe(arquivo.total_modelos_chat);
+    expect(h.modalidades.decisao.modelos).toBe(arquivo.total_modelos_decisao);
+    expect(h.modalidades.decisao.comZdr).toBeGreaterThan(0);
     // Serialização estável: regenerar o mesmo conteúdo dá o mesmo arquivo.
     expect(core.serializeAllowlistSnapshot(arquivo)).toBe(readFileSync(SNAPSHOT_FILE, 'utf-8'));
   });
@@ -136,6 +176,8 @@ describe('IMPL-041 (1) — snapshot regenerado (≤ 90 dias) e consumido em runt
     const ids = Object.keys(data.allowlist!.modelos);
     const { allowed, blockedIds, reasons } = nodeLgpd.filterModels(ids.map((id) => ({ id })), 'saude', true, data);
     expect(allowed.length).toBeGreaterThan(0);
+    // J9: modelos de decisão com endpoint ZDR elegível entram no filtro.
+    expect(allowed.some(({ id }) => data.allowlist!.modalidades[id]?.includes('decisao'))).toBe(true);
     for (const { id } of allowed) {
       const p = nodeLgpd.permissionOf(id, 'saude', data);
       expect(p.endpoints?.length, id).toBeGreaterThan(0);
@@ -164,8 +206,11 @@ describe('IMPL-041 (1) — snapshot regenerado (≤ 90 dias) e consumido em runt
     expect(r.data.dataGeracao).toBe(arquivo.data_geracao);
     expect(r.data.ageDays).toBeLessThanOrEqual(90);
     expect((r.data.counts as { modelos: number }).modelos).toBe(arquivo.total_modelos_catalogo);
+    expect((r.data.modalidades as { decisao: { modelos: number } }).decisao.modelos).toBe(arquivo.total_modelos_decisao);
     expect(r.data.desconhecidosLiberados).toBe(0);
     expect(r.lines.join('\n')).toMatch(/gerada em \d{4}-\d{2}-\d{2}/);
+    expect(r.lines.join('\n')).toMatch(/modalidades: chat=\d+ \(com ZDR=\d+\) · decisões=\d+ \(com ZDR=\d+\)/);
+    expect(r.lines.join('\n')).toMatch(/\(chat=\d+ · decisões=\d+\)/);
 
     // O comando de verdade: --json no stdout, exit 0.
     const tmp = mkdtempSync(join(tmpdir(), 'pb-lgpd-cli-'));
@@ -188,6 +233,8 @@ describe('IMPL-041 (1) — snapshot regenerado (≤ 90 dias) e consumido em runt
     expect(obj.command).toBe('models.allowlist');
     expect(obj.data.dataGeracao).toBe(arquivo.data_geracao);
     expect((obj.data.counts as { modelos: number }).modelos).toBe(arquivo.total_modelos_catalogo);
+    expect((obj.data.modalidades as { decisao: { modelos: number } }).decisao.modelos).toBe(arquivo.total_modelos_decisao);
+    expect((obj.data.modalidades as { chat: { modelos: number } }).chat.modelos).toBe(arquivo.total_modelos_chat);
   });
 
   it('`--check` reprova snapshot vencido, idade acima de --max-age e snapshot ausente (exit 3 no CLI)', () => {
@@ -229,7 +276,11 @@ describe('IMPL-041 (2) — deriva do GET /endpoints/zdr', () => {
     const b = fetchFalso(MODELOS_FAKE, semMistral);
     const snapA = (await generateAllowlist({ baseUrl: 'https://fake.test/api/v1/', fetchImpl: a.fn })) as core.LgpdAllowlistSnapshot;
     const snapB = (await generateAllowlist({ baseUrl: 'https://fake.test/api/v1', fetchImpl: b.fn })) as core.LgpdAllowlistSnapshot;
-    expect(a.urls.sort()).toEqual(['https://fake.test/api/v1/endpoints/zdr', 'https://fake.test/api/v1/models']);
+    expect(a.urls.sort()).toEqual([
+      'https://fake.test/api/v1/endpoints/zdr',
+      'https://fake.test/api/v1/models',
+      'https://fake.test/api/v1/models?output_modalities=decisions',
+    ]);
     expect(core.isAllowed('mistralai/mistral-large', 'saude', true, dataCom(snapA))).toBe(true);
     expect(core.isAllowed('mistralai/mistral-large', 'saude', true, dataCom(snapB))).toBe(false);
     expect(snapB.modelos['mistralai/mistral-large']).toEqual([]); // conhecido, sem ZDR
@@ -263,6 +314,130 @@ describe('IMPL-041 (2) — deriva do GET /endpoints/zdr', () => {
     }
     expect(core.isLgpdPolicyError(erro)).toBe(true); // reconhecido sem instanceof
     expect((erro as Error).message).toContain('competidor mistralai/mistral-large');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// J9 — ZDR para modelos de decisão: modalidade, safety_retention e fail-closed
+// ---------------------------------------------------------------------------
+
+describe('J9 — catálogo de decisões + modalidade + safety_retention', () => {
+  const ZDR_J9 = [...ZDR_FAKE, ...ZDR_DECISOES_FAKE];
+
+  it('catálogos de fixture: modelo de decisão COM ZDR entra como permitido; sem ZDR e safety_retention ficam de fora', async () => {
+    const f = fetchFalso(MODELOS_FAKE, ZDR_J9);
+    const snap = (await generateAllowlist({ baseUrl: 'https://fake.test/api/v1', fetchImpl: f.fn })) as core.LgpdAllowlistSnapshot;
+    expect(snap.total_modelos_chat).toBe(MODELOS_FAKE.length);
+    expect(snap.total_modelos_decisao).toBe(DECISOES_FAKE.length);
+    expect(snap.total_modelos_catalogo).toBe(MODELOS_FAKE.length + DECISOES_FAKE.length);
+    expect(snap.modalidades['mistralai/decisao-zdr']).toEqual(['decisao']);
+    expect(snap.modalidades['mistralai/mistral-large']).toEqual(['chat']);
+    expect(snap.endpoints_zdr_fora_do_catalogo).toBe(1); // fora/do-catalogo
+    const data = dataCom(snap);
+    expect(core.permissionOf('mistralai/decisao-zdr', 'saude', data).status).not.toBe('não recomendado');
+    expect(core.sensitiveRoute('mistralai/decisao-zdr', 'saude', data)).toMatchObject({ ok: true, only: ['mistral/eu'] });
+    expect(core.permissionOf('mistralai/decisao-sem-zdr', 'saude', data)).toMatchObject({
+      status: 'não recomendado',
+      motivo: 'sem_endpoint_zdr',
+    });
+    expect(core.sensitiveRoute('mistralai/decisao-sem-zdr', 'saude', data)).toMatchObject({
+      ok: false,
+      motivo: 'sem_endpoint_zdr',
+    });
+  });
+
+  it('endpoint com safety_retention: true é tratado pela regra registrada (motivo próprio), nunca liberado', () => {
+    const data = dataCom(snapshotDe(ZDR_J9, MODELOS_FAKE, Date.now(), DECISOES_FAKE));
+    const p = core.permissionOf('anthropic/decisao-safety', 'saude', data);
+    expect(p.status).toBe('não recomendado');
+    expect(p.motivo).toBe('retencao_seguranca');
+    expect(core.LGPD_BLOCK_REASON_TEXT.retencao_seguranca).toMatch(/safety_retention|retenção/i);
+    expect(core.sensitiveRoute('anthropic/decisao-safety', 'saude', data)).toMatchObject({
+      ok: false,
+      motivo: 'retencao_seguranca',
+    });
+    expect(core.endpointExclusion({ tag: 'x', provider: 'Mistral', safetyRetention: true }, BASE)).toBe('retencao_seguranca');
+    // Endpoint limpo do mesmo modelo/provedor continua elegível (não derruba o
+    // modelo inteiro quando há um endpoint sem retenção).
+    const misto = snapshotDe(
+      [
+        ...ZDR_J9,
+        { model_id: 'mistralai/decisao-mista', provider_name: 'Mistral', tag: 'mistral/cache', supports_implicit_caching: true },
+        { model_id: 'mistralai/decisao-mista', provider_name: 'Mistral', tag: 'mistral/eu' },
+      ],
+      MODELOS_FAKE,
+      Date.now(),
+      [...DECISOES_FAKE, 'mistralai/decisao-mista'],
+    );
+    expect(core.sensitiveRoute('mistralai/decisao-mista', 'saude', dataCom(misto))).toMatchObject({
+      ok: true,
+      only: ['mistral/eu'],
+    });
+  });
+
+  it('gerador preserva safety_retention (conservador: qualquer cópia com true marca o endpoint)', () => {
+    const rows: ZdrRow[] = [
+      ...ZDR_J9,
+      { model_id: 'mistralai/decisao-safety-div', provider_name: 'Mistral', tag: 'mistral/eu', safety_retention: false },
+      { model_id: 'mistralai/decisao-safety-div', provider_name: 'Mistral', tag: 'mistral/eu', safety_retention: true },
+    ];
+    const snap = snapshotDe(rows, MODELOS_FAKE, Date.now(), [...DECISOES_FAKE, 'mistralai/decisao-safety-div']);
+    const ep = snap.modelos['mistralai/decisao-safety-div'][0];
+    expect(ep.safetyRetention).toBe(true);
+    expect(ep.implicitCaching).toBeUndefined();
+    expect(core.permissionOf('mistralai/decisao-safety-div', 'saude', dataCom(snap)).motivo).toBe('retencao_seguranca');
+  });
+
+  it('modalidade é união dos dois catálogos; modelo nos dois tem ["chat","decisao"]', () => {
+    const snap = core.buildAllowlistSnapshot({
+      models: payloadModels(['mistralai/so-chat', 'mistralai/ambos']),
+      decisions: payloadModels(['mistralai/so-decisao', 'mistralai/ambos']),
+      zdr: { data: ZDR_FAKE },
+      now: Date.UTC(2026, 8, 1),
+      fonte: 'teste',
+    });
+    expect(snap.total_modelos_catalogo).toBe(3);
+    expect(snap.total_modelos_chat).toBe(2);
+    expect(snap.total_modelos_decisao).toBe(2);
+    expect(snap.modalidades).toEqual({
+      'mistralai/ambos': ['chat', 'decisao'],
+      'mistralai/so-chat': ['chat'],
+      'mistralai/so-decisao': ['decisao'],
+    });
+  });
+
+  it('sem o catálogo de decisões (chamada antiga) tudo é chat; catálogo de decisões inválido/vazio recusa gerar', () => {
+    const snap = snapshotDe(ZDR_FAKE);
+    expect(snap.total_modelos_decisao).toBe(0);
+    expect(Object.values(snap.modalidades).every((m) => m.length === 1 && m[0] === 'chat')).toBe(true);
+    const base = { models: payloadModels(MODELOS_FAKE), zdr: { data: ZDR_FAKE }, now: Date.now(), fonte: 'teste' };
+    expect(() => core.buildAllowlistSnapshot({ ...base, decisions: { data: [] } })).toThrow(/decisions/);
+    expect(() => core.buildAllowlistSnapshot({ ...base, decisions: 'lixo' })).toThrow(/decisions/);
+  });
+
+  it('snapshot @2 (sem modalidades) é inválido ⇒ fail-closed', () => {
+    const snap = snapshotDe(ZDR_FAKE);
+    const { modalidades: _m, ...semModalidades } = snap as unknown as Record<string, unknown>;
+    const invalido = dataCom({
+      ...(semModalidades as unknown as core.LgpdAllowlistSnapshot),
+      format: 'prompt-builder-lgpd-allowlist@2',
+    });
+    expect(core.allowlistHealth(invalido.allowlist)).toMatchObject({ state: 'invalida', usable: false });
+    expect(core.permissionOf('anthropic/claude-x', 'saude', invalido).motivo).toBe('allowlist_invalida');
+    const semCampo = dataCom({ ...snap, modalidades: undefined } as unknown as core.LgpdAllowlistSnapshot);
+    expect(core.allowlistHealth(semCampo.allowlist).state).toBe('invalida');
+  });
+
+  it('relatório do snapshot real: as duas modalidades contam e safety_retention aparece no motivo', () => {
+    const real = nodeLgpd.getLgpdData();
+    const rep = core.allowlistReport(real);
+    expect(rep.modalidades.chat.modelos).toBeGreaterThan(0);
+    expect(rep.modalidades.decisao.modelos).toBeGreaterThan(0);
+    expect(rep.modalidades.decisao.comZdr).toBeGreaterThan(0);
+    expect(
+      rep.porArea.saude.porModalidade.decisao.com_ressalvas + rep.porArea.saude.porModalidade.decisao.permitidos,
+    ).toBeGreaterThan(0);
+    expect(rep.porArea.saude.bloqueados_por_motivo.retencao_seguranca ?? 0).toBeGreaterThan(0);
   });
 });
 
@@ -409,19 +584,29 @@ describe('IMPL-041 (4) — classificação única (src × web × gerador)', () =
       expect(fonte, `gerador voltou a classificar (${proibido})`).not.toContain(proibido);
     }
     const now = Date.UTC(2026, 8, 1);
-    const f = fetchFalso(MODELOS_FAKE, ZDR_FAKE);
+    const zdr = [...ZDR_FAKE, ...ZDR_DECISOES_FAKE];
+    const f = fetchFalso(MODELOS_FAKE, zdr);
     const doScript = await generateAllowlist({ baseUrl: 'https://fake.test/api/v1', fetchImpl: f.fn, now });
     const doNucleo = core.buildAllowlistSnapshot({
       models: payloadModels(MODELOS_FAKE),
-      zdr: { data: ZDR_FAKE },
+      decisions: payloadModels(DECISOES_FAKE),
+      zdr: { data: zdr },
       now,
-      fonte: 'https://fake.test/api/v1/models + https://fake.test/api/v1/endpoints/zdr (públicos)',
+      fonte:
+        'https://fake.test/api/v1/models + https://fake.test/api/v1/models?output_modalities=decisions + ' +
+        'https://fake.test/api/v1/endpoints/zdr (públicos)',
     });
     expect(doScript).toEqual(doNucleo);
     // O relatório do gerador é o mesmo do `--check` (allowlistReport).
     const linhas = (reportLines(doScript, BASE, now) as string[]).join('\n');
     expect(linhas).toContain('desconhecidos_liberados=0');
     expect(linhas).toContain('ProvedorNovo');
+    expect(linhas).toContain('modalidades: chat=');
+    expect(linhas).toMatch(/decisões=\d+ \(com ZDR=\d+\)/);
+    // Divergência gerador × núcleo reprova: o snapshot do script tem de ser
+    // IDÊNTICO ao do núcleo, incluindo modalidades e safety_retention.
+    expect(doScript.modalidades).toEqual(doNucleo.modalidades);
+    expect(doScript.total_modelos_decisao).toBe(DECISOES_FAKE.length);
   });
 
   it('Node e SPA classificam o catálogo inteiro do snapshot de forma idêntica (área × modelo)', async () => {

@@ -222,9 +222,12 @@ async function preflightCompliance(resolved: ResolvedJevConfig): Promise<JevComp
     return { ...(r.sensitiveRouting ? { sensitiveRouting: r.sensitiveRouting } : {}), ...(r.piiReport ? { piiReport: r.piiReport } : {}) };
   } catch (err) {
     if (isLgpdPolicyError(err)) {
+      const ehMidia = err.violations.some((v) => v.motivo === 'midia_sensivel');
       throw new CliError(err.message, EXIT.CONFIG, { violations: err.violations }, {
         code: 'lgpd.refused',
-        hint: 'Em área sensível o modo de decisões fica indisponível na v1 (nenhum modelo de decisão está na allowlist ZDR). Rode com dados sintéticos em área livre.',
+        hint: ehMidia
+          ? 'Em área sensível imagem/vídeo não passa pela cascata de dado pessoal: remova a mídia do estado do caso ou rode em área livre/sintética.'
+          : 'Em área sensível o modelo de decisão precisa de endpoint ZDR elegível na allowlist (ex.: `liquid/d1.3-ultra`); modelo sem ZDR continua recusado (fail-closed). Veja `prompt-builder models allowlist --area <área>` ou rode em área livre.',
       });
     }
     if (isPiiPolicyError(err)) {
@@ -504,6 +507,8 @@ function renderRunText(out: Output, rec: JevRunRecord): void {
   for (const k of rec.cascade ?? []) {
     out.line(`  cascata ${k.decisionId} → ${k.llmId}: acurácia ${pct(k.atDefault.accuracy)} escalando ${pct(k.atDefault.escalatedRate)}`);
   }
+  const recusas = rec.contestants.reduce((s, c) => s + (rec.metrics[c.id]?.nRefused ?? 0), 0);
+  if (recusas > 0) out.line(`${recusas} resposta(s) recusada(s) pelo modelo (refusal) — contam como inválidas nas métricas.`);
   out.line(`Gasto ${usd(rec.totalCostUsd)}${rec.cost.pendingUsd > 0 ? ` (+ ${usd(rec.cost.pendingUsd)} pendente)` : ''}${rec.budgetUsd ? ` de ${usd(rec.budgetUsd)}` : ''}`);
   if (rec.incompleteCaseIds.length) out.line(`${rec.incompleteCaseIds.length} caso(s) incompleto(s) fora das métricas.`);
 }

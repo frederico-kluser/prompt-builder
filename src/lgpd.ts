@@ -270,6 +270,12 @@ async function residueOf(
   if (kind === 'run') {
     // Journal de chamadas (IMPL-081): guarda as RESPOSTAS pagas para replay.
     add(path.posix.join('runs', `${id}.journal`), dataSub(dataDir, 'runs', `${id}.journal`));
+    // D3 — sidecar de respostas das runs grandes (`runs/<id>.responses.ndjson`):
+    // é dado do usuário (textos das respostas) e sai junto com o record.
+    add(
+      path.posix.join('runs', `${id}.responses.ndjson`),
+      dataSub(dataDir, 'runs', `${id}.responses.ndjson`),
+    );
     // Diretório inteiro: artefatos + `repo-cache` (o "cache" da run).
     add(path.posix.join('agent-runs', id), dataSub(dataDir, 'agent-runs', id));
   } else {

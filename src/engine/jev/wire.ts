@@ -117,6 +117,8 @@ function truncar(v: unknown, maxChars: number | undefined): unknown {
  * Projeção do estado (J8): só os campos listados, renomeados, truncados por
  * `maxChars`. Sem `stateView` (ou com estado texto) o estado vai como está.
  * Campo ausente no caso some da projeção (nunca vira "null" inventado).
+ * `untrusted` é SÓ declaração: não altera o fio (o lint `state.untrusted_inert`
+ * avisa quando falta a frase de proteção; aplicá-la é a hipótese H2, J4).
  */
 export function projectState(state: JevState, view: JevStateView | undefined): JevState {
   if (!view || !Array.isArray(view.fields) || view.fields.length === 0) return state;
@@ -309,11 +311,20 @@ export function errorBodyFromMessage(message: string): string {
 export interface ResponseValidation {
   /** Pergunta → código do erro de contrato (a resposta dela conta ERRADA). */
   invalid: Record<string, string>;
+  /**
+   * Pergunta → recusa DECLARADA pelo modelo (`type: "refusal"`): estado próprio.
+   * Também entra em `invalid` (código `answer.refusal`) para a métrica atual
+   * (errada e pior caso) não mudar.
+   */
+  refused: Record<string, true>;
   /** Respostas normalizadas (só as válidas). */
   answers: Record<string, JevWireAnswer>;
   warnings: { questionId: string; code: string; message: string }[];
   notes: { questionId: string; code: string; message: string }[];
 }
+
+/** Código de `invalid` da resposta `type: "refusal"` (recusa declarada pelo modelo). */
+export const REFUSAL_INVALID_CODE = 'answer.refusal';
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
@@ -340,11 +351,18 @@ export function validateDecisionsResponse(
   questions: Record<string, JevWireQuestion>,
   answers: Record<string, unknown>,
 ): ResponseValidation {
-  const out: ResponseValidation = { invalid: {}, answers: {}, warnings: [], notes: [] };
+  const out: ResponseValidation = { invalid: {}, refused: {}, answers: {}, warnings: [], notes: [] };
   for (const [qid, q] of Object.entries(questions)) {
     const a = answers[qid];
     if (!isPlainObject(a)) {
       out.invalid[qid] = 'answer.missing';
+      continue;
+    }
+    if (a.type === 'refusal') {
+      // Recusa declarada pelo modelo é estado próprio — por pergunta. Para a
+      // métrica continua valendo como inválida (errada e pior caso), como antes.
+      out.refused[qid] = true;
+      out.invalid[qid] = REFUSAL_INVALID_CODE;
       continue;
     }
     if (a.type !== q.type) {

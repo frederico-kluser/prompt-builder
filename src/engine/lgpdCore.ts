@@ -6,8 +6,10 @@
 // região/variante), e é essa a unidade aqui:
 //
 //   • o snapshot `src/data/lgpd-allowlist.generated.json` é derivado de
-//     GET /models + GET /endpoints/zdr (ambos públicos) por UM gerador
-//     (`buildAllowlistSnapshot`, chamado por scripts/gen-lgpd-allowlist.mjs);
+//     GET /models + GET /models?output_modalities=decisions + GET /endpoints/zdr
+//     (todos públicos) por UM gerador (`buildAllowlistSnapshot`, chamado por
+//     scripts/gen-lgpd-allowlist.mjs); cada modelo leva a MODALIDADE (chat ou
+//     decisão) e a classificação em área sensível é a MESMA para as duas;
 //   • em ÁREA SENSÍVEL o modelo só passa com snapshot fresco (≤ 90 dias), criador
 //     conhecido e ≥ 1 endpoint ZDR de provedor conhecido — "desconhecido ⇒
 //     bloqueado" (a mesma postura do OpenRouter: política desconhecida é
@@ -15,6 +17,9 @@
 //   • IMPL-101: no modo sensível, `:batch`, `:free` e `openrouter/*` são
 //     recusados pela forma do id, e endpoint com cache implícita não entra em
 //     `provider.only` (o cache fica fora da definição de ZDR);
+//   • J9: endpoint com `safety_retention: true` também fica FORA (há retenção de
+//     segurança) — e mídia (imagem/vídeo) no estado/casos é recusada em área
+//     sensível, antes do envio (não passa pela cascata de dado pessoal);
 //   • a área "geral" (baixo risco) segue consultiva por criador, como antes.
 //
 // Quem consome: `src/lgpd.ts` (Node: lê os JSON do pacote), `web/src/lgpd.ts`
@@ -92,7 +97,7 @@ export interface LgpdData {
 // ---------------------------------------------------------------------------
 
 /** Formato do snapshot. Mudou a forma ⇒ mude o formato (o runtime recusa o desconhecido). */
-export const ALLOWLIST_FORMAT = 'prompt-builder-lgpd-allowlist@2';
+export const ALLOWLIST_FORMAT = 'prompt-builder-lgpd-allowlist@3';
 /** Validade MÁXIMA (R-16:REC-3). O campo `validade_dias` do arquivo só pode ENCURTAR. */
 export const ALLOWLIST_MAX_AGE_DAYS = 90;
 /** Alvo operacional: acima disso o snapshot ainda vale, mas avisa para regenerar. */
@@ -100,6 +105,10 @@ export const ALLOWLIST_TARGET_AGE_DAYS = 30;
 /** Folga para relógio adiantado de quem gerou (data futura além disso = inválido). */
 const FUTURE_TOLERANCE_DAYS = 1;
 const DAY_MS = 86_400_000;
+
+/** Modalidade do modelo no catálogo público (J9). */
+export type ModelModality = 'chat' | 'decisao';
+export const MODEL_MODALITIES: readonly ModelModality[] = ['chat', 'decisao'];
 
 export interface AllowlistEndpoint {
   /**
@@ -112,6 +121,11 @@ export interface AllowlistEndpoint {
   provider: string;
   /** Endpoint declara `supports_implicit_caching` (cache fica FORA da definição de ZDR). */
   implicitCaching?: boolean;
+  /**
+   * Endpoint declara `safety_retention: true` (J9): o provedor retém o dado
+   * para fins de segurança — fica FORA da definição de ZDR em área sensível.
+   */
+  safetyRetention?: boolean;
 }
 
 export interface LgpdAllowlistSnapshot {
@@ -121,7 +135,12 @@ export interface LgpdAllowlistSnapshot {
   validade_dias: number;
   alvo_operacional_dias: number;
   fonte: string;
+  /** Total de modelos DISTINTOS nos dois catálogos (chat + decisões). */
   total_modelos_catalogo: number;
+  /** Modelos do catálogo de chat (`GET /models`). */
+  total_modelos_chat: number;
+  /** Modelos do catálogo de decisões (`GET /models?output_modalities=decisions`). */
+  total_modelos_decisao: number;
   total_endpoints_zdr: number;
   endpoints_zdr_fora_do_catalogo: number;
   /**
@@ -130,6 +149,13 @@ export interface LgpdAllowlistSnapshot {
    * surgiu depois da geração (desconhecido ⇒ bloqueado).
    */
   modelos: Record<string, AllowlistEndpoint[]>;
+  /**
+   * Modalidade de CADA modelo do snapshot (J9) — espelha as chaves de
+   * `modelos`. Sobrou do catálogo de chat = `['chat']`; só do de decisões =
+   * `['decisao']`; nos dois = `['chat', 'decisao']`. A CLASSIFICAÇÃO por
+   * endpoint NÃO depende disso (é a mesma para as duas modalidades).
+   */
+  modalidades: Record<string, ModelModality[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +207,20 @@ export function isSensitiveArea(area: string, data: LgpdData): boolean {
 
 export type AllowlistState = 'ok' | 'desatualizada' | 'vencida' | 'ausente' | 'invalida';
 
+/** Contagem de modelos por modalidade no snapshot (chat × decisões). */
+export interface ModalityCounts {
+  modelos: number;
+  comZdr: number;
+}
+
+function emptyModalityCounts(): Record<ModelModality, ModalityCounts> {
+  return { chat: { modelos: 0, comZdr: 0 }, decisao: { modelos: 0, comZdr: 0 } };
+}
+
+function isModalityList(value: unknown): value is ModelModality[] {
+  return Array.isArray(value) && value.length > 0 && value.every((m) => m === 'chat' || m === 'decisao');
+}
+
 export interface AllowlistHealth {
   state: AllowlistState;
   /** Pode ser usado para liberar área sensível? (ok | desatualizada) */
@@ -193,6 +233,8 @@ export interface AllowlistHealth {
   modelos: number;
   modelosComZdr: number;
   endpoints: number;
+  /** Contagem por modalidade (chat × decisões) no snapshot. */
+  modalidades: Record<ModelModality, ModalityCounts>;
   message: string;
 }
 
@@ -222,6 +264,7 @@ export function allowlistHealth(
     modelos: 0,
     modelosComZdr: 0,
     endpoints: 0,
+    modalidades: emptyModalityCounts(),
   };
   if (!snapshot) {
     return {
@@ -233,12 +276,17 @@ export function allowlistHealth(
   }
   const gerado = parseIsoDay(snapshot.data_geracao);
   const modelos = snapshot.modelos;
+  const modalidades = snapshot.modalidades;
   if (
     snapshot.format !== ALLOWLIST_FORMAT ||
     gerado === null ||
     !modelos ||
     typeof modelos !== 'object' ||
-    Array.isArray(modelos)
+    Array.isArray(modelos) ||
+    !modalidades ||
+    typeof modalidades !== 'object' ||
+    Array.isArray(modalidades) ||
+    Object.keys(modelos).some((id) => !isModalityList((modalidades as Record<string, unknown>)[id]))
   ) {
     return {
       ...base,
@@ -254,6 +302,14 @@ export function allowlistHealth(
     modelosComZdr: listas.filter((l) => Array.isArray(l) && l.length > 0).length,
     endpoints: listas.reduce((s, l) => s + (Array.isArray(l) ? l.length : 0), 0),
   };
+  const porModalidade = emptyModalityCounts();
+  for (const [id, lista] of Object.entries(modelos)) {
+    const temZdr = Array.isArray(lista) && lista.length > 0;
+    for (const m of new Set((modalidades as Record<string, ModelModality[]>)[id])) {
+      porModalidade[m].modelos += 1;
+      if (temZdr) porModalidade[m].comZdr += 1;
+    }
+  }
   // O arquivo pode ENCURTAR a validade, nunca estender além do teto do código.
   const declarada = Number(snapshot.validade_dias);
   const maxAgeDays =
@@ -261,7 +317,7 @@ export function allowlistHealth(
       ? Math.min(declarada, ALLOWLIST_MAX_AGE_DAYS)
       : ALLOWLIST_MAX_AGE_DAYS;
   const ageDays = Math.floor((toMs(now) - gerado) / DAY_MS);
-  const comum = { ...base, ...counts, maxAgeDays, geradoEm: snapshot.data_geracao, ageDays };
+  const comum = { ...base, ...counts, modalidades: porModalidade, maxAgeDays, geradoEm: snapshot.data_geracao, ageDays };
   if (ageDays < -FUTURE_TOLERANCE_DAYS) {
     return {
       ...comum,
@@ -308,6 +364,8 @@ export type EndpointExclusion =
   | 'provedor_origem_indefinida'
   | 'provedor_origem_restrita'
   | 'provedor_treina'
+  /** J9: `safety_retention: true` — o provedor retém o dado para fins de segurança. */
+  | 'retencao_seguranca'
   /** IMPL-101: `supports_implicit_caching` — o cache fica FORA da definição de ZDR. */
   | 'cache_implicito';
 
@@ -322,6 +380,10 @@ export type EndpointExclusion =
  * provedor — retenção que a definição de ZDR não cobre. A checagem vem por
  * ÚLTIMO de propósito: `cache_implicito` significa "provedor aceitável, só o
  * cache o tirou" — é o que deixa o motivo do modelo dizer isso ao usuário.
+ *
+ * J9: endpoint que declara `safety_retention: true` também sai (retenção para
+ * segurança — a mesma postura conservadora). Vem antes do cache: havendo os
+ * dois, o motivo registrado é a retenção de segurança.
  */
 export function endpointExclusion(ep: AllowlistEndpoint, data: LgpdData): EndpointExclusion | null {
   const p = data.providers[ep.provider];
@@ -329,6 +391,7 @@ export function endpointExclusion(ep: AllowlistEndpoint, data: LgpdData): Endpoi
   if (p.treina) return 'provedor_treina';
   if (!p.origem || p.origem === 'Indefinido') return 'provedor_origem_indefinida';
   if (ORIGENS_RESTRITAS.has(p.origem)) return 'provedor_origem_restrita';
+  if (ep.safetyRetention === true) return 'retencao_seguranca';
   if (ep.implicitCaching === true) return 'cache_implicito';
   return null;
 }
@@ -360,6 +423,43 @@ export function isEuEndpointTag(tag: string, data: LgpdData): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Mídia em área sensível (J9)
+// ---------------------------------------------------------------------------
+//
+// A cascata de dado pessoal varre TEXTO; imagem/vídeo (Base64 ou URL) não é
+// varrida. Em área sensível a mídia é recusada ANTES do envio, como no chat
+// (`hasImages` em buildBody) — e a regra é a mesma para o estado das decisões:
+// uma parte `image_url`/`video_url` ou um Data URL `data:image/…`/`data:video/…`.
+
+const MEDIA_DATA_URL_RE = /data:(?:image|video)\//i;
+const MEDIA_PART_TYPES = new Set(['image_url', 'video_url']);
+
+/** O valor (estado, corpo, lista) carrega imagem/vídeo? Varredura profunda. */
+export function hasSensitiveMedia(value: unknown, depth = 0): boolean {
+  if (depth > 64) return false;
+  if (typeof value === 'string') return MEDIA_DATA_URL_RE.test(value);
+  if (!value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some((v) => hasSensitiveMedia(v, depth + 1));
+  const o = value as Record<string, unknown>;
+  if (typeof o.type === 'string' && MEDIA_PART_TYPES.has(o.type)) return true;
+  return Object.values(o).some((v) => hasSensitiveMedia(v, depth + 1));
+}
+
+/**
+ * O `estado` serializado de um caso de decisões carrega mídia? Aceita o estado
+ * já em texto (JSON/string) ou o valor cru. Usado no pré-voo dos casos.
+ */
+export function caseStateHasMedia(estado: unknown): boolean {
+  if (typeof estado !== 'string') return hasSensitiveMedia(estado);
+  if (MEDIA_DATA_URL_RE.test(estado)) return true;
+  try {
+    return hasSensitiveMedia(JSON.parse(estado));
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Classificação por (modelo, área)
 // ---------------------------------------------------------------------------
 
@@ -382,7 +482,11 @@ export type LgpdBlockReason =
   /** IMPL-101: roteador `openrouter/*` (propagação de `provider.*` não documentada). */
   | 'roteador_openrouter'
   /** IMPL-101: os endpoints ZDR de provedor aceitável têm TODOS cache implícita. */
-  | 'cache_implicito';
+  | 'cache_implicito'
+  /** J9: os endpoints ZDR de provedor aceitável têm TODOS `safety_retention`. */
+  | 'retencao_seguranca'
+  /** J9: mídia (imagem/vídeo) em estado/casos sensíveis — não passa pela cascata de PII. */
+  | 'midia_sensivel';
 
 /** Texto curto (PT-BR) de cada motivo — UI, CLI e mensagens de erro. */
 export const LGPD_BLOCK_REASON_TEXT: Record<LgpdBlockReason, string> = {
@@ -402,6 +506,10 @@ export const LGPD_BLOCK_REASON_TEXT: Record<LgpdBlockReason, string> = {
   roteador_openrouter:
     'roteador openrouter/* recusado em dado sensível (sem garantia de que a política de provedor se propaga)',
   cache_implicito: 'só endpoints ZDR com cache implícita (o cache fica fora da definição de ZDR)',
+  retencao_seguranca:
+    'só endpoints ZDR com retenção de segurança (safety_retention: true — o dado fica retido)',
+  midia_sensivel:
+    'imagem/mídia em área sensível recusada (não passa pela cascata de dado pessoal; fail-closed)',
 };
 
 export interface ModelPermission {
@@ -492,8 +600,10 @@ function permissionWith(
   const exclusoes = eps.map((ep) => endpointExclusion(ep, data));
   const elegiveis = eps.filter((_, i) => exclusoes[i] === null);
   if (elegiveis.length === 0) {
-    // Havia endpoint de provedor aceitável e só o cache implícito o tirou: diga
-    // ISSO (a redução de oferta é comunicada, nunca escondida — REC-9).
+    // Havia endpoint de provedor aceitável e só a retenção (safety_retention)
+    // ou o cache implícito o tirou: diga ISSO (a redução de oferta é
+    // comunicada, nunca escondida — REC-9).
+    if (exclusoes.includes('retencao_seguranca')) return block('retencao_seguranca');
     return block(exclusoes.includes('cache_implicito') ? 'cache_implicito' : 'sem_endpoint_zdr');
   }
   return { status: cv.status, sensivel, endpoints: elegiveis, ...meta };
@@ -621,6 +731,11 @@ export interface ComplianceConfigLike {
   scenarioDedup?: { semantic?: boolean; embedModelId?: string };
   /** Presente = modo agente: o executor (`pi`) fala com o provedor FORA do gateway. */
   agent?: unknown;
+  /**
+   * J9: estados dos casos de uma run de decisões (`jevComplianceView` põe aqui
+   * o estado serializado de cada caso). Mídia em área sensível é recusada.
+   */
+  casos?: readonly { estado?: unknown }[];
 }
 
 /**
@@ -723,6 +838,15 @@ export function checkRunCompliance(
       message: `${ROLE_TEXT[role]} ${modelId}: ${LGPD_BLOCK_REASON_TEXT[motivo]}`,
     });
   }
+  // J9: imagem/vídeo no estado de um caso sensível — a cascata de PII não
+  // varre mídia, então ela não sai (mesma postura do gate do chat).
+  if (cfg.casos?.some((c) => caseStateHasMedia(c?.estado))) {
+    violations.push({
+      role: 'config',
+      motivo: 'midia_sensivel',
+      message: `estado dos casos: ${LGPD_BLOCK_REASON_TEXT.midia_sensivel}`,
+    });
+  }
   // IMPL-040 (revisão): o executor do agente (`pi --provider openrouter`) chama
   // o provedor por conta própria, por FORA de `OpenRouterGateway.buildBody` —
   // as requisições sairiam sem os 4 campos e com fallback livre. Fail-closed
@@ -794,13 +918,29 @@ function isoDay(now: Date | number): string {
   return new Date(toMs(now)).toISOString().slice(0, 10);
 }
 
+function catalogIds(rows: unknown[]): string[] {
+  return [
+    ...new Set(
+      rows
+        .map((m) => (m as { id?: unknown } | null)?.id)
+        .filter((id): id is string => typeof id === 'string' && id.trim() !== ''),
+    ),
+  ].sort();
+}
+
 /**
- * Deriva o snapshot de GET /models + GET /endpoints/zdr (payloads crus).
- * Lança em vez de gravar lixo: catálogo ou lista ZDR vazios/ilegíveis são
- * falha de busca, e um snapshot "vazio mas fresco" pareceria válido.
+ * Deriva o snapshot de GET /models + GET /models?output_modalities=decisions +
+ * GET /endpoints/zdr (payloads crus). Lança em vez de gravar lixo: catálogo ou
+ * lista ZDR vazios/ilegíveis são falha de busca, e um snapshot "vazio mas
+ * fresco" pareceria válido.
+ *
+ * `decisions` é OPCIONAL para compatibilidade (testes e chamadas antigas) —
+ * ausente = todos os modelos são `chat`. O gerador SEMPRE passa os dois
+ * catálogos (J9); modalidade é metadado de relatório, não de classificação.
  */
 export function buildAllowlistSnapshot(input: {
   models: unknown;
+  decisions?: unknown;
   zdr: unknown;
   now: Date | number;
   fonte: string;
@@ -809,15 +949,31 @@ export function buildAllowlistSnapshot(input: {
   const rawZdr = dataArray(input.zdr);
   if (!rawModels) throw new Error('GET /models sem array `data`: recusando gerar a allowlist.');
   if (!rawZdr) throw new Error('GET /endpoints/zdr sem array `data`: recusando gerar a allowlist.');
-  const ids = [
-    ...new Set(
-      rawModels
-        .map((m) => (m as { id?: unknown } | null)?.id)
-        .filter((id): id is string => typeof id === 'string' && id.trim() !== ''),
-    ),
-  ].sort();
-  if (ids.length === 0) throw new Error('Catálogo vazio em GET /models: recusando gerar a allowlist.');
+  const chatIds = catalogIds(rawModels);
+  if (chatIds.length === 0) throw new Error('Catálogo vazio em GET /models: recusando gerar a allowlist.');
+  let decisionIds: string[] = [];
+  if (input.decisions !== undefined) {
+    const rawDecisions = dataArray(input.decisions);
+    if (!rawDecisions) {
+      throw new Error('GET /models?output_modalities=decisions sem array `data`: recusando gerar a allowlist.');
+    }
+    decisionIds = catalogIds(rawDecisions);
+    if (decisionIds.length === 0) {
+      throw new Error('Catálogo vazio em GET /models?output_modalities=decisions: recusando gerar a allowlist.');
+    }
+  }
   if (rawZdr.length === 0) throw new Error('Lista vazia em GET /endpoints/zdr: recusando gerar a allowlist.');
+
+  const chatSet = new Set(chatIds);
+  const decisionSet = new Set(decisionIds);
+  const ids = [...new Set([...chatIds, ...decisionIds])].sort();
+  const modalidades: Record<string, ModelModality[]> = {};
+  for (const id of ids) {
+    const mods: ModelModality[] = [];
+    if (chatSet.has(id)) mods.push('chat');
+    if (decisionSet.has(id)) mods.push('decisao');
+    modalidades[id] = mods;
+  }
 
   const porModelo = new Map<string, Map<string, AllowlistEndpoint>>(ids.map((id) => [id, new Map()]));
   let fora = 0;
@@ -834,10 +990,17 @@ export function buildAllowlistSnapshot(input: {
     // Endpoint sem tag/provedor não é identificável ⇒ não entra (fail-closed).
     if (!tag || !provider) continue;
     const prev = eps.get(tag);
-    // A mesma tag pode vir repetida (variações de preço): cache implícita em
-    // QUALQUER cópia marca o endpoint (postura conservadora).
+    // A mesma tag pode vir repetida (variações de preço): cache implícita ou
+    // retenção de segurança em QUALQUER cópia marca o endpoint (postura
+    // conservadora — J9 inclui `safety_retention`).
     const cache = e.supports_implicit_caching === true || prev?.implicitCaching === true;
-    eps.set(tag, { tag, provider: prev?.provider ?? provider, ...(cache ? { implicitCaching: true } : {}) });
+    const safety = e.safety_retention === true || prev?.safetyRetention === true;
+    eps.set(tag, {
+      tag,
+      provider: prev?.provider ?? provider,
+      ...(cache ? { implicitCaching: true } : {}),
+      ...(safety ? { safetyRetention: true } : {}),
+    });
   }
 
   const modelos: Record<string, AllowlistEndpoint[]> = {};
@@ -851,9 +1014,12 @@ export function buildAllowlistSnapshot(input: {
     alvo_operacional_dias: ALLOWLIST_TARGET_AGE_DAYS,
     fonte: input.fonte,
     total_modelos_catalogo: ids.length,
+    total_modelos_chat: chatIds.length,
+    total_modelos_decisao: decisionIds.length,
     total_endpoints_zdr: rawZdr.length,
     endpoints_zdr_fora_do_catalogo: fora,
     modelos,
+    modalidades,
   };
 }
 
@@ -862,17 +1028,31 @@ export function buildAllowlistSnapshot(input: {
  * no PR da CI e arquivo ~50 KB em vez de ~200 KB indentado.
  */
 export function serializeAllowlistSnapshot(s: LgpdAllowlistSnapshot): string {
-  const { modelos, ...cab } = s;
+  const { modelos, modalidades, ...cab } = s;
   const head = Object.entries(cab).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`);
   const linhas = Object.keys(modelos)
     .sort()
     .map((id) => `    ${JSON.stringify(id)}: ${JSON.stringify(modelos[id])}`);
-  return `{\n${head.join(',\n')},\n  "modelos": {\n${linhas.join(',\n')}\n  }\n}\n`;
+  const mods = modalidades ?? {};
+  const modLinhas = Object.keys(mods)
+    .sort()
+    .map((id) => `    ${JSON.stringify(id)}: ${JSON.stringify(mods[id])}`);
+  return (
+    `{\n${head.join(',\n')},\n  "modelos": {\n${linhas.join(',\n')}\n  },\n` +
+    `  "modalidades": {\n${modLinhas.join(',\n')}\n  }\n}\n`
+  );
 }
 
 // ---------------------------------------------------------------------------
 // Relatório (models allowlist --check, gerador, CI)
 // ---------------------------------------------------------------------------
+
+/** Contagem por modalidade dentro de UMA área (chat × decisões — J9). */
+export interface AllowlistModalityAreaReport {
+  permitidos: number;
+  com_ressalvas: number;
+  bloqueados: number;
+}
 
 export interface AllowlistAreaReport {
   sensivel: boolean;
@@ -886,11 +1066,15 @@ export interface AllowlistAreaReport {
    * sensível — variantes, roteadores, cache implícita — aparece, não some).
    */
   bloqueados_por_motivo: Partial<Record<LgpdBlockReason, number>>;
+  /** A mesma contagem quebrada por modalidade (chat × decisões — J9). */
+  porModalidade: Record<ModelModality, AllowlistModalityAreaReport>;
 }
 
 export interface AllowlistReport {
   health: AllowlistHealth;
   porArea: Record<string, AllowlistAreaReport>;
+  /** Contagem do snapshot por modalidade (chat × decisões). */
+  modalidades: Record<ModelModality, ModalityCounts>;
   /** Provedores com endpoint ZDR no snapshot que a base não conhece (excluídos). */
   provedoresForaDoMapa: string[];
   /** Modelos com ≥1 endpoint elegível numa região da UE. */
@@ -905,6 +1089,11 @@ export interface AllowlistReport {
 export function allowlistReport(data: LgpdData, now: Date | number = Date.now()): AllowlistReport {
   const health = allowlistHealth(data.allowlist, now);
   const modelos = data.allowlist && health.state !== 'invalida' ? data.allowlist.modelos : {};
+  const modalidades = data.allowlist && health.state !== 'invalida' ? data.allowlist.modalidades : undefined;
+  const modsOf = (id: string): ModelModality[] => {
+    const raw = (modalidades as Record<string, unknown> | undefined)?.[id];
+    return Array.isArray(raw) ? raw.filter((m): m is ModelModality => m === 'chat' || m === 'decisao') : [];
+  };
   const ids = Object.keys(modelos).sort();
   const porArea: Record<string, AllowlistAreaReport> = {};
   for (const a of data.areas) {
@@ -915,6 +1104,10 @@ export function allowlistReport(data: LgpdData, now: Date | number = Date.now())
       bloqueados: 0,
       desconhecidos_liberados: 0,
       bloqueados_por_motivo: {},
+      porModalidade: {
+        chat: { permitidos: 0, com_ressalvas: 0, bloqueados: 0 },
+        decisao: { permitidos: 0, com_ressalvas: 0, bloqueados: 0 },
+      },
     };
     for (const id of ids) {
       const p = permissionWith(id, a.id, data, health);
@@ -924,6 +1117,12 @@ export function allowlistReport(data: LgpdData, now: Date | number = Date.now())
         r.bloqueados += 1;
         const m = p.motivo ?? 'nao_recomendado';
         r.bloqueados_por_motivo[m] = (r.bloqueados_por_motivo[m] ?? 0) + 1;
+      }
+      for (const m of modsOf(id)) {
+        const mr = r.porModalidade[m];
+        if (p.status === 'permitido') mr.permitidos += 1;
+        else if (p.status === 'permitido com ressalvas') mr.com_ressalvas += 1;
+        else mr.bloqueados += 1;
       }
       if (r.sensivel && p.status !== 'não recomendado') {
         const desconhecido =
@@ -942,5 +1141,5 @@ export function allowlistReport(data: LgpdData, now: Date | number = Date.now())
     for (const ep of eps) if (!data.providers[ep.provider]) provs.add(ep.provider);
     if (eps.some((ep) => endpointExclusion(ep, data) === null && isEuEndpointTag(ep.tag, data))) ue += 1;
   }
-  return { health, porArea, provedoresForaDoMapa: [...provs].sort(), modelosComEndpointUe: ue };
+  return { health, porArea, modalidades: health.modalidades, provedoresForaDoMapa: [...provs].sort(), modelosComEndpointUe: ue };
 }

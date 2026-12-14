@@ -106,7 +106,13 @@ export type JevQuestionSpec =
     })
   | (JevQuestionBase & { type: 'score'; criteria: CriterionEntry[]; keyMap?: undefined });
 
-/** Projeção do caso bruto (J8): escolhe/renomeia/trunca campos — nunca altera o conteúdo. */
+/**
+ * Projeção do caso bruto (J8): escolhe/renomeia/trunca campos — nunca altera o
+ * conteúdo. `untrusted` é SÓ DECLARATIVO: não muda o corpo enviado (o
+ * `projectState` ignora o campo). O lint `state.untrusted_inert` usa a marca
+ * para cobrar a frase de proteção nas `instructions`; aplicá-la é a hipótese
+ * H2 (J4).
+ */
 export interface JevStateView {
   fields: { from: string; as: string; maxChars?: number; untrusted?: boolean }[];
 }
@@ -258,6 +264,8 @@ export interface JevScoredAnswer {
   absError?: number;
   /** A célula veio fora do contrato (conta errado; p uniforme). */
   invalid?: boolean;
+  /** A resposta foi uma RECUSA declarada (`type: "refusal"`): inválida e pior caso, contada à parte. */
+  refused?: boolean;
   /** As reps discordaram do previsto. */
   flipped?: boolean;
   calibrated?: { pTrue: number; pTop: number; brier: number | null; logLoss: number; signal: number; band: JevScoredAnswer['band'] };
@@ -292,6 +300,8 @@ export interface JevMetrics {
   /** Pontuados (ok + invalid em todas as reps). */
   nScored: number;
   nInvalid: number;
+  /** Recusas declaradas (`answer.refusal`), contadas à parte; já incluídas em `nInvalid`. Ausente = 0/record antigo. */
+  nRefused?: number;
   /** Sem nota (error/blocked). */
   nNoScore: number;
   /** `null` (como logLoss/ece/eceAdaptive/aurc/coverageAtAuto) = nada pontuado (`nScored = 0`). */
@@ -342,6 +352,8 @@ export interface JevMetricsHeadline {
   coverageAtAuto: number | null;
   precisionAtAuto: number | null;
   wrongAuto: number;
+  /** Recusas declaradas pelo modelo (só presente quando > 0). */
+  nRefused?: number;
   p50Ms: number | null;
   p95Ms: number | null;
   costPer1kDecisions: number | null;

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { runToCompletion } from './orchestrator.js';
-import { generateContestants, lessonsEnabled, llmReflectLessons } from './variator.js';
+import { lessonsEnabled, llmReflectLessons } from './variator.js';
 import { composePrompt } from './engine/promptGroup.js';
 import {
   addToPool,
@@ -28,11 +28,28 @@ import {
   questionKey,
   reevalDecision,
   shouldStopForPatience,
-  techniquesForIteration,
   trainingLabeledPool,
   trainingPromotionPower,
   TRAINING_PATIENCE,
+  variantsCapFor,
 } from './engine/trainingPolicy.js';
+import {
+  contestantsFromDrafts,
+  resolveCandidateSources,
+  resolveSelectionPolicy,
+  selectionEvidenceFinal,
+  selectionEvidenceFromBlock,
+  selectionSplitView,
+  slotsForSources,
+  type CandidateChampion,
+  type CandidateSource,
+  type CandidateSourceInput,
+  type SelectionDecision,
+  type SelectionEvidenceContext,
+  type SelectionPlan,
+  type SelectionPolicy,
+} from './engine/training/index.js';
+import type { BlockDecision, BlockEvidence, BlockPolicy } from './engine/blockPolicy.js';
 import { VerdictCache } from './engine/verdictCache.js';
 import { assertRoleSeparation } from './engine/roleSeparation.js';
 import { withStageCountInRange } from './engine/stageCount.js';
@@ -40,35 +57,26 @@ import { targetModelFor, type LabeledScenario } from './techniques.js';
 import { emitSessionEvent } from './events.js';
 import { saveSession } from './storage.js';
 import { computeMedals } from './medals.js';
-import {
-  contaminationInputFromRun,
-  judgeScoreFromVerdicts,
-  pickWinner,
-  promotionEventFields,
-  safetyInputFromRun,
-  type RankEntry,
-} from './rank.js';
+import { promotionEventFields } from './rank.js';
 import {
   holdoutConfirmationText,
   HOLDOUT_RATIO_DEFAULT,
   holdoutSkipLeavesUnvalidated,
   MIN_HOLDOUT_SCENARIOS,
-  selectionView,
   splitHoldout,
-  trainOnlyView,
 } from './holdout.js';
 import { meanCiSummary, pairCoverage, pairDiffs, pairedStageScores, stageScoresByContestant, type PairScore } from './stats.js';
 import { formatIterationGate, pairedSignificance, VERDICT_SCORE } from './stats.js';
 import { BudgetLedger, isControlSignal } from './budget.js';
 import { mergeFailureCounts } from './engine/verdictIntegrity.js';
 import { estimateInputFromConfig, estimateRunCost, makeCallEstimator } from './estimate.js';
-import { reasoningLevelForRole } from './modelCaps.js';
-import { AUDITABLE_ROLES, listModels, reconcileAtRunEnd } from './openrouter.js';
+import { AUDITABLE_ROLES, getGateway, listModels, reconcileAtRunEnd, type OpenRouterGateway } from './openrouter.js';
 import { enforceRunCompliance } from './lgpd.js';
 import type {
   Contestant,
   HoldoutSkipReason,
   IterationGate,
+  IterationLookRecord,
   PromotionReeval,
   RunCtx,
   RunRecord,
@@ -96,70 +104,11 @@ interface Champion {
   label: string;
 }
 
-/**
- * Judge-score 0-100 do contestant na run. Usa o agregado do orchestrator
- * (preenchido quando houve juiz de referencia); em runs legadas, sem
- * `judgeScoreByContestant`, cai nos vereditos listwise dos estagios
- * (`stage.judge.verdictByContestant`).
- */
-function judgeScoreOf(run: RunRecord, contestantId: string): number {
-  const agg = run.judgeScoreByContestant?.[contestantId];
-  if (agg !== undefined) return agg;
-  return judgeScoreFromVerdicts(
-    run.stages.map(
-      (s) =>
-        s.referenceJudge?.verdictByContestant?.[contestantId] ??
-        s.judge?.verdictByContestant?.[contestantId],
-    ),
-  );
-}
-
-/** Placement medio do contestant nos estagios COM duelo (undefined se nenhum duelo). */
-function meanPlacementOf(run: RunRecord, contestantId: string): number | undefined {
-  const placements = run.stages
-    .map((s) => s.duels?.placementByContestant?.[contestantId])
-    .filter((p): p is number => p !== undefined);
-  if (!placements.length) return undefined;
-  return placements.reduce((sum, p) => sum + p, 0) / placements.length;
-}
-
-/**
- * Monta as entradas do ranking de selecao (port do evolve.mjs do prompt-arena).
- * `controlId` e a REGUA desta iteracao ('original' na 0, 'carry' nas demais):
- * ela nao disputa o titulo, entao seu promptLen e zerado — o desempate por
- * tamanho so vale entre candidatas.
- * IMPL-071 (R-20:REC-6): e, dentre as candidatas, so vale entre as com o
- * contrato never-break v2 VERDE (variante gerada pelo reescritor que passou
- * pelo gate de 3 camadas com `contracts` ativo). Sem isso o desempate
- * "o mais curto vence" premiava quem APAGA texto — inclusive cláusulas
- * defensivas que o gate substring nao protege.
- * Exportado para os testes de contrato (test/trainer-size-floor.test.ts).
- */
-export function buildRankEntries(
-  run: RunRecord,
-  controlId: string,
-  opts: { contractsActive?: boolean } = {},
-): RankEntry[] {
-  return run.contestants.map((c) => {
-    const isControl = c.id === controlId;
-    let errored = 0;
-    for (const s of run.stages) {
-      for (const r of s.responses) {
-        if (r.contestantId === c.id && r.status === 'error') errored++;
-      }
-    }
-    const contratoVerde = !isControl && Boolean(opts.contractsActive) && Boolean(c.techniqueId);
-    return {
-      id: c.id,
-      label: c.label,
-      isControl,
-      judgeScore: judgeScoreOf(run, c.id),
-      meanPlacement: meanPlacementOf(run, c.id),
-      errored,
-      promptLen: contratoVerde ? (c.systemPrompt ?? '').length : 0,
-    };
-  });
-}
+// F4: `buildRankEntries` (e o judge-score/placement que ele lê) mudou para a
+// fonte única `src/engine/training/selection.ts` — o trainer e a política
+// `fixed-n` usam a MESMA função. Re-exportado para os testes de contrato
+// (`test/trainer-size-floor.test.ts`).
+export { buildRankEntries } from './engine/training/index.js';
 
 // IMPL-065 (R-05:REC-4): a régua de item CURADO e a declaração de campeão são
 // FONTE ÚNICA em `engine/trainingPolicy.ts` (os dois trainers re-exportam) — a
@@ -558,6 +507,16 @@ export interface StartTrainingOpts {
    * (default); `false` = desligado; instância = injetada (testes/diagnóstico).
    */
   verdictCache?: VerdictCache | false;
+  /**
+   * F4 — costuras injetadas (ausente = registro/`resolve*` + gateway padrão):
+   * fontes de candidatos e política de seleção. O caso normal usa o registro
+   * (`training.candidates.sources`/selectores); a injeção é para testes e para
+   * quem chama o motor direto.
+   */
+  candidateSources?: CandidateSource[];
+  selectionPolicy?: SelectionPolicy;
+  /** F4 — gateway entregue às fontes/políticas por injeção (default: `getGateway()`). */
+  gateway?: OpenRouterGateway;
 }
 
 /**
@@ -708,6 +667,15 @@ export function variationConfigFrom(cfg: TrainingConfig): VariationConfig {
     // para toda iteração, a re-avaliação e o holdout — sem esta linha a flag da
     // sessão sumia na run e o artefato dizia "auditável" sem ter sido.
     auditable: cfg.auditable,
+    // F2: campos RESERVADOS (rigor, sampling, scenarioSample, candidates,
+    // holdout) repassados para que a iteração e o holdout não os percam quando
+    // a task dona liberar o campo. Enquanto pendentes, o gate recusa antes do
+    // zod; a cópia é só contrato/tipo. `decisionJudge` já vai inteiro acima.
+    ...(cfg.rigor !== undefined ? { rigor: cfg.rigor } : {}),
+    ...(cfg.sampling !== undefined ? { sampling: cfg.sampling } : {}),
+    ...(cfg.scenarioSample !== undefined ? { scenarioSample: cfg.scenarioSample } : {}),
+    ...(cfg.candidates !== undefined ? { candidates: cfg.candidates } : {}),
+    ...(cfg.holdout !== undefined ? { holdout: cfg.holdout } : {}),
   };
 }
 
@@ -784,7 +752,6 @@ async function trainingLoop(
   const cfg = record.config;
   const sessionId = record.id;
   const optimizerModelId = cfg.optimizerModelId ?? cfg.datagenModelId;
-  const promptOptimization = cfg.promptOptimization !== false;
   const hasBase = Boolean(cfg.basePrompt && cfg.basePrompt.trim());
   // IMPL-002: ausente = margem pratica default max(1; 50/n), resolvida NO GATE
   // (depende do n de pares da iteracao). O gate tambem exige p ajustado <= 0,05.
@@ -896,8 +863,19 @@ async function trainingLoop(
   // Enquanto nada foi promovido o campeão É a base: o carry já a re-testa, e
   // repetir o 'original' seria um candidato nulo pago (e mais um no max-T).
   let promovidas = 0;
+  // F4 — costuras do treinador: fontes de candidatos e política de seleção.
+  // O registro é resolvido UMA vez por sessão (config `candidates.sources` ou
+  // seletores registrados); `opts.*` injeta direto (testes/chamador direto).
+  const candidateSources = opts.candidateSources ?? resolveCandidateSources(cfg);
+  const selectionPolicy = opts.selectionPolicy ?? resolveSelectionPolicy(cfg);
+  const gateway = opts.gateway ?? getGateway();
   // IMPL-013: K ≤ 6 técnicas por iteração; acima disso elas rodam na sessão.
+  // A semente é a MESMA de antes (`techniques:<sessionId>`) e agora também é a
+  // `seed` entregue às fontes (o rodízio da fonte `techniques` a usa igual).
   const techSeed = seedFromId(`techniques:${sessionId}`);
+  const candidateSeed = techSeed;
+  const totalSlots = variantsCapFor(cfg);
+  const sourceSlots = slotsForSources(totalSlots, candidateSources.length);
   // IMPL-061: conjunto rotulado (demos few-shot REAIS) da iteração 0. Os
   // cenários só congelam DEPOIS da run 0 — então aqui só entra lista EXATA da
   // config (customStages, ou seed que já cobre `stages`) e só quando NENHUMA
@@ -983,41 +961,16 @@ async function trainingLoop(
         break;
       }
 
-      // 1) Resolve as variantes desta iteracao.
-      let contestants: Contestant[];
+      // 1) Resolve as variantes desta iteracao (F4: fontes de candidatos).
+      // A fonte default `techniques` embrulha o rodízio + o reescritor atuais;
+      // fontes novas (P1/P2/testes) entram pelo registro sem tocar aqui. O
+      // trainer segue dono do contexto (pai/pool, lições, reflexão LLM, demos).
+      let basePromptFonte: string | undefined;
+      let licoesFonte: string | undefined;
+      let rotuladosFonte: LabeledScenario[];
       if (i === 0) {
-        contestants = await generateContestants({
-          apiKey,
-          modelId: cfg.contestantModelId,
-          theme: cfg.theme,
-          basePrompt: cfg.basePrompt,
-          originalPrompt: cfg.basePrompt,
-          includeOriginal: hasBase,
-          techniqueIds: techniquesForIteration(cfg.techniqueIds, i, techSeed),
-          manualVariants: cfg.manualVariants,
-          promptOptimization,
-          optimizerModelId,
-          reasoningLevel: cfg.reasoning?.rewriter,
-          timeoutMs: cfg.timeoutMs,
-          ctx,
-          maxPricePerMTok: cfg.maxPricePerMTok,
-          // Contratos never-break (F2/P0.3): valem em toda iteracao.
-          contracts: cfg.contracts,
-          // IMPL-011: juiz do diff do contrato = 1º juiz da run (não o reescritor).
-          contractJudgeModelId: cfg.judgeModelIds?.[0],
-          // Verificações do contrato no MESMO raciocínio da run (juiz/competidor).
-          contractJudgeReasoningLevel: reasoningLevelForRole(cfg.reasoning, 'judge'),
-          contestantReasoningLevel: cfg.reasoning?.competitor,
-          // Multi-prompt (F2/P0.4): evolui 1 fragmento, irmaos congelados.
-          promptGroup: cfg.promptGroup,
-          promptId: cfg.promptId,
-          // Fase 4: sem `runner='agent'` o treino com agente rodaria como chat (§29.2).
-          runner: cfg.agent ? 'agent' : undefined,
-          // IMPL-066: capacidades do catálogo do modelo sob teste.
-          targetModel,
-          // IMPL-061: demos few-shot REAIS (vazio = a técnica decai sem inventar).
-          labeledScenarios: labeledIt0,
-        });
+        basePromptFonte = cfg.basePrompt;
+        rotuladosFonte = labeledIt0;
       } else {
         // IMPL-060/IMPL-062: a base de derivação é o PAI (pool Pareto com
         // fatias múltiplas) ou o campeão (elitismo explícito). O dossiê de
@@ -1066,47 +1019,47 @@ async function trainingLoop(
             hint = hint0;
           }
         }
-        contestants = await generateContestants({
-          apiKey,
-          modelId: cfg.contestantModelId,
-          theme: cfg.theme,
-          // F4.1: com pool >1 a base de DERIVACAO vem do pai amostrado (pais
-          // diversos — o GEPA mostra que colapsar num unico campeao e preso a
-          // otimo local). A REGUA ('carry') continua sendo o campeao: o gate por
-          // margem nao muda de significado.
-          basePrompt: pai?.text ?? champion!.systemPrompt,
-          originalPrompt: cfg.basePrompt,
-          carryPrompt: champion!.systemPrompt,
-          carryLabel: `Melhor it.${i}`,
-          carryParentId: champion!.contestantId,
-          includeOriginal: hasBase && promovidas > 0,
-          techniqueIds: techniquesForIteration(cfg.techniqueIds, i, techSeed),
-          manualVariants: cfg.manualVariants,
-          promptOptimization,
-          optimizerModelId,
-          analysisHint: hint,
-          reasoningLevel: cfg.reasoning?.rewriter,
-          timeoutMs: cfg.timeoutMs,
-          ctx,
-          maxPricePerMTok: cfg.maxPricePerMTok,
-          // Contratos never-break (F2/P0.3): valem em toda iteracao.
-          contracts: cfg.contracts,
-          // IMPL-011: juiz do diff do contrato = 1º juiz da run (não o reescritor).
-          contractJudgeModelId: cfg.judgeModelIds?.[0],
-          // Verificações do contrato no MESMO raciocínio da run (juiz/competidor).
-          contractJudgeReasoningLevel: reasoningLevelForRole(cfg.reasoning, 'judge'),
-          contestantReasoningLevel: cfg.reasoning?.competitor,
-          // Multi-prompt (F2/P0.4): evolui 1 fragmento, irmaos congelados.
-          promptGroup: cfg.promptGroup,
-          promptId: cfg.promptId,
-          // Fase 4: mesmo runner nas iteracoes seguintes (agente quando config.agent).
-          runner: cfg.agent ? 'agent' : undefined,
-          // IMPL-066: capacidades do catálogo do modelo sob teste.
-          targetModel,
-          // IMPL-061: demos do TREINO pinado (holdout fora; só âncora humana).
-          labeledScenarios: trainingLabeledPool(pinnedStages ?? [], humanRefs),
-        });
+        // F4.1: com pool >1 a base de DERIVACAO vem do pai amostrado (pais
+        // diversos — o GEPA mostra que colapsar num unico campeao e preso a
+        // otimo local). A REGUA ('carry') continua sendo o campeao: o gate por
+        // margem nao muda de significado.
+        basePromptFonte = pai?.text ?? champion!.systemPrompt;
+        licoesFonte = hint;
+        // IMPL-061: demos do TREINO pinado (holdout fora; só âncora humana).
+        rotuladosFonte = trainingLabeledPool(pinnedStages ?? [], humanRefs);
       }
+      const championInfo: CandidateChampion | undefined = champion
+        ? { contestantId: champion.contestantId, systemPrompt: champion.systemPrompt, label: champion.label }
+        : undefined;
+      const sourceInputs: CandidateSourceInput[] = candidateSources.map((_source, idx) => ({
+        iteration: i,
+        iterations: cfg.iterations,
+        slots: sourceSlots[idx] ?? totalSlots,
+        seed: candidateSeed,
+        ...(championInfo ? { champion: championInfo } : {}),
+        ...(basePromptFonte !== undefined ? { basePrompt: basePromptFonte } : {}),
+        // i=0: controle original só com base; i>0: carry sempre, original só
+        // depois da primeira promoção (evita candidato nulo pago).
+        includeOriginal: i === 0 ? hasBase : hasBase && promovidas > 0,
+        ...(licoesFonte !== undefined ? { lessons: licoesFonte } : {}),
+        labeledScenarios: rotuladosFonte,
+        trainScenarios: i === 0 ? [] : (pinnedStages ?? []),
+        ...(prevRun ? { previousRun: prevRun } : {}),
+        config: cfg,
+        apiKey,
+        gateway,
+        ctx,
+        catalog: catalogo,
+        ...(targetModel ? { targetModel } : {}),
+      }));
+      const draftGroups = await Promise.all(
+        candidateSources.map((source, idx) => source.propose(sourceInputs[idx])),
+      );
+      // Ordem/ids/origem: fonte única em `engine/training/candidates.ts`.
+      const contestants = contestantsFromDrafts(draftGroups, candidateSources, {
+        modelId: cfg.contestantModelId,
+        ...(cfg.agent ? { runner: 'agent' as const } : {}),
+      });
 
       if (contestants.length < 2) {
         throw new Error(`Iteracao ${i + 1}: variantes insuficientes (${contestants.length}).`);
@@ -1130,6 +1083,76 @@ async function trainingLoop(
       emitSessionEvent({ type: 'iteration.started', sessionId, iteration: i, runId });
       log(sessionId, `iteracao ${i + 1}/${cfg.iterations} -> run ${runId} (${contestants.length} variantes)`);
 
+      // F4 — o laço orquestra a POLÍTICA de seleção: o plano de blocos da
+      // política vira o `blockPolicy` da costura do orquestrador (F5). Entre
+      // blocos, o adaptador chama `policy.decide` (fase `block`, com `drop`);
+      // a decisão de promoção fica para o fim da run (fase `final`, com as
+      // finais/duelos e os agregados) — é o que reproduz o `pickWinner` de hoje
+      // byte a byte, inclusive no desempate por placement de duelo.
+      const controlId = i === 0 ? 'original' : 'carry';
+      let iterationPlan: SelectionPlan | undefined;
+      const blockDecisions: SelectionDecision[] = [];
+      // E2 — estado das paradas desta iteração: cada `meta.look` da política
+      // vira um `iteration.look`, entra no record da iteração e (via
+      // `pendingLooks`) é gravado já ao fim de cada parada — interrupção/queda
+      // entre paradas guarda o que foi concluído. Com `fixed-n` fica vazio: o
+      // record e os eventos são os de sempre.
+      const looksState: IterationLookRecord[] = [];
+      const recordLook = (look: IterationLookRecord | undefined): void => {
+        if (!look) return;
+        if (looksState.some((l) => l.look === look.look)) return;
+        looksState.push(look);
+        record.pendingLooks = {
+          iteration: i,
+          runId,
+          looks: looksState.map((l) => ({ ...l })),
+        };
+        emitSessionEvent({ type: 'iteration.look', sessionId, iteration: i, runId, look });
+        // O storage serializa as gravações da sessão; agendar aqui não bloqueia
+        // o laço de blocos (o callback do orquestrador é síncrono).
+        void saveSession(record).catch(() => undefined);
+      };
+      const planInput = (stageCount: number) => ({
+        iteration: i,
+        iterations: cfg.iterations,
+        stageCount,
+        candidateIds: contestants.map((c) => c.id),
+        controlId,
+        config: cfg,
+        ...(championInfo ? { champion: championInfo } : {}),
+      });
+      const evidenceContext = (): SelectionEvidenceContext => ({
+        iteration: i,
+        controlId,
+        config: cfg,
+        minGain,
+        contractsActive: Boolean(cfg.contracts),
+        contestants,
+        plan: iterationPlan ?? { blocks: [] },
+        decisions: blockDecisions,
+        ...(pinnedStages !== undefined ? { pinnedStages, holdoutStages } : {}),
+      });
+      const selectionBlockPolicy: BlockPolicy = {
+        id: `selection:${selectionPolicy.id}`,
+        plan: (stageCount: number): number[][] => {
+          iterationPlan = selectionPolicy.plan(planInput(stageCount));
+          return iterationPlan.blocks;
+        },
+        afterBlock: (blockEvidence: BlockEvidence): BlockDecision => {
+          const isLastBlock = blockEvidence.blockIndex >= blockEvidence.blocksTotal - 1;
+          // A decisão do ÚLTIMO bloco espera a run terminar (finais/duelos e
+          // agregados): o trainer chama `decide` uma vez com a evidência final.
+          if (isLastBlock) return { action: 'continue' };
+          const decision = selectionPolicy.decide(
+            selectionEvidenceFromBlock(blockEvidence, evidenceContext()),
+          );
+          blockDecisions.push(decision);
+          recordLook(decision.meta?.look as IterationLookRecord | undefined);
+          const drop = decision.drop && decision.drop.length > 0 ? { drop: decision.drop } : {};
+          return { action: decision.action === 'continue' ? 'continue' : 'stop', ...drop };
+        },
+      };
+
       // web-code#11: a rodada pinada roda SÓ a fatia de treino — `stages` diz
       // isso (como o holdout e a re-avaliação já faziam). Com `cfg.stages` a
       // tela mostrava "10/20" para sempre e a estimativa das portas de
@@ -1146,6 +1169,7 @@ async function trainingLoop(
           parentRunId: prevRun?.id,
           parentLedger: ledger,
           signal: opts.signal,
+          blockPolicy: selectionBlockPolicy,
         },
       );
 
@@ -1183,6 +1207,18 @@ async function trainingLoop(
       // 3) Pina o benchmark depois da iteracao 0 (mesmas perguntas em todas),
       //    com split anti-overfit: a fatia de holdout fica FORA da selecao e so
       //    entra no gate final (ver finalizeHoldout).
+      // F4: a MESMA visão de seleção que a política usa no gate (fonte única
+      // em `engine/training/selection.ts`): split da iteração 0, holdout fora
+      // da seleção (web-code#1) e leave-demos-out (IMPL-061) — a pergunta que
+      // algum prompt da run carrega como demo sai da SELEÇÃO para todos; o
+      // holdout nunca é fonte de demo, e se uma demo coincidir com ele, a
+      // pergunta sai também do teste cego.
+      const splitView = selectionSplitView(runRec, {
+        iteration: i,
+        pinnedStages,
+        holdoutStages,
+        holdoutRatio: cfg.holdoutRatio,
+      });
       if (i === 0) {
         const specs = runRec.stages
           .map((s) => s.spec)
@@ -1191,63 +1227,67 @@ async function trainingLoop(
         // contagem de itens curados (âncora humana) da declaração de campeão.
         // As fatias do pool (IMPL-062) saem só do TREINO, logo abaixo.
         todasSpecs = specs;
-        if (cfg.holdoutRatio !== 0) {
+        pinnedStages = splitView.pinnedStages ?? specs;
+        holdoutStages = splitView.holdoutStages;
+        if (cfg.holdoutRatio === 0) {
+          markHoldoutSkip(record, 'disabled');
+        } else if (splitView.split?.strength === 'confirmacao-fraca') {
           // IMPL-050: piso ABSOLUTO de 10 cenários + ratio default 0,3. Fatia
           // curta não é holdout: é "confirmação fraca" (`strength`), o campeão
           // sai com `holdoutSkipped` e a palavra "validado" fica bloqueada
           // (ver `holdoutConfirmationText`).
-          const split = splitHoldout(specs, cfg.holdoutRatio ?? HOLDOUT_RATIO_DEFAULT);
-          pinnedStages = split.train;
-          holdoutStages = split.holdout;
-          if (split.strength === 'confirmacao-fraca') {
-            // web-code#8/cli#9: o MOTIVO fica gravado — sessão pequena não é
-            // "pulada por orçamento".
-            markHoldoutSkip(record, 'min-scenarios');
-            log(sessionId, holdoutConfirmationText(split.reserved.length, { strength: split.strength }));
-          }
-        } else {
-          pinnedStages = specs;
-          markHoldoutSkip(record, 'disabled');
+          // web-code#8/cli#9: o MOTIVO fica gravado — sessão pequena não é
+          // "pulada por orçamento".
+          markHoldoutSkip(record, 'min-scenarios');
+          log(sessionId, holdoutConfirmationText(splitView.split.reserved.length, { strength: splitView.split.strength }));
         }
         record.pinnedStages = pinnedStages;
         // O pool/diagnóstico Pareto medem a SELEÇÃO: instâncias e fatias do
         // TREINO (a fatia de holdout não entra na matriz candidato × cenário).
         nInstancias = pinnedStages.length;
         fatiasMultiplas = sliceKeysOf(pinnedStages).length > 1;
+      } else {
+        holdoutStages = splitView.holdoutStages;
       }
-
-      // web-code#1: a SELEÇÃO nunca vê a fatia de holdout. A run da iteração 0
-      // cobriu todos os cenários (é nela que eles nascem); daqui em diante o
-      // gate, a re-avaliação, as medalhas, o pool e as lições da próxima
-      // iteração leem só as etapas de TREINO — senão o campeão seria escolhido
-      // em parte nos mesmos cenários que o gate final depois "valida". Só na
-      // iteração 0: as seguintes já rodam pinadas no treino (e o orchestrator
-      // clona as specs pinadas — a identidade de objeto só vale aqui).
-      // IMPL-061 — leave-demos-out: a pergunta que algum prompt da run carrega
-      // como demo (bloco <exemplos_reais>) sai da SELEÇÃO para todos (o prompt
-      // a acertaria de graça). O holdout nunca é fonte de demo; por defesa, se
-      // uma demo coincidir com ele, a pergunta sai também do teste cego.
-      const demoQs = demoQuestionsOf(runRec.contestants.map((c) => c.systemPrompt));
-      if (demoQs.size && holdoutStages.some((s) => demoQs.has(questionKey(s.question)))) {
-        holdoutStages = holdoutStages.filter((s) => !demoQs.has(questionKey(s.question)));
+      if (splitView.holdoutDemoRemoved > 0) {
         log(sessionId, `holdout: pergunta(s) usada(s) como demo removida(s) do teste cego (${holdoutStages.length} restam)`);
       }
-      const visaoTreino = i === 0 && holdoutStages.length > 0 ? trainOnlyView(runRec, pinnedStages ?? []) : runRec;
-      const selRun = demoQs.size
-        ? selectionView(visaoTreino, (spec) => !demoQs.has(questionKey((spec as StageSpec).question)))
-        : visaoTreino;
-      if (demoQs.size) {
-        log(sessionId, `few-shot: ${demoQs.size} cenario(s) usados como demo fora da selecao desta iteracao (leave-demos-out)`);
+      if (splitView.demoQuestions.size) {
+        log(sessionId, `few-shot: ${splitView.demoQuestions.size} cenario(s) usados como demo fora da selecao desta iteracao (leave-demos-out)`);
       }
+      const demoQs = splitView.demoQuestions;
+      const selRun = splitView.view;
       runsById.set(selRun.id, selRun);
 
-      // 4) Gate de promocao (port do evolve.mjs + IMPL-002): a melhor variante
-      //    so vira campea se superar a REGUA desta iteracao por >= minGain
-      //    pontos de judge-score E passar no max-T sobre as K variantes (p
-      //    ajustado <= 0,05 — a "melhor de K" nao ganha mais sozinha). A regua e
-      //    o 'original' (base) na iteracao 0 e o 'carry' (campeao anterior
-      //    re-testado verbatim) nas demais.
-      const controlId = i === 0 ? 'original' : 'carry';
+      // 4) Gate de promocao (port do evolve.mjs + IMPL-002): a POLÍTICA de
+      //    seleção decide na evidência final da run (com finais/duelos e
+      //    agregados). `fixed-n` roda o MESMO `pickWinner` de hoje: a melhor
+      //    variante só vira campeã se superar a REGUA desta iteracao por >=
+      //    minGain pontos de judge-score E passar no max-T sobre as K variantes
+      //    (p ajustado <= 0,05). A regua e o 'original' (base) na iteracao 0 e
+      //    o 'carry' (campeao anterior re-testado verbatim) nas demais.
+      const finalPlan = iterationPlan ?? selectionPolicy.plan(planInput(runRec.stages.length));
+      iterationPlan = finalPlan;
+      const finalDecision = selectionPolicy.decide(
+        selectionEvidenceFinal(runRec, {
+          iteration: i,
+          controlId,
+          config: cfg,
+          minGain,
+          contractsActive: Boolean(cfg.contracts),
+          contestants: runRec.contestants,
+          plan: finalPlan,
+          decisions: blockDecisions,
+          ...(pinnedStages !== undefined ? { pinnedStages } : {}),
+          holdoutStages,
+          spentUsd: ledger.snapshot().spentUsd,
+          eliminatedContestantIds: runRec.eliminatedContestants ?? [],
+        }),
+      );
+      // E2: a última parada (ou a promoção/futilidade que a antecedeu) fecha o
+      // `look`; numa parada antecipada a decisão final reusa a terminal, então
+      // isto é no-op (o `look` já foi emitido no bloco).
+      recordLook(finalDecision.meta?.look as IterationLookRecord | undefined);
       // IMPL-005: o ganho e o Δ PAREADO (so etapas com veredito nos DOIS
       // lados; ausente nunca vira 'nao') e, com >10% de pares excluidos, a
       // promocao so vale se sobreviver ao pior/melhor caso (ver pickWinner).
@@ -1255,29 +1295,37 @@ async function trainingLoop(
         selRun.stages,
         selRun.contestants.map((c) => c.id),
       );
-      // IMPL-071: o desempate por tamanho só vale entre variantes com o
-      // contrato never-break v2 verde (ver buildRankEntries).
-      const pick = pickWinner(
-        buildRankEntries(selRun, controlId, { contractsActive: Boolean(cfg.contracts) }),
-        {
-          minGain,
-          scoresById,
-          // IMPL-067: campeã que cola span ≥ 8 tokens de cenário/gabarito/
-          // explicação do juiz NÃO é promovida; o containment vai no gate.
-          contamination: contaminationInputFromRun(selRun, controlId),
-          // IMPL-069: nova violação em âncora crítica (adversarial) = fora da
-          // disputa antes da utilidade (segurança → utilidade).
-          safety: safetyInputFromRun(selRun),
-        },
-      );
+      let gain = finalDecision.gain ?? 0;
+      const bestId = finalDecision.bestId;
+      let gate: IterationGate | undefined = finalDecision.gate;
+      let reevalRun: RunRecord | undefined;
+      const candidateId =
+        finalDecision.action === 'promote' && finalDecision.candidateId
+          ? finalDecision.candidateId
+          : undefined;
+      const candidate = candidateId ? selRun.contestants.find((c) => c.id === candidateId) : undefined;
+      const controlC = selRun.contestants.find((c) => c.id === controlId);
       // IMPL-013: passou no gate da melhor de K → re-avaliação LIMPA num
       // minibatch antes de confirmar (as avaliações da seleção não confirmam a
       // própria seleção). Sem régua (treino sem prompt base, iteração 0) não há
       // contra quem re-avaliar: a melhor vence por definição, como antes.
-      let gate: IterationGate | undefined = pick.gate;
-      let reevalRun: RunRecord | undefined;
-      let confirmed = pick.isWinner && Boolean(pick.best);
-      if (confirmed && pick.best && pick.control) {
+      let confirmed = Boolean(candidateId && candidate);
+      if (confirmed && candidate && controlC && candidateId) {
+        // E2 — reavaliação limpa prefere cenários de SELEÇÃO AINDA NÃO
+        // revelados (a parada antecipada deixou cenários de treino sem rodar):
+        // o minibatch sai do pool não revelado com a MESMA regra de tamanho de
+        // hoje; sem sobra, cai no minibatch de sempre sobre o treino pinado.
+        // Com `fixed-n` não há bloco pulado: o caminho é byte a byte o de antes.
+        let reevalStages = (pinnedStages ?? []).filter((s) => !demoQs.has(questionKey(s.question)));
+        if (runRec.stoppedAfterBlock !== undefined) {
+          const revealedSpecs = new Set<unknown>(
+            selRun.stages.filter((s) => !s.skipped && Boolean(s.judge)).map((s) => s.spec),
+          );
+          const fresh = (pinnedStages ?? []).filter(
+            (s) => !revealedSpecs.has(s) && !demoQs.has(questionKey(s.question)),
+          );
+          if (fresh.length > 0) reevalStages = fresh;
+        }
         const r = await reevaluateCandidate({
           cfg,
           apiKey,
@@ -1285,9 +1333,9 @@ async function trainingLoop(
           iteration: i,
           selectionRun: selRun,
           controlId,
-          candidateId: pick.best.id,
+          candidateId,
           // IMPL-061: cenário usado como demo não re-avalia (seria acerto de graça).
-          trainStages: (pinnedStages ?? []).filter((s) => !demoQs.has(questionKey(s.question))),
+          trainStages: reevalStages,
           // IMPL-080: re-avaliação LIMPA = vereditos novos (sem o cache da sessão).
           ledger: semCache(),
           signal: opts.signal,
@@ -1295,6 +1343,10 @@ async function trainingLoop(
         reevalRun = r.run;
         syncLedger();
         confirmed = r.reeval.confirmed;
+        // E2 — com parada antecipada o ganho EXIBIDO vem da reavaliação limpa
+        // (e do holdout no gate final), nunca da parada que disparou; o
+        // `gate.gainPp` da parada continua no record como auditoria rotulada.
+        if (finalDecision.meta?.gainFromReeval === true) gain = r.reeval.gainPp;
         if (gate) {
           gate = confirmed
             ? { ...gate, reeval: r.reeval }
@@ -1302,26 +1354,25 @@ async function trainingLoop(
         }
         log(
           sessionId,
-          `re-avaliacao limpa de ${pick.best.id} em ${r.reeval.size} cenarios: Δ ${r.reeval.gainPp.toFixed(1)}pp — ${
+          `re-avaliacao limpa de ${candidateId} em ${r.reeval.size} cenarios: Δ ${r.reeval.gainPp.toFixed(1)}pp — ${
             confirmed ? 'confirmada' : `NAO confirmada${r.reeval.runStatus ? ` (run ${r.reeval.runStatus})` : ''}`
           }`,
         );
       }
       let promoted = false;
-      if (confirmed && pick.best) {
-        const wc = runRec.contestants.find((c) => c.id === pick.best!.id);
+      if (confirmed && candidateId && candidate) {
+        const wc = runRec.contestants.find((c) => c.id === candidateId);
         champion = {
-          contestantId: pick.best.id,
+          contestantId: candidateId,
           // Multi-prompt: o campeao e o FRAGMENTO evoluido (nunca o composto).
           systemPrompt: wc?.promptFragment ?? wc?.systemPrompt ?? champion?.systemPrompt ?? cfg.basePrompt ?? '',
-          label: wc?.label ?? pick.best.id,
+          label: wc?.label ?? candidateId,
         };
-        championIdInLastRun = pick.best.id;
+        championIdInLastRun = candidateId;
         promoted = true;
         promovidas += 1;
       } else if (!champion) {
         // A regua segurou o titulo logo na 1a rodada.
-        const controlC = runRec.contestants.find((c) => c.id === controlId);
         champion = {
           contestantId: controlId,
           // Multi-prompt: o FRAGMENTO (com paciência o laço segue e o carry
@@ -1350,7 +1401,11 @@ async function trainingLoop(
         silvers: medalRow?.silvers ?? 0,
         bronzes: medalRow?.bronzes ?? 0,
         ...(gate ? { gate } : {}),
+        ...(looksState.length > 0 ? { looks: looksState.map((l) => ({ ...l })) } : {}),
       });
+      // A iteração fechou: as paradas dela já vivem na linhagem; o estado
+      // parcial deixa de existir (numa interrupção ele fica no record).
+      if (record.pendingLooks?.iteration === i) delete record.pendingLooks;
 
       // F4.1: promocao entra no POOL (nunca derruba o campeao unico — o pool
       // e aditivo e o champion segue sendo o melhor absoluto p/ holdout).
@@ -1398,14 +1453,14 @@ async function trainingLoop(
           sessionId,
           iteration: i,
           championId: champion.contestantId,
-          gain: pick.gain,
+          gain,
           // IMPL-002: bruto (gain) e corrigido lado a lado, com o p ajustado.
           ...promotionEventFields(gate),
         });
         log(
           sessionId,
           `iteracao ${i + 1}: promovido ${champion.contestantId} (${
-            gate ? formatIterationGate(gate) : `ganho +${pick.gain.toFixed(1)}pp`
+            gate ? formatIterationGate(gate) : `ganho +${gain.toFixed(1)}pp`
           })`,
         );
       }
@@ -1432,7 +1487,7 @@ async function trainingLoop(
       // Só depois de 2 seguidas sem promoção — a 1ª nunca mata a busca
       // (IMPL-013: sob H0 25,8–35,8% das sessões param cedo por azar) — e
       // antecipa a paciência quando ela é configurada acima de 2.
-      const ciGanho = pairedGainCi(scoresById, controlId, pick.best?.id);
+      const ciGanho = pairedGainCi(scoresById, controlId, bestId);
       const minGainPp = gate?.minGain ?? minGain ?? 1;
       const plateau =
         !promoted &&
@@ -1453,7 +1508,7 @@ async function trainingLoop(
           gate?.decision === 'inconclusive'
             ? `parou sem promocao na iteracao ${i + 1} (${semPromocao} seguidas, motivo ${reason}): gate INCONCLUSIVO (${gate.pairing.excludedPairs} de ${gate.pairing.n} pares sem veredito; a decisao muda no pior/melhor caso)`
             : `convergiu na iteracao ${i + 1} por ${reason === 'plateau' ? 'platao' : 'paciencia'} (${semPromocao} seguidas sem promocao${detalheIc}; ${
-                gate ? formatIterationGate(gate) : `ganho ${pick.gain.toFixed(1)}pp < minGain ${minGainPp}`
+                gate ? formatIterationGate(gate) : `ganho ${gain.toFixed(1)}pp < minGain ${minGainPp}`
               })`,
         );
         await saveSession(record);

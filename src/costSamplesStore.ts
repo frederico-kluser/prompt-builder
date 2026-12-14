@@ -13,10 +13,18 @@
 // ⚠️ Não importe do web: toca `node:fs`. A SPA persiste no navegador pelo shim
 // `web/src/engine/openrouter.ts`.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { subscribeCostSamples, type CostCalibrationSample } from './openrouter.js';
-import { CostCalibration, isCostCalibrationSample, setCostCalibrationProvider } from './estimate.js';
+import {
+  CostCalibration,
+  decisionEscalationRateFromRecords,
+  isCostCalibrationSample,
+  setCostCalibrationProvider,
+  setDecisionHistoryProvider,
+  type DecisionHistoryQuery,
+  type EscalationRate,
+} from './estimate.js';
 
 /** Nome do arquivo de amostras dentro do diretório de dados. */
 export const COST_SAMPLES_FILE = 'cost-samples.jsonl';
@@ -47,6 +55,33 @@ export function loadCostSamples(file: string, keep = COST_SAMPLES_KEEP): CostCal
     }
   }
   return out.slice(-keep);
+}
+
+/**
+ * F6 — lê os records de run do diretório (`<data-dir>/runs/*.json`) para o
+ * histórico de escalada do juiz de decisão. Síncrono (o estimador é síncrono),
+ * só leitura e tolerante a arquivo corrompido (ignora só ele). Não normaliza
+ * aqui: `decisionEscalationRateFromRecords` passa cada record por
+ * `normalizeRunRecord` (records antigos do JEV migram na leitura).
+ */
+export function loadDecisionHistoryRecords(runsDir: string): unknown[] {
+  let nomes: string[];
+  try {
+    nomes = readdirSync(runsDir);
+  } catch {
+    return [];
+  }
+  const out: unknown[] = [];
+  for (const nome of nomes) {
+    if (!nome.endsWith('.json')) continue;
+    try {
+      const raw = JSON.parse(readFileSync(join(runsDir, nome), 'utf8')) as unknown;
+      if (raw && typeof raw === 'object') out.push(raw);
+    } catch {
+      // record corrompido/parcial: ignora só ele
+    }
+  }
+  return out;
 }
 
 export interface CostSamplesPersistence {
@@ -120,6 +155,19 @@ export function installCostSamplesPersistence(
     garantirCarga();
     return amostras.length > 0 ? CostCalibration.fromJSON(amostras) : undefined;
   });
+  // F6 — histórico de escalada do juiz de decisão: lê `<data-dir>/runs/*.json`
+  // UMA vez, na primeira estimativa que pergunta (o CLI é um processo por
+  // comando e o `--data-dir` já foi fixado). Sem records = prior (p = 1).
+  let runsHistory: unknown[] | undefined;
+  const decisionProvider = (query: DecisionHistoryQuery): EscalationRate | undefined => {
+    if (runsHistory === undefined) {
+      const base = typeof dataDir === 'function' ? dataDir() : dataDir;
+      runsHistory = loadDecisionHistoryRecords(join(base, 'runs'));
+    }
+    if (runsHistory.length === 0) return undefined;
+    return decisionEscalationRateFromRecords(runsHistory, query);
+  };
+  setDecisionHistoryProvider(decisionProvider);
   const onExit = (): void => flush();
   if (opts.exitHook !== false) process.on('exit', onExit);
 
@@ -134,6 +182,7 @@ export function installCostSamplesPersistence(
       cancelar();
       process.off('exit', onExit);
       setCostCalibrationProvider(undefined);
+      setDecisionHistoryProvider(undefined);
     },
   };
 }

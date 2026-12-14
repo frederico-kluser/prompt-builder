@@ -3,11 +3,12 @@
 
 import { promises as fs } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { runToCompletion } from '../../orchestrator.js';
 import { trainToCompletion } from '../../trainer.js';
 import { prepareOptsFor } from '../../prepareRun.js';
 import { subscribe, subscribeSession } from '../../events.js';
-import { loadRun, loadSession } from '../../storage.js';
+import { loadRun, loadSession, resolveNoiseCalibration } from '../../storage.js';
 import { makeCallEstimator } from '../../estimate.js';
 import { agentExecFields, agentExecRefusalMessage, parseRunConfig } from '../../runConfigSchema.js';
 import { parseArenaConfig, type ArenaConfigFile } from '../../configFile.js';
@@ -25,11 +26,35 @@ import {
   type LibraryItem,
 } from '../../engine/libraryCore.js';
 import { HOLDOUT_RATIO_DEFAULT, splitHoldout } from '../../holdout.js';
-import { formatGateSummary, formatSignificance } from '../../stats.js';
+import {
+  formatGateSummary,
+  formatPowerPlan,
+  formatSignificance,
+  planPower,
+  type PowerPlan,
+} from '../../stats.js';
 import { holdoutSkipReasonText } from '../../holdout.js';
 import { holdoutSkipReasonOf } from '../../engine/sessionDecision.js';
 import { TRAINING_DEFAULT_STAGES } from '../../engine/trainingPolicy.js';
 import { JEV_ENGINE_REMOVED_MESSAGE } from '../../engine/judgeEngine.js';
+import { resolveJudgeSpecFlag, resolveJudgeSpecRefsInConfig } from '../judgeSpecIo.js';
+import {
+  MAX_SCENARIOS_MAX,
+  MAX_SCENARIOS_MIN,
+  STAGE_COUNT_MAX,
+  configuredMaxScenarios,
+  librarySelectionIssues,
+  scenarioSampleIssues,
+  stageCountMessage,
+} from '../../engine/stageCount.js';
+import { sampleScenarioItems } from '../../engine/scenarioSample.js';
+import {
+  FEATURE_PENDING_CODE,
+  FEATURE_PENDING_HINT,
+  featurePendingMessage,
+  pendingFeatureIssues,
+  type PendingFeatureIssue,
+} from '../../engine/featureGate.js';
 import { CliError, DEFAULT_HINT, EXIT, failAndExit, fmtUsd, renderSpend, toCliError, type Output } from '../output.js';
 import { fatalGatewayErrorFromRecord } from '../../openrouter.js';
 import { effectiveRoleTimeouts } from '../../roleLimits.js';
@@ -124,6 +149,12 @@ const OPTIONS = {
   'judge-engine': { type: 'string' },
   // Modelo de decisão do juiz (default `liquid/d1.3-ultra`, snapshot fixado).
   'judge-decision-model': { type: 'string' },
+  // J3: definição versionada do juiz (`builtin@1` ou arquivo judge-spec@1).
+  'judge-spec': { type: 'string' },
+  // J6: júri de modelos de decisão — ids separados por vírgula (2 a 5, sem
+  // alias `~`; o primeiro é o principal) e agregação (`unanimous` | `majority`).
+  'judge-panel': { type: 'string' },
+  'judge-aggregation': { type: 'string' },
   // REMOVIDA (o JEV saiu do produto): só existe para falhar com a solução
   // (`--judge-decision-model`) em vez do genérico "flag desconhecida".
   'jev-judge-model': { type: 'string' },
@@ -166,12 +197,23 @@ const OPTIONS = {
   // IMPL-075: modo AUDITÁVEL — juiz, duelo e gabarito com provedor travado
   // (`allow_fallbacks:false`, `require_parameters:true`); vale sobre o --config.
   auditable: { type: 'boolean' },
+  // ── F2: FLAGS OCULTAS (reservadas; fora do --help e do `config example`) ──
+  // Preenchem os campos reservados da F2 e caem na MESMA recusa
+  // (`config.feature_pending`, exit 3) até a task dona liberar. Ver
+  // `src/engine/featureGate.ts` (tabela PENDING_FEATURES) e a receita de
+  // liberação no topo daquele arquivo.
+  rigor: { type: 'string' },
+  'max-scenarios': { type: 'string' },
+  'target-delta': { type: 'string' },
+  looks: { type: 'string' },
+  'holdout-by': { type: 'string' },
+  'technique-stats': { type: 'string' },
 } as const;
 /** Spec das flags de compare/vary/train — o docs-lint roda os exemplos da doc nela (IMPL-119). */
 export { OPTIONS as RUN_OPTIONS };
 
 /** `--pii-mode` validado (uso errado = exit 2, nada gasto). */
-function piiModeFlag(v: unknown): 'redact' | 'synthetic' | undefined {
+export function piiModeFlag(v: unknown): 'redact' | 'synthetic' | undefined {
   if (v === undefined) return undefined;
   if (v === 'redact' || v === 'synthetic') return v;
   throw new CliError('--pii-mode deve ser "redact" ou "synthetic".', EXIT.USAGE, { flag: '--pii-mode', value: v }, {
@@ -263,6 +305,62 @@ function list(v: unknown): string[] | undefined {
 }
 
 /**
+ * F2 — flags do roadmap → campos equivalentes no RunConfig. As flags ainda
+ * RESERVADAS caem na recusa do gate (`pendingFeatureIssues`, antes do zod);
+ * as já liberadas (`--max-scenarios` D2, `--judge-panel`/`--judge-aggregation`
+ * J6, ...) seguem pelo schema normal com a MESMA validação do arquivo.
+ */
+export function pendingFlagFields(values: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (values.rigor !== undefined) out.rigor = values.rigor;
+
+  const sampling: Record<string, unknown> = {};
+  if (values['max-scenarios'] !== undefined) {
+    const x = Number(values['max-scenarios']);
+    sampling.maxScenarios = Number.isFinite(x) ? x : values['max-scenarios'];
+  }
+  if (values['target-delta'] !== undefined) {
+    const x = Number(values['target-delta']);
+    sampling.targetDeltaPp = Number.isFinite(x) ? x : values['target-delta'];
+  }
+  if (values.looks !== undefined) {
+    const bruto = typeof values.looks === 'string' ? values.looks.trim() : '';
+    if (bruto === 'auto' || bruto === 'off') {
+      sampling.looks = bruto;
+    } else {
+      const nums = bruto.split(',').map((x) => x.trim()).filter(Boolean).map(Number);
+      sampling.looks = nums.length > 0 && nums.every((x) => Number.isFinite(x)) ? nums : values.looks;
+    }
+  }
+  if (Object.keys(sampling).length > 0) out.sampling = sampling;
+
+  const decisionJudge: Record<string, unknown> = {};
+  if (values['judge-panel'] !== undefined) {
+    decisionJudge.panel = list(values['judge-panel']) ?? [values['judge-panel']];
+  }
+  if (values['judge-aggregation'] !== undefined) decisionJudge.aggregation = values['judge-aggregation'];
+  if (values['judge-spec'] !== undefined) decisionJudge.spec = values['judge-spec'];
+  if (Object.keys(decisionJudge).length > 0) out.decisionJudge = decisionJudge;
+
+  if (values['holdout-by'] !== undefined) out.holdout = { by: values['holdout-by'] };
+  if (values['technique-stats'] !== undefined) {
+    out.candidates = { techniqueStats: { path: values['technique-stats'] } };
+  }
+  return out;
+}
+
+/**
+ * F2 — erro do CLI para campo reservado presente (o MESMO código/dica no
+ * `config validate`, no `--config`, nas flags e no MCP via `configFromJson`).
+ */
+export function featurePendingCliError(issues: readonly PendingFeatureIssue[], message?: string): CliError {
+  return new CliError(message ?? featurePendingMessage(issues), EXIT.CONFIG, { pending: issues }, {
+    code: FEATURE_PENDING_CODE,
+    hint: FEATURE_PENDING_HINT,
+  });
+}
+
+/**
  * `--effort-*`: valor fora dos 7 degraus é USO (exit 2) citando a flag —
  * cli#20: antes seguia para o schema e voltava como `config.invalid` com a
  * dica "valide o arquivo", sem arquivo nenhum na história.
@@ -291,7 +389,7 @@ function effort(v: unknown, flag: string): ReasoningLevel | undefined {
  * assim o `--dry-run` a reporta com a estimativa em vez de morrer antes dela.
  * Valor malformado continua erro de uso imediato.
  */
-function resolveBudget(values: Record<string, unknown>, warn: (m: string) => void): BudgetChoice {
+export function resolveBudget(values: Record<string, unknown>, warn: (m: string) => void): BudgetChoice {
   const raw = values.budget;
   if (typeof raw === 'string' && raw.trim()) {
     if (raw.trim().toLowerCase() === 'none') return { kind: 'none' };
@@ -377,22 +475,64 @@ export async function resolveArenaLibrary(
   const lib = libraryRefFrom(file);
   if (lib) {
     const itens = await listItems(lib.profile);
-    const selecionados = lib.ids?.length
-      ? itens.filter((i) => lib.ids!.includes(i.id))
-      : itens;
-    if (!selecionados.length) {
+    const disponiveis = lib.ids?.length ? itens.filter((i) => lib.ids!.includes(i.id)) : itens;
+    if (!disponiveis.length) {
       throw new CliError(
         `Biblioteca "${lib.profile}" sem itens${lib.ids?.length ? ` para os ids ${lib.ids.join(', ')}` : ''}. Rode \`prompt-builder library add/seed --profile ${lib.profile}\`.`,
         EXIT.CONFIG,
       );
     }
+    const maxScenarios = configuredMaxScenarios(config.sampling);
+    // D2 — `scenarios.sample`: amostragem determinística/estratificada ANTES
+    // das checagens de âncora/curadoria — só o que vai RODAR precisa estar
+    // ancorado. Sem `sample`, a seleção inteira segue como hoje.
+    let selecionados: LibraryItem[];
+    if (lib.sample !== undefined) {
+      const sampleIssues = scenarioSampleIssues(lib.sample, maxScenarios);
+      if (sampleIssues.length > 0) {
+        throw new CliError(stageCountMessage(sampleIssues), EXIT.CONFIG, { issues: sampleIssues }, {
+          code: sampleIssues[0]!.code,
+          ...(sampleIssues[0]!.hint ? { hint: sampleIssues[0]!.hint } : {}),
+        });
+      }
+      const size = lib.sample.size;
+      if (typeof size !== 'number') {
+        throw new CliError(
+          'scenarios.sample.size é obrigatório (inteiro 1..5000) quando `scenarios.sample` existe.',
+          EXIT.CONFIG,
+          { sample: lib.sample },
+          { code: 'config.invalid' },
+        );
+      }
+      try {
+        const amostra = sampleScenarioItems(disponiveis, {
+          size,
+          ...(lib.sample.stratifyBy !== undefined
+            ? { stratifyBy: lib.sample.stratifyBy as 'label' | 'dimensionTags' | 'tier' }
+            : {}),
+          ...(typeof lib.sample.seed === 'number' ? { seed: lib.sample.seed } : {}),
+        });
+        selecionados = amostra.selected;
+      } catch (err) {
+        throw new CliError(`scenarios.sample inválido: ${(err as Error).message}`, EXIT.CONFIG, { sample: lib.sample }, {
+          code: 'config.invalid',
+        });
+      }
+    } else {
+      selecionados = disponiveis;
+    }
     const semGabarito = selecionados.filter((i) => !hasGabarito(i));
     if (semGabarito.length) {
+      const ids = semGabarito.map((i) => i.id);
       throw new CliError(
-        `Evolve recusa itens SEM gabarito (reference ou expected) — paridade com o 409 do prompt-arena: ${semGabarito
-          .map((i) => i.id)
-          .join(', ')}. Corrija com \`prompt-builder library verify --profile ${lib.profile}\`.`,
+        `Evolve recusa itens SEM gabarito (reference ou expected) — paridade com o 409 do prompt-arena: ${ids.join(', ')}. ` +
+          `Corrija com \`prompt-builder library verify --profile ${lib.profile}\`.`,
         EXIT.CONFIG,
+        { ids },
+        {
+          code: 'config.scenarios_not_anchored',
+          hint: 'Acima de 50 cenários, todos precisam de âncora; `prompt-builder library verify --profile <id>` lista os sem gabarito.',
+        },
       );
     }
     // IMPL-003: os itens viram customStages DEPOIS do parseRunConfig da
@@ -408,6 +548,19 @@ export async function resolveArenaLibrary(
           .join('; ')}. Corrija com \`prompt-builder library verify --profile ${lib.profile}\`.`,
         EXIT.CONFIG,
       );
+    }
+    // D2 — teto por origem: biblioteca sem `sampling.maxScenarios` segue a
+    // seleção inteira (até o teto absoluto de 5000); com o campo, a seleção
+    // não pode excedê-lo (use `scenarios.sample` para reduzir).
+    const capIssues = librarySelectionIssues({
+      selected: selecionados,
+      ...(maxScenarios !== undefined ? { maxScenarios } : {}),
+    });
+    if (capIssues.length > 0) {
+      throw new CliError(stageCountMessage(capIssues), EXIT.CONFIG, { issues: capIssues }, {
+        code: capIssues[0]!.code,
+        ...(capIssues[0]!.hint ? { hint: capIssues[0]!.hint } : {}),
+      });
     }
     // IMPL-090: curadoria (k de n) + recusas opt-in/holdout ANTES de gastar.
     const status = curationStatus(selecionados);
@@ -450,6 +603,15 @@ export async function resolveArenaLibrary(
     opts.onCuration?.(curation);
     config.customStages = selecionados.map((i) => toStageSpec(i));
     config.stages = selecionados.length;
+    // D2 — reimportação: acima de 50 a biblioteca rodou a seleção inteira SEM
+    // `sampling.maxScenarios`; o record grava o teto efetivo (= seleção) para
+    // `runs export`/`reproduce` devolverem um config que reimporta.
+    if (selecionados.length > STAGE_COUNT_MAX && config.sampling?.maxScenarios === undefined) {
+      config.sampling = {
+        ...(config.sampling ?? {}),
+        maxScenarios: Math.min(MAX_SCENARIOS_MAX, Math.max(MAX_SCENARIOS_MIN, selecionados.length)),
+      };
+    }
   }
   return config;
 }
@@ -464,7 +626,8 @@ export async function readConfigFile(
   pii: { allowPii?: boolean; piiMode?: 'redact' | 'synthetic' } = {},
   opts: ConfigFromJsonOptions = {},
 ): Promise<RunConfig> {
-  return configFromJson(await readJsonFile(file), pii, opts);
+  // J3: `{ path }` de `judging.decision.spec` é relativo ao ARQUIVO de config.
+  return configFromJson(await readJsonFile(file), pii, { ...opts, baseDir: path.dirname(path.resolve(file)) });
 }
 
 export interface ConfigFromJsonOptions {
@@ -475,6 +638,14 @@ export interface ConfigFromJsonOptions {
   inspectOnly?: boolean;
   /** IMPL-090: `--require-approved` e o relato de curadoria (ver `resolveArenaLibrary`). */
   library?: ResolveLibraryOptions;
+  /** J3: diretório-base para resolver `{ path }` da definição do juiz (o do `--config`). */
+  baseDir?: string;
+  /**
+   * D2 — `--max-scenarios <N>` com `--config`: sobrescreve `sampling.maxScenarios`
+   * no JSON cru ANTES do parse (senão a flag seria ignorada em silêncio e uma
+   * lista inline de 200 sem o campo no arquivo não passaria).
+   */
+  maxScenarios?: number;
 }
 
 /**
@@ -494,7 +665,7 @@ export async function configFromJson(
   // olha o JSON cru ANTES do parse (a mensagem não depende de a config agente
   // ser válida — arena-agent-config@1 também cai aqui) e o resultado depois.
   if (!opts.inspectOnly) refuseAgentExec(input);
-  const config = await configFromJsonUnchecked(input, pii, opts.library);
+  const config = await configFromJsonUnchecked(input, pii, opts.library, opts.baseDir, opts.maxScenarios);
   if (!opts.inspectOnly) refuseAgentExec(config);
   return config;
 }
@@ -512,6 +683,8 @@ async function configFromJsonUnchecked(
   input: unknown,
   pii: { allowPii?: boolean; piiMode?: 'redact' | 'synthetic' },
   library: ResolveLibraryOptions = {},
+  baseDir?: string,
+  maxScenariosOverride?: number,
 ): Promise<RunConfig> {
   let json = input;
 
@@ -521,23 +694,59 @@ async function configFromJsonUnchecked(
   if (pii.piiMode && json && typeof json === 'object') {
     json = { ...(json as Record<string, unknown>), piiMode: pii.piiMode };
   }
+  // D2 — `--max-scenarios` sobre o arquivo: injeta o teto no JSON cru (antes
+  // do parse) para valer igual ao `sampling.maxScenarios` escrito no arquivo.
+  if (maxScenariosOverride !== undefined && json && typeof json === 'object' && !Array.isArray(json)) {
+    const cru = json as Record<string, unknown>;
+    const sampling = cru.sampling;
+    if (sampling === undefined || (sampling && typeof sampling === 'object' && !Array.isArray(sampling))) {
+      json = {
+        ...cru,
+        sampling: { ...((sampling as Record<string, unknown> | undefined) ?? {}), maxScenarios: maxScenariosOverride },
+      };
+    }
+  }
+  // J3: `{ path }` da definição versionada do juiz → objeto judge-spec@1 lido
+  // e validado AQUI (o motor é puro; a SPA/API recebem o objeto inline).
+  json = await resolveJudgeSpecRefsInConfig(json, baseDir ? { baseDir } : {});
   const formato = (json as Record<string, unknown>)?.format;
   if (typeof formato === 'string') {
     const parsed = parseArenaConfig(json, { allowPii: pii.allowPii });
-    if (!parsed.ok) throw new CliError(parsed.error, EXIT.CONFIG);
+    if (!parsed.ok) {
+      // F2: campo reservado recusa ANTES do zod com `config.feature_pending`.
+      if (parsed.code === FEATURE_PENDING_CODE) {
+        throw featurePendingCliError(parsed.pending ?? [], parsed.error);
+      }
+      throw new CliError(parsed.error, EXIT.CONFIG, parsed.stageIssues ? { issues: parsed.stageIssues } : undefined, {
+        ...(parsed.code ? { code: parsed.code } : {}),
+        ...(parsed.hint ? { hint: parsed.hint } : {}),
+      });
+    }
     // IMPL-093: chave que o parser descartaria em silêncio é ERRO (fail-closed).
     assertNoUnknownConfigKeys(json, parsed.config);
     // Chave descontinuada (ex.: training.halving, IMPL-012): narração no stderr.
     for (const w of parsed.warnings ?? []) process.stderr.write(`! ${w}\n`);
     const conv = arenaConfigToRunConfig(parsed.config);
-    if (!conv.ok) throw new CliError(conv.error, EXIT.CONFIG);
+    if (!conv.ok) {
+      if (conv.code === FEATURE_PENDING_CODE) throw featurePendingCliError(conv.pending ?? [], conv.error);
+      throw new CliError(conv.error, EXIT.CONFIG, undefined, {
+        ...(conv.code ? { code: conv.code } : {}),
+        ...(conv.hint ? { hint: conv.hint } : {}),
+      });
+    }
     return resolveArenaLibrary(parsed.config, conv.config, library);
   }
   // RunConfig cru também é importação: o schema recusa dado pessoal de
   // aparência real nomeando o campo, até a revisão explícita (`--allow-pii`).
   const cru = pii.allowPii && json && typeof json === 'object' ? { ...(json as object), allowPii: true } : json;
   const parsed = parseRunConfig(cru);
-  if (!parsed.ok) throw new CliError(parsed.error, EXIT.CONFIG, parsed.details);
+  if (!parsed.ok) {
+    if (parsed.code === FEATURE_PENDING_CODE) throw featurePendingCliError(parsed.pending ?? [], parsed.error);
+    throw new CliError(parsed.error, EXIT.CONFIG, parsed.stageIssues ? { ...(parsed.details ?? {}), issues: parsed.stageIssues } : parsed.details, {
+      ...(parsed.code ? { code: parsed.code } : {}),
+      ...(parsed.hint ? { hint: parsed.hint } : {}),
+    });
+  }
   // IMPL-093: chave que o parser descartaria em silêncio é ERRO (fail-closed).
   assertNoUnknownConfigKeys(cru, parsed.config);
   return parsed.config;
@@ -584,6 +793,27 @@ export async function buildFromFlags(
   const maxPriceIn = n(values['max-price-in'], '--max-price-in');
   const maxPriceOut = n(values['max-price-out'], '--max-price-out');
 
+  // F2: flags ocultas → campos reservados (o gate recusa antes do zod).
+  const reserved = pendingFlagFields(values);
+  // D2: `--max-scenarios` liberada — mesma validação numérica das outras flags
+  // (valor fora da faixa 51..5000 cai no schema, exit 3 com o campo citado).
+  const maxScenariosFlag = n(values['max-scenarios'], '--max-scenarios');
+  const samplingCandidate = {
+    ...((reserved.sampling as Record<string, unknown> | undefined) ?? {}),
+    ...(maxScenariosFlag !== undefined ? { maxScenarios: maxScenariosFlag } : {}),
+  };
+  const decisionModel = judgeDecisionModelFlag(values);
+  // J3: `--judge-spec` aceita nome embutido (`builtin@1`) ou ARQUIVO
+  // (`minha.json`, relativo ao cwd), lido e validado aqui (o motor é puro).
+  const specFlagRaw = typeof values['judge-spec'] === 'string' ? values['judge-spec'] : undefined;
+  const specFlag = specFlagRaw !== undefined ? await resolveJudgeSpecFlag(specFlagRaw) : undefined;
+  const reservedJudge = (reserved.decisionJudge ?? {}) as Record<string, unknown>;
+  const decisionJudge: Record<string, unknown> = {
+    ...(decisionModel ? { decisionModelId: decisionModel } : {}),
+    ...reservedJudge,
+    ...(specFlag !== undefined ? { spec: specFlag } : {}),
+  };
+
   const common: Record<string, unknown> = {
     theme,
     // web-live#5: no treino o default é o que deixa o gate CONSEGUIR promover
@@ -600,7 +830,12 @@ export async function buildFromFlags(
     ...(judgeCascadeFlag(values['judge-cascade']) ? { judgeCascade: judgeCascadeFlag(values['judge-cascade']) } : {}),
     // Juiz de decisão (default): ausente = `decision`; `--judge-engine llm` volta ao painel.
     ...(judgeEngineFlag(values['judge-engine']) ? { judgeEngine: judgeEngineFlag(values['judge-engine']) } : {}),
-    ...(judgeDecisionModelFlag(values) ? { decisionJudge: { decisionModelId: judgeDecisionModelFlag(values) } } : {}),
+    ...(Object.keys(decisionJudge).length > 0 ? { decisionJudge } : {}),
+    // F2: campos reservados preenchidos por flags ocultas (gate antes do zod).
+    ...(reserved.rigor !== undefined ? { rigor: reserved.rigor } : {}),
+    ...(Object.keys(samplingCandidate).length > 0 ? { sampling: samplingCandidate } : {}),
+    ...(reserved.holdout !== undefined ? { holdout: reserved.holdout } : {}),
+    ...(reserved.candidates !== undefined ? { candidates: reserved.candidates } : {}),
     ...(values['semantic-dedup'] === true ? { scenarioDedup: { semantic: true } } : {}),
     ...(Object.keys(reasoning).length ? { reasoning } : {}),
     ...(piiModeFlag(values['pii-mode']) ? { piiMode: piiModeFlag(values['pii-mode']) } : {}),
@@ -675,12 +910,15 @@ export async function buildFromFlags(
 
   const parsed = parseRunConfig(candidate);
   if (!parsed.ok) {
+    if (parsed.code === FEATURE_PENDING_CODE) throw featurePendingCliError(parsed.pending ?? [], parsed.error);
     // cli#20: a config veio das FLAGS — a dica padrão ("valide o arquivo")
     // mandava validar um arquivo que não existe.
-    throw new CliError(parsed.error, EXIT.CONFIG, parsed.details, {
+    throw new CliError(parsed.error, EXIT.CONFIG, parsed.stageIssues ? { ...(parsed.details ?? {}), issues: parsed.stageIssues } : parsed.details, {
+      ...(parsed.code ? { code: parsed.code } : {}),
       hint:
+        parsed.hint ??
         'A config veio das flags (não de um arquivo): corrija a flag citada no erro, ou use `--config <arquivo.json>` ' +
-        '(`prompt-builder config example -o arena.json` gera um; `config validate` confere).',
+          '(`prompt-builder config example -o arena.json` gera um; `config validate` confere).',
     });
   }
   return parsed.config;
@@ -698,11 +936,17 @@ function preflightDeps(ctx: CliContext): PreflightDeps {
 
 
 /** Narracao do dry-run em texto (payload no stdout, como antes). */
-function renderDryRun(out: Output, config: RunConfig, rep: PreflightReport): void {
+function renderDryRun(out: Output, config: RunConfig, rep: PreflightReport, power?: PowerPlan): void {
   if (!out.isText) return;
   out.line(JSON.stringify(config, null, 2));
   out.line();
   out.line(`Custo estimado: ${fmtUsd(rep.estimate.low)} – ${fmtUsd(rep.estimate.high)}`);
+  if (power) {
+    // F3: só entra no dry-run quando há σd medido/histórico — sem perfil e sem
+    // histórico a saída segue a de main, byte a byte.
+    out.line('Poder:');
+    for (const l of formatPowerPlan(power)) out.line(`  ${l}`);
+  }
   // extra#2: timeout EFETIVO por papel (juiz/gabarito/datagen/reescritor têm piso).
   const t = effectiveRoleTimeouts(config);
   out.line(
@@ -1226,6 +1470,14 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   // publico antes e so exige a key no fim — e o dry-run roda sem ela.
   const base = buildContext(parsed);
   const { out, values, dataDir } = base;
+  // F2: flag RESERVADA recusa ANTES de ler config ou gastar — vale também com
+  // `--config` (onde `buildFromFlags` não roda) e no `--dry-run`.
+  const flagIssues = pendingFeatureIssues(pendingFlagFields(values), { dialect: 'run' });
+  if (flagIssues.length > 0) throw featurePendingCliError(flagIssues);
+  // D2 — `--max-scenarios` liberada: valida o número (uso errado = exit 2) e,
+  // com `--config`, sobrescreve `sampling.maxScenarios` no arquivo (ver
+  // `readConfigFile`); sem `--config`, `buildFromFlags` a consome.
+  const maxScenariosFlag = n(values['max-scenarios'], '--max-scenarios');
   // O JEV saiu do produto: o valor `--judge-engine jev` e a flag
   // `--jev-judge-model` falham ANTES de ler config ou gastar — com ou sem
   // `--config` (nunca são aceitos nem ignorados em silêncio).
@@ -1250,7 +1502,10 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
             allowPii: values['allow-pii'] === true,
             piiMode: piiModeFlag(values['pii-mode']),
           },
-          { library: { requireApproved, onCuration: (c) => (curation = c) } },
+          {
+            library: { requireApproved, onCuration: (c) => (curation = c) },
+            ...(maxScenariosFlag !== undefined ? { maxScenarios: maxScenariosFlag } : {}),
+          },
         )
       : await buildFromFlags(mode, values);
   if (requireApproved && !curation) {
@@ -1354,10 +1609,33 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   // falta em `requires`.
   if (dryRun) {
     const rep = await runPreflight(input, deps, 'dry-run');
-    renderDryRun(out, configComOrcamento, rep);
+    // F3: perfil `noise` (measured) → histórico (history) → tabela. Sem perfil
+    // e sem histórico, `power` fica com σd da tabela e NÃO entra na saída (a
+    // saída é a de hoje); com σd medido/histórico, entra com origem e data.
+    const noise = await resolveNoiseCalibration(configComOrcamento);
+    for (const w of noise.warnings) out.warn(w);
+    if (noise.error) {
+      throw new CliError(noise.error.message, EXIT.CONFIG, noise.error.details, {
+        code: 'estimate.pilot_unusable',
+        hint: noise.error.hint,
+      });
+    }
+    const cal = noise.calibration;
+    const power = planPower({
+      n: configComOrcamento.stages,
+      ...(cal?.source === 'measured'
+        ? { measured: { sigmaD: cal.sigmaD, ...(cal.n !== undefined ? { n: cal.n } : {}), ...(cal.date ? { date: cal.date } : {}), ...(cal.key ? { key: cal.key } : {}) } }
+        : {}),
+      ...(cal?.source === 'history'
+        ? { history: { sigmaD: cal.sigmaD, ...(cal.n !== undefined ? { n: cal.n } : {}), ...(cal.date ? { date: cal.date } : {}), ...(cal.key ? { key: cal.key } : {}) } }
+        : {}),
+    });
+    const calibrated = power.sigmaSource === 'measured' || power.sigmaSource === 'history';
+    renderDryRun(out, configComOrcamento, rep, calibrated ? power : undefined);
     const resumo = {
       dryRun: true,
       estimate: rep.estimate,
+      ...(calibrated ? { power } : {}),
       // extra#2: timeouts efetivos por papel (ms) — o piso do papel sobre `timeoutMs`.
       roleTimeoutsMs: effectiveRoleTimeouts(configComOrcamento),
       wouldRefuse: rep.wouldRefuse,

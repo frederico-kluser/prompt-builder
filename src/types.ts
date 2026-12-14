@@ -52,6 +52,7 @@ import type { PiiRunReport } from './engine/pii.js';
 import type { SensitiveRouting } from './engine/sensitiveRouting.js';
 import type { VerdictCache } from './engine/verdictCache.js';
 import type { CallJournal } from './engine/callJournal.js';
+import type { JudgeSpec, JudgeSpecIdentity } from './engine/judgeSpec/index.js';
 
 export interface OpenRouterModelPricing {
   prompt: TokenPrice; // USD per token (null = desconhecido)
@@ -618,9 +619,18 @@ export interface Contestant {
    *
    * Eixo ORTOGONAL ao `mode`: um compare pode ter 3 modelos como agentes; um
    * training pode evoluir o system prompt DE um agente. Foi por isso que este
-   * campo não virou um quarto RunMode — viraria a duplicação dos três.
-   */
+  * campo não virou um quarto RunMode — viraria a duplicação dos três.
+  */
   runner?: 'chat' | 'agent';
+  /**
+   * F4: origem do candidato — id da fonte de candidatos que o propôs. A fonte
+   * `techniques` NÃO grava aqui (o `techniqueId` já é a origem, e o record de
+   * hoje fica idêntico); fontes novas (`demos`, `failures`, brinquedo de
+   * teste) gravam o próprio id. Opcional e aditivo.
+   */
+  candidateSource?: string;
+  /** F4: metadados livres da fonte de candidatos (ex.: estratégia e ids de exemplos da `demos`). */
+  candidateMeta?: Record<string, unknown>;
 }
 
 /** Variacao de prompt fornecida manualmente (toggle de otimizacao desligado). */
@@ -672,6 +682,77 @@ export interface ReasoningConfig {
 // ----------------------------------------------------------------------------
 // Config da run (uniao discriminada por `mode`)
 // ----------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// F2 — Contrato de configuração v2: campos RESERVADOS (opcionais nos tipos,
+// recusados antes do zod com `config.feature_pending` enquanto a task dona não
+// liberar; ver src/engine/featureGate.ts). Nenhum campo abaixo muda default ou
+// comportamento: sem ele, a run é a de `main`, byte a byte.
+// ---------------------------------------------------------------------------
+
+/** Perfil de rigor (F2 reservado; E1). Define alvo de ganho, cenários e paradas. */
+export type RigorProfile = 'rapido' | 'padrao' | 'rigoroso' | 'exaustivo';
+
+/** Amostragem/paradas (F2 reservado; D2/E1/E2/E4/E5). */
+export interface SamplingConfig {
+  /** Teto de cenários ancorados, 51..5000 (D2). */
+  maxScenarios?: number;
+  /** Menor ganho que o plano tenta certificar, 1..50 pp (E1). */
+  targetDeltaPp?: number;
+  /** Paradas intermediárias: lista crescente de n, 'auto' ou 'off' (E2). */
+  looks?: number[] | 'auto' | 'off';
+  /** Política de gasto do α entre paradas (E2). */
+  spending?: 'obf' | 'pocock';
+  /** Repetições por cenário em treino e vary, 1..5 ou 'auto' (E4). */
+  repeats?: number | 'auto';
+  /** Estimador do placar: clássico ou PPI com ouro parcial (E5). */
+  estimator?: 'classic' | 'ppi';
+}
+
+/** Amostragem determinística da biblioteca (`scenarios.sample`, F2 reservado; D2). */
+export interface ScenarioSampleConfig {
+  /** Tamanho da amostra (itens da biblioteca). */
+  size?: number;
+  /** Estratificação: `dimensionTags`, `tier` ou `label` (ver D2). */
+  stratifyBy?: string;
+  /** Seed da amostragem. */
+  seed?: number;
+}
+
+/** Fontes e alocação de candidatos do treino (F2 reservado; E3/P1/P2/P4). */
+export interface TrainingCandidatesConfig {
+  /** Candidatos por iteração, 1..24 (E3). */
+  perIteration?: number;
+  /** Fontes de candidato: `techniques` (default), `demos` (P1), `failures` (P2). */
+  sources?: ('techniques' | 'demos' | 'failures')[];
+  /** Alocação das vagas: rodízio de hoje ou adaptativa (P4). */
+  allocation?: 'rotation' | 'adaptive';
+  /** Estado opcional de técnicas entre sessões: `{ path }` (P4). */
+  techniqueStats?: { path: string };
+}
+
+/** Holdout pinado e livro-razão (F2 reservado; D4). */
+export interface HoldoutPlanConfig {
+  /** Fixa o papel de cada cenário entre sessões (exige cenários com id). */
+  pinned?: boolean;
+  /** Critério do split: hash (default) ou data (`observedAt`). */
+  by?: 'hash' | 'date';
+  /** Quantas vezes o holdout pode ser consultado sem aviso (default 5). */
+  maxLooks?: number;
+  /** κ-ésima consulta exige p ≤ 0,05 / maxLooks (default false). */
+  strict?: boolean;
+}
+
+/**
+ * Referência à definição versionada do juiz (`judging.decision.spec`, J3):
+ * nome embutido (`builtin@1`), `{ path }` (lido pelo CLI) ou o objeto
+ * `judge-spec@1` inline (aceito pela SPA/API). O corpo do objeto vive em
+ * `src/engine/judgeSpec/`; o tipo é reexportado aqui para os três espelhos.
+ */
+export type JudgeSpecRef = string | { path: string } | JudgeSpec | Record<string, unknown>;
+
+/** Política das bandas do juiz de decisão (`judging.decision.policy`, F2 reservado; J7). */
+export type JudgePolicyRef = 'default' | 'calibrated' | { path: string };
 
 export interface RunConfigBase {
   theme: string;
@@ -827,6 +908,17 @@ export interface RunConfigBase {
    * `callLog[].auditable`. Ausente/false = só o preset do gateway (env).
    */
   auditable?: boolean;
+  // ── F2: campos RESERVADOS (opcionais; recusados até a task dona liberar) ──
+  /** Perfil de rigor (F2 reservado; E1). */
+  rigor?: RigorProfile;
+  /** Amostragem/paradas (F2 reservado; D2/E1/E2/E4/E5). */
+  sampling?: SamplingConfig;
+  /** Amostragem da biblioteca — espelho de `scenarios.sample` (F2 reservado; D2). */
+  scenarioSample?: ScenarioSampleConfig;
+  /** Candidatos do treino — espelho de `training.candidates` (F2 reservado; E3/P1/P2/P4). */
+  candidates?: TrainingCandidatesConfig;
+  /** Holdout pinado — espelho de `training.holdout` (F2 reservado; D4). */
+  holdout?: HoldoutPlanConfig;
 }
 
 /** Campos comuns aos modos de 1 LLM (variation/training). */
@@ -1034,6 +1126,12 @@ export interface StageSpec {
   turnLabel?: string;
   basePromptHash?: string;
   /**
+   * Data ISO-8601 do caso real (D1; ex.: `2026-01-15T00:00:00.000Z`). Vem
+   * da biblioteca pelo `toStageSpec`; o D4 usa no split por data
+   * (`training.holdout.by: 'date'`). Opcional: etapa antiga sem o campo valida.
+   */
+  observedAt?: string;
+  /**
    * A etapa, quando executada por um agente. AUSENTE => a etapa só serve ao
    * runner 'chat' (comportamento de hoje, intacto).
    *
@@ -1156,11 +1254,26 @@ export type JudgeCutKind = 'truncated' | 'timeout';
 /** Por que uma etapa ficou `incomplete` (fora do placar e das medias). */
 export type StageIncompleteReason = 'budget' | 'cancelled' | 'truncation';
 
+/**
+ * F5 — por que uma CÉLULA (etapa × competidor) não foi executada:
+ * `'early-stop'` é etapa inteira não rodada por `stop` da política de blocos;
+ * `'eliminated'` é o competidor retirado por `drop` num bloco anterior (a
+ * etapa segue valendo para os demais). Nenhum dos dois é falha nem corte por
+ * orçamento.
+ */
+export type StageSkipReason = 'early-stop' | 'eliminated';
+
 export interface CompetitorResponse {
   /** Chave universal. compare: === modelId. */
   contestantId: string;
   modelId: string;
   text: string;
+  /**
+   * D3 — hash `sidecarHash(text)` (SHA-256 truncado em 128 bits) quando o
+   * texto mora no sidecar de runs grandes. Ausente em records pequenos/antigos
+   * (o texto está inline) e em records com sidecar ainda sem reidratar.
+   */
+  textHash?: string;
   latencyMs: number;
   tokensIn: number;
   tokensOut: number;
@@ -1369,6 +1482,8 @@ export interface JudgeVote extends JudgeCallFinish {
   verdict?: Verdict;
   /** Explicação curta (1 frase) que este juiz deu para o seu veredito. */
   explanation?: string;
+  /** D3 — hash da explicação quando o texto mora no sidecar (o campo `explanation` sai do record). */
+  explanationHash?: string;
   /** Confiança que este juiz declarou no PRÓPRIO veredito (IMPL-047). */
   confianca?: JudgeConfidence;
   /** Canário devolvido por este juiz nesta chamada (IMPL-006). */
@@ -1432,6 +1547,51 @@ export interface DecisionJudgeConfig {
   hitlBand?: number;
   /** Decompõe a rubrica em perguntas `noul` por critério de checklist. Default true. */
   rubricQuestions?: boolean;
+  /**
+   * J6 — Júri de modelos de decisão: 2 a 5 ids de SNAPSHOT distintos, sem
+   * alias `~`/`-latest`. O PRIMEIRO é o modelo principal (o `decisionModelId`
+   * só vale sem júri). Membros recebem a mesma requisição/spec em paralelo e
+   * o acordo entre os vereditos DECLARADOS decide (ver `engine/judgeJury.ts`).
+   */
+  panel?: string[];
+  /**
+   * J6 — Agregação do júri: `unanimous` (default) ou `majority`. Só vale com
+   * `panel`; sem júri o campo é ignorado (o contrato não muda).
+   */
+  aggregation?: 'unanimous' | 'majority';
+  /** Definição versionada do juiz: nome embutido, `{ path }` ou objeto `judge-spec@1` (J3). */
+  spec?: JudgeSpecRef;
+  /** Política das bandas: `default`, `calibrated` ou `{ path }` (F2 reservado; J7). */
+  policy?: JudgePolicyRef;
+  /** Sombra do juiz: `off`, `judge-only` ou `pipeline` (F2 reservado; J8). */
+  shadow?: 'off' | 'judge-only' | 'pipeline';
+  /** Fração de células na sombra, 0..1 (F2 reservado; J8). */
+  shadowRate?: number;
+}
+
+/**
+ * Falha/exclusão de UM membro do júri (aditivo, J6):
+ * `refusal` = o modelo recusou o veredito; `invalid_output` = resposta fora do
+ * contrato; `judge_failed` = erro de infraestrutura/transporte; `lgpd` = membro
+ * retirado do júri por não ter rota ZDR em área sensível.
+ */
+export type DecisionJudgeMemberFailure = 'refusal' | 'invalid_output' | 'judge_failed' | 'lgpd';
+
+/**
+ * J6 — Um membro do júri no record (`decisionByContestant[id].members[]`):
+ * modelo, veredito DECLARADO (quando votou), `confidence` opaco da API, banda
+ * individual e a falha (quando não votou). `motivo` é o diagnóstico determinístico
+ * do membro (p(·) · critérios · banda, ou a mensagem da falha).
+ */
+export interface DecisionJudgeMember {
+  modelId: string;
+  verdict?: Verdict;
+  confidence?: number;
+  band?: DecisionJudgeBand;
+  failure?: DecisionJudgeMemberFailure;
+  motivo?: string;
+  /** D3 — hash do `motivo` quando o texto mora no sidecar. */
+  motivoHash?: string;
 }
 
 /** Célula de julgamento do juiz de decisão (UMA resposta de candidato). */
@@ -1442,16 +1602,32 @@ export interface DecisionJudgeCell {
   probabilities?: Partial<Record<Verdict, number>>;
   /** `confidence` opaco da API — decide a banda. Ausente = pTop (max p) usado. */
   confidence?: number;
-  /** Banda da política; `failed` = resposta fora do contrato ou decisão falhou. */
+  /** Banda da política; `failed` = resposta fora do contrato, recusa ou decisão falhou. */
   band: DecisionJudgeBand;
+  /**
+   * Causa explícita da falha, quando conhecida (aditivo). Hoje só `refusal`:
+   * o modelo de decisão respondeu `type: "refusal"` à pergunta de veredito.
+   * Ausente em records antigos e nas demais falhas.
+   */
+  failure?: 'refusal';
   /** Resposta das perguntas `noul` por critério da rubrica (diagnóstico decomposto). */
   criteria?: Record<string, boolean>;
   /** Motivo DETERMINÍSTICO (probabilidades · critérios · banda) — sem geração de texto. */
   motivo: string;
+  /** D3 — hash do `motivo` quando o texto mora no sidecar (o campo `motivo` sai do record). */
+  motivoHash?: string;
   /** Quem decidiu de fato: `decision` | `judge` (escalada ao LLM) | `auto` | `ground-truth`. */
   source: VerdictSource;
   /** Banda que disparou a escalada, quando houve (`error` = falha da decisão). */
   escalated?: 'hitl' | 'abstain' | 'error';
+  /**
+   * J6 — Júri de modelos de decisão (só quando `judging.decision.panel` foi
+   * configurado): um item por membro CONFIGURADO, na ordem do painel. Membro
+   * sem rota ZDR (LGPD) fica com `failure: 'lgpd'`; membro que falhou/recusou
+   * fica sem `verdict` e com a falha. Ordena o record e o motivo determinístico
+   * (`Júri (unanimous): 3 de 3: resolve · ...`). Ausente em records sem júri.
+   */
+  members?: DecisionJudgeMember[];
 }
 
 /** Por que o juiz de decisão não pôde ser usado (a run cai no painel LLM). */
@@ -1471,6 +1647,8 @@ export interface JudgeVerdict {
    * raciocinio primeiro, rotulo depois). Curta (1-2 frases).
    */
   motivo: string;
+  /** D3 — hash do `motivo` quando o texto mora no sidecar (listwise). */
+  motivoHash?: string;
   /** @deprecated compat: records antigos guardavam so o binario. Derive de `verdict`. */
   acceptable?: boolean;
   /**
@@ -1558,6 +1736,12 @@ export interface ReferenceJudgeResult {
   verdictByContestant: Record<string, Verdict>;
   /** Explicacao curta (1 frase) por contestant — so para vereditos presentes. */
   explanationByContestant: Record<string, string>;
+  /**
+   * D3 — quando a run é grande e as explicações moram no sidecar: hash por
+   * contestant (o mapa `explanationByContestant` sai do record e volta na
+   * leitura). Ausente em records pequenos/antigos.
+   */
+  explanationHashByContestant?: Record<string, string>;
   /**
    * Confiança do juiz no veredito (IMPL-047): o campo `confianca` do JSON do
    * juiz, persistido por veredito para triar revisão humana. Com painel, vale o
@@ -1767,6 +1951,13 @@ export interface StageRecord {
   security?: Record<string, ResponseSecurity>;
   index: number;
   spec?: StageSpec;
+  /**
+   * D3 — quando a run é grande e `spec` é idêntica a `config.customStages[k]`,
+   * o spec sai do stage e vira `specIndex: k` (a leitura reidrata ao conteúdo
+   * de `config.customStages`). Ausente em runs pequenas/antigas e quando o
+   * spec difere do config (ex.: referência gerada nesta run).
+   */
+  specIndex?: number;
   responses: CompetitorResponse[];
   /** Estado ao vivo dos competidores nesta etapa (por contestantId); limpo apos stage.judged. */
   live?: Record<string, CompetitorLiveState>;
@@ -1793,6 +1984,19 @@ export interface StageRecord {
    * Nomes fixos em CONVENTIONS §4.
    */
   incompleteReason?: StageIncompleteReason;
+  /**
+   * F5 — etapa NÃO executada porque a política de blocos decidiu `stop` no
+   * bloco anterior. Estado PRÓPRIO (não é `incomplete`): fica fora do placar,
+   * das médias e das finais e não conta como falha; a run termina `finished`
+   * (o "completed" do ROADMAP) com `stoppedAfterBlock` no record.
+   */
+  skipped?: 'early-stop';
+  /**
+   * F5 — células (etapa × competidor) não executadas porque o competidor foi
+   * eliminado (`drop`) num bloco anterior. A etapa continua valendo para os
+   * demais (não vira `skipped` nem `incomplete`).
+   */
+  skippedContestants?: Record<string, 'eliminated'>;
   /**
    * Sinais de fim da chamada que gerou o gabarito desta etapa (IMPL-014). Com
    * `repeats > 1` fica so no 1o clone do cenario (o gabarito e 1 chamada).
@@ -1848,6 +2052,24 @@ export interface VerdictIntegrity {
   reasons: string[];
 }
 
+/** D3 — partes derivadas omitidas do record principal e reidratadas na leitura. */
+export type SidecarOmittedPart = 'itemSaturation' | 'judge' | 'specs';
+
+/** D3 — marcador no `RunRecord` de que os textos moram no sidecar da run. */
+export interface ResponsesSidecarRef {
+  format: 'run-responses@1';
+  /** Node: nome do arquivo em `runs/` (`<id>.responses.ndjson`). */
+  file?: string;
+  /** Navegador: store do IndexedDB (`runResponses`). */
+  store?: string;
+  /** Nº de células (etapa × competidor) com texto no sidecar. */
+  count: number;
+  /** Nº de etapas no momento da gravação. */
+  stageCount: number;
+  /** Partes derivadas que saíram do record principal (reidratadas na leitura). */
+  omitted?: SidecarOmittedPart[];
+}
+
 export interface RunRecord {
   id: string;
   status: RunStatus;
@@ -1855,6 +2077,13 @@ export interface RunRecord {
   mode: RunMode; // denormalizado para listagem barata
   contestants: Contestant[]; // fonte de verdade para heatmap/standings
   stages: StageRecord[];
+  /**
+   * D3 — run acima de 200 etapas: os textos das respostas (e das explicações/
+   * motivos) moram em `runs/<id>.responses.ndjson` (Node) / store
+   * `runResponses` (navegador). `loadRun` reidrata de forma transparente;
+   * ausente em records pequenos/antigos, que mantêm o formato de hoje.
+   */
+  responsesSidecar?: ResponsesSidecarRef;
   scoreboard: Record<string, number>; // contestantId -> wins points (N-1 for first, ...)
   /** Custo acumulado por contestant (opcional, p/ painel de variantes). */
   costByContestant?: Record<string, number>;
@@ -1936,6 +2165,10 @@ export interface RunRecord {
     ties: number;
     losses: number;
     winRate: number;
+    /** F5 — competidor eliminado por `drop` num bloco anterior (não duelou). */
+    eliminated?: boolean;
+    /** F5 — em quantas etapas o competidor efetivamente rodou (só quando houve eliminação). */
+    stagesRun?: number;
   }[];
   /**
    * Convencao de agregacao do painel de juizes (IMPL-007). `'majority'` =
@@ -2025,6 +2258,14 @@ export interface RunRecord {
       pinnedAt: string;
       components?: JudgeContractComponents;
     };
+    /**
+     * J3 — definição versionada do juiz usada na run (id + hash + se é
+     * embutida). Presente quando `judging.decision.spec` foi configurada
+     * (`builtin@1`, arquivo ou objeto); ausente = definição default embutida
+     * (o record sem spec segue idêntico ao de `main`). O CORPO da spec só vive
+     * no record quando NÃO é embutida — em `config.decisionJudge.spec`.
+     */
+    spec?: JudgeSpecIdentity;
     /**
      * Auditoria do contrato ENTRE runs (IMPL-049/IMPL-057): o pin da última
      * run gravada antes desta (a âncora sobrevive a processos/abas) e a linha
@@ -2135,6 +2376,19 @@ export interface RunRecord {
   /** Por que parou cedo. Discrimina o status 'aborted'. */
   stoppedReason?: 'budget' | 'cancelled';
   /**
+   * F5 — índice (0-based) do bloco APÓS o qual a política de blocos decidiu
+   * `stop`: as etapas dos blocos seguintes ficam `skipped: 'early-stop'` e a
+   * run termina `finished` (o "completed" do ROADMAP). Ausente = não houve
+   * parada por política.
+   */
+  stoppedAfterBlock?: number;
+  /**
+   * F5 — ids de competidores eliminados por `drop` (ordem de eliminação).
+   * Espelhado nas células `skippedContestants` das etapas seguintes e nas
+   * linhas `standings[].eliminated`; sobrevive ao `normalizeRunRecord`.
+   */
+  eliminatedContestants?: string[];
+  /**
    * Vereditos PERDIDOS por papel (IMPL-004), presente em toda run que terminou
    * o pipeline (0 = papel medido e sem falha): juiz que falhou/saida invalida
    * apos o lembrete/timeout apos a 2a chance/sem regua (judge), duelo sem
@@ -2197,6 +2451,52 @@ export interface RunResumeInfo {
 // Sessao de treino (encadeia varias runs)
 // ----------------------------------------------------------------------------
 
+/**
+ * E2 — estado de UMA parada pré-registrada do gate sequencial (`sampling.looks`).
+ * Gravado no record da iteração (`SessionIterationSummary.looks`) e emitido em
+ * `iteration.look`. O `gainPp` daqui é o ganho BRUTO observado na parada
+ * (auditoria); o ganho EXIBIDO da promoção vem da reavaliação limpa/holdout.
+ */
+export interface IterationLookRecord {
+  /** 0-based: índice da parada (1 = primeira parada). */
+  look: number;
+  /** 0-based: índice do bloco F5 que executou esta parada. */
+  blockIndex: number;
+  /** Índices das etapas executadas neste bloco. */
+  stageIndices: number[];
+  /** Cenários de SELEÇÃO acumulados até esta parada (pré-registrado). */
+  nSelection: number;
+  /** Fração de informação t = nSelection / nSelecao. */
+  t: number;
+  /** α incremental planejado desta parada (0 em "só futilidade"). */
+  alpha: number;
+  /** α*(t) acumulado até esta parada. */
+  alphaCumulative: number;
+  /** B do Monte Carlo dimensionado (0 em "só futilidade"). */
+  mcB: number;
+  /** true = α_k inalcançável: a parada não tenta rejeitar. */
+  futilityOnly: boolean;
+  /** Cenários de seleção EFETIVAMENTE revelados (sem holdout/demos) até aqui. */
+  nRevealed?: number;
+  /** Custo medido da run até o fim desta parada (USD). */
+  spentUsd?: number;
+  /** Desfecho da parada. */
+  outcome: 'continue' | 'promote' | 'no-gain' | 'held' | 'inconclusive';
+  /** true = o teste max-T rodou nesta parada. */
+  tested: boolean;
+  /** true = a parada encerrou por futilidade (sem gastar α). */
+  futility?: boolean;
+  /** p ajustado do melhor candidato na parada (auditoria). */
+  pAdjusted?: number;
+  /** Δ bruto do melhor candidato na parada (p.p.; auditoria). */
+  gainPp?: number;
+  bestId?: string;
+  /** Candidato promovido (quando `outcome: 'promote'`). */
+  candidateId?: string;
+  /** α efetivamente gasto até aqui (soma só das paradas testadas). */
+  alphaSpent?: number;
+}
+
 export interface SessionIterationSummary {
   iteration: number;
   runId: string;
@@ -2211,6 +2511,11 @@ export interface SessionIterationSummary {
   bronzes?: number;
   /** Gate da iteração com o pareamento honesto (IMPL-005); ausente em sessões antigas. */
   gate?: IterationGate;
+  /**
+   * E2 — estado das paradas pré-registradas desta iteração (ausente quando
+   * `sampling.looks` está desligado/ausente: comportamento de `main`).
+   */
+  looks?: IterationLookRecord[];
 }
 
 /** Como um p-valor/IC de troca de sinais foi calculado. */
@@ -2630,6 +2935,17 @@ export interface SessionRecord {
    * esta lista a deixa alcançável (UI, relatório, aviso de gravação).
    */
   reevalRunIds?: string[];
+  /**
+   * E2 — paradas JÁ concluídas da iteração EM ANDAMENTO (gravadas após cada
+   * parada, antes de a iteração fechar). Serve para a interrupção/queda entre
+   * paradas guardar o que já foi decidido; ao fechar a iteração, o estado é
+   * movido para `bestPromptByIteration[].looks` e este campo some.
+   */
+  pendingLooks?: {
+    iteration: number;
+    runId: string;
+    looks: IterationLookRecord[];
+  };
 }
 
 /**
@@ -2699,6 +3015,25 @@ export type RunEvent =
   | { type: 'run.started'; runId: string; record: RunRecord }
   | { type: 'variants.generating'; runId: string }
   | { type: 'variants.generated'; runId: string; contestants: Contestant[] }
+  /**
+   * F5 — bloco de etapas começou (`blockCount` blocos na run; `stageIndices`
+   * são os índices executados neste bloco). SÓ emitido quando há mais de um
+   * bloco: com um bloco só, nenhum evento novo aparece (dourado de `main`).
+   */
+  | { type: 'block.started'; runId: string; blockIndex: number; blockCount: number; stageIndices: number[] }
+  /**
+   * F5 — bloco terminou e a política decidiu `continue` ou `stop`; `drop`
+   * lista os competidores eliminados para os blocos seguintes (quando há).
+   */
+  | {
+      type: 'block.finished';
+      runId: string;
+      blockIndex: number;
+      blockCount: number;
+      stageIndices: number[];
+      action: 'continue' | 'stop';
+      drop?: string[];
+    }
   | { type: 'stage.generating'; runId: string; stageIndex: number }
   | {
       type: 'stage.generated';
@@ -2836,6 +3171,12 @@ export type RunEvent =
 export type SessionEvent =
   | { type: 'session.started'; sessionId: string; record: SessionRecord }
   | { type: 'iteration.started'; sessionId: string; iteration: number; runId: string }
+  /**
+   * E2 — uma parada pré-registrada do gate sequencial foi concluída (testada
+   * ou encerrada por futilidade/"só futilidade"). `look` traz α_k, t, p ajustado
+   * e desfecho; o mesmo objeto vai para `bestPromptByIteration[].looks`.
+   */
+  | { type: 'iteration.look'; sessionId: string; iteration: number; runId: string; look: IterationLookRecord }
   | {
       type: 'iteration.finished';
       sessionId: string;

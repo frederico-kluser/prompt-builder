@@ -132,6 +132,12 @@ export interface LibraryItem {
   rationale?: string;
   /** Dimensões medidas (ex.: "extracao", "recusa", "pt-BR") — base da cobertura. */
   dimensionTags?: string[];
+  /**
+   * Data ISO-8601 do caso real (ex.: `2026-01-15`), quando importado de dado
+   * real (D1). Opcional: item antigo segue válido sem o campo. O D4 usa para
+   * o split por data (`training.holdout.by: 'date'`).
+   */
+  observedAt?: string;
   // --- metadados do datagen v2 (IMPL-064/056/068) — antes o zod os stripava ---
   /** Estimativa de dificuldade 1-5 do gerador: SINAL de curadoria, nunca rótulo. */
   difficultyEstimate?: number;
@@ -233,6 +239,57 @@ const expectedSchema: z.ZodType<ExpectedSpec> = z.union([
   z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
 ]);
 
+const OBSERVED_AT_ERROR = 'observedAt deve ser data ISO-8601 (ex.: 2026-01-15 ou 2026-01-15T10:30:00Z)';
+const OBSERVED_AT_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|[+-]\d{2}:?\d{2})?)?$/u;
+
+/**
+ * Valida e normaliza `observedAt` (data ISO-8601 do caso real, D1). Puro e
+ * determinístico — o mesmo arquivo não pode virar instantes diferentes em
+ * máquinas diferentes:
+ *   - `2026-01-15` (data sem hora) → `2026-01-15T00:00:00.000Z`;
+ *   - datetime com `Z` ou offset → convertido para UTC (`toISOString()`);
+ *   - datetime SEM fuso → interpretado como UTC (nunca como hora local);
+ *   - data impossível (`2026-02-31`) → recusada.
+ */
+export function parseObservedAt(raw: unknown): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string') return { ok: false, error: OBSERVED_AT_ERROR };
+  const m = OBSERVED_AT_RE.exec(raw.trim());
+  if (!m) return { ok: false, error: OBSERVED_AT_ERROR };
+  const [, y, mo, d, hh, mi, ss, frac, zone] = m;
+  const year = Number(y);
+  const month = Number(mo);
+  const day = Number(d);
+  const hour = hh === undefined ? 0 : Number(hh);
+  const minute = mi === undefined ? 0 : Number(mi);
+  const second = ss === undefined ? 0 : Number(ss);
+  const ms = frac === undefined ? 0 : Number(frac.padEnd(3, '0').slice(0, 3));
+  // setUTCFullYear (em vez de Date.UTC) evita o mapeamento 0–99 → 1900–1999.
+  const base = new Date(0);
+  base.setUTCFullYear(year, month - 1, day);
+  base.setUTCHours(hour, minute, second, ms);
+  if (
+    base.getUTCFullYear() !== year ||
+    base.getUTCMonth() !== month - 1 ||
+    base.getUTCDate() !== day ||
+    base.getUTCHours() !== hour ||
+    base.getUTCMinutes() !== minute ||
+    base.getUTCSeconds() !== second
+  ) {
+    return { ok: false, error: OBSERVED_AT_ERROR };
+  }
+  let instant = base.getTime();
+  if (zone !== undefined && zone !== 'Z') {
+    const sign = zone.startsWith('-') ? -1 : 1;
+    const digits = zone.slice(1).replace(':', '');
+    const offH = Number(digits.slice(0, 2));
+    const offM = Number(digits.slice(2, 4));
+    if (offH > 23 || offM > 59) return { ok: false, error: OBSERVED_AT_ERROR };
+    instant -= sign * (offH * 60 + offM) * 60_000;
+  }
+  return { ok: true, value: new Date(instant).toISOString() };
+}
+
 const itemSchema = z.object({
   id: z.string('id obrigatório').min(1, 'id obrigatório'),
   title: z.string('title obrigatório').min(1, 'title obrigatório'),
@@ -244,6 +301,10 @@ const itemSchema = z.object({
   successCriteria: z.array(z.string()).optional(),
   rationale: z.string().optional(),
   dimensionTags: z.array(z.string()).optional(),
+  observedAt: z
+    .string(OBSERVED_AT_ERROR)
+    .refine((v) => parseObservedAt(v).ok, { message: OBSERVED_AT_ERROR })
+    .optional(),
   // Sinal de curadoria (nunca rótulo): fora de 1..5 é CLAMPADO na normalização,
   // não derruba o item — mesma política do datagen (`normalizeDatagenStage`).
   difficultyEstimate: z.number('difficultyEstimate deve ser número').optional(),
@@ -342,6 +403,10 @@ export function normalizeLibraryItem(
   if (item.difficultyEstimate !== undefined) {
     item.difficultyEstimate = Math.min(5, Math.max(1, Math.round(item.difficultyEstimate)));
   }
+  if (item.observedAt !== undefined) {
+    const obs = parseObservedAt(item.observedAt);
+    if (obs.ok) item.observedAt = obs.value;
+  }
   return { ok: true, item };
 }
 
@@ -357,6 +422,16 @@ export function normalizeLibraryItem(
  */
 export function hasGabarito(item: Pick<LibraryItem, 'reference' | 'expected'>): boolean {
   return Boolean(item.reference?.trim()) || item.expected !== undefined;
+}
+
+/**
+ * Fatias (curriculo) de um item — MESMA regra do `sliceKeysOf` do treinador
+ * (`src/trainer.ts`): `dimensionTags` quando houver; senão o `tier`. Base da
+ * distribuição de fatias no relatório de qualidade da importação (D1).
+ */
+export function itemSliceKeys(item: Pick<LibraryItem, 'dimensionTags' | 'tier'>): string[] {
+  if (item.dimensionTags?.length) return [...item.dimensionTags];
+  return [item.tier];
 }
 
 /**
@@ -419,6 +494,10 @@ export function toStageSpec(item: LibraryItem): StageSpec & { id: string } {
     ...(item.adversarialCategory !== undefined ? { adversarialCategory: item.adversarialCategory } : {}),
     ...(item.turnLabel !== undefined ? { turnLabel: item.turnLabel } : {}),
     ...(item.basePromptHash !== undefined ? { basePromptHash: item.basePromptHash } : {}),
+    // D1: a data do caso real chega ao cenário da run (o D4 usa para o split
+    // por data). Item antigo sem `observedAt` continua produzindo a mesma spec
+    // de antes — a chave só aparece quando o campo existe.
+    ...(item.observedAt !== undefined ? { observedAt: item.observedAt } : {}),
   };
 }
 
@@ -449,6 +528,7 @@ export function libraryItemFromStage(
     ...(st.adversarialCategory !== undefined ? { adversarialCategory: st.adversarialCategory } : {}),
     ...(st.turnLabel !== undefined ? { turnLabel: st.turnLabel } : {}),
     ...(st.basePromptHash !== undefined ? { basePromptHash: st.basePromptHash } : {}),
+    ...(st.observedAt !== undefined ? { observedAt: st.observedAt } : {}),
     question: st.question,
     productContext: st.productContext,
     maxTokens: st.maxTokens,

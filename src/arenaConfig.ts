@@ -14,11 +14,41 @@ import { parseRunConfig } from './runConfigSchema.js';
 import { HOLDOUT_RATIO_DEFAULT, HOLDOUT_RATIO_MAX } from './holdout.js';
 import type { ArenaAgentConfigFile, ArenaConfigFile } from './configFile.js';
 import { TRAINING_DEFAULT_STAGES } from './engine/trainingPolicy.js';
-import type { DecisionJudgeConfig, JudgeEngine, ReasoningConfig, RunConfig, StageSpec } from './types.js';
+import type { PendingFeatureIssue } from './engine/featureGate.js';
+import {
+  SCENARIO_COUNT_ABSOLUTE_MAX,
+  STAGE_COUNT_MAX,
+} from './engine/stageCount.js';
+import type {
+  DecisionJudgeConfig,
+  JudgeEngine,
+  ReasoningConfig,
+  RunConfig,
+  ScenarioSampleConfig,
+  StageSpec,
+} from './types.js';
 
-/** `judging.decision` do arquivo → `RunConfigBase.decisionJudge` (só o que veio preenchido). */
+/**
+ * `judging.decision` do arquivo → `RunConfigBase.decisionJudge` (só o que veio
+ * preenchido). Inclui os campos da F2 conforme as tasks donas liberaram:
+ * J6 (`panel`, `aggregation`), J3 (`spec`); `policy`/`shadow`/`shadowRate`
+ * seguem reservados (recusados antes do zod pelo gate).
+ */
 function decisionJudgeFromFile(
-  d: { model?: string; autoBand?: number; hitlBand?: number; rubricQuestions?: boolean } | undefined,
+  d:
+    | {
+        model?: string;
+        autoBand?: number;
+        hitlBand?: number;
+        rubricQuestions?: boolean;
+        panel?: string[];
+        aggregation?: 'unanimous' | 'majority';
+        spec?: DecisionJudgeConfig['spec'];
+        policy?: DecisionJudgeConfig['policy'];
+        shadow?: DecisionJudgeConfig['shadow'];
+        shadowRate?: number;
+      }
+    | undefined,
 ): DecisionJudgeConfig | undefined {
   if (!d) return undefined;
   const out: DecisionJudgeConfig = {};
@@ -26,6 +56,13 @@ function decisionJudgeFromFile(
   if (typeof d.autoBand === 'number') out.autoBand = d.autoBand;
   if (typeof d.hitlBand === 'number') out.hitlBand = d.hitlBand;
   if (typeof d.rubricQuestions === 'boolean') out.rubricQuestions = d.rubricQuestions;
+  // F2: mapeados para o RunConfig (J6/J3 liberados; os demais ainda no gate).
+  if (Array.isArray(d.panel)) out.panel = [...d.panel];
+  if (d.aggregation !== undefined) out.aggregation = d.aggregation;
+  if (d.spec !== undefined) out.spec = d.spec;
+  if (d.policy !== undefined) out.policy = d.policy;
+  if (d.shadow !== undefined) out.shadow = d.shadow;
+  if (typeof d.shadowRate === 'number') out.shadowRate = d.shadowRate;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -58,15 +95,23 @@ const clamp = (n: number, min: number, max: number): number => Math.max(min, Mat
  */
 export function libraryRefFrom(
   file: ArenaConfigFile,
-): { profile: string; ids?: string[] } | undefined {
+): { profile: string; ids?: string[]; sample?: ScenarioSampleConfig } | undefined {
   const s = file.scenarios;
   if (Array.isArray(s) || !s) return undefined;
-  return { profile: s.profile, ids: s.ids };
+  return { profile: s.profile, ids: s.ids, ...(s.sample !== undefined ? { sample: s.sample } : {}) };
 }
 
 export type ArenaConfigToRunConfigResult =
   | { ok: true; config: RunConfig }
-  | { ok: false; error: string };
+  | {
+      ok: false;
+      error: string;
+      /** `config.feature_pending` quando a config traz campo reservado pela F2. */
+      code?: string;
+      pending?: PendingFeatureIssue[];
+      /** D2 — sugestão de correção (teto/âncora). */
+      hint?: string;
+    };
 
 export function arenaConfigToRunConfig(
   file: ArenaConfigFile,
@@ -101,9 +146,20 @@ export function arenaConfigToRunConfig(
     origin: 'import' as const,
   }));
 
-  // `stages` nunca pode ser menor que o numero de cenarios pinados, senao parte
-  // da curadoria do usuario ficaria de fora (o motor so completa o que falta).
-  const stages = clamp(Math.max(file.stages ?? d.stages, scenarioSeed.length), 1, 50);
+  // D2 — `stages` coerente com o que a run EXECUTA:
+  //   • lista inline: nunca menor que a lista (o motor completa o que falta);
+  //     acima de 50 vai até o teto absoluto (a regra por origem/âncora vive em
+  //     `arenaStageCountIssues`/`stageCountIssues`, não num 50 fixo);
+  //   • biblioteca (`from:'library'`): o número vem da SELEÇÃO resolvida
+  //     (`resolveArenaLibrary`); aqui fica um valor seguro ≤50 para o
+  //     `parseRunConfig` não confundir o candidato com um run sintético.
+  const ehBiblioteca = !Array.isArray(file.scenarios) && file.scenarios?.from === 'library';
+  const stages = ehBiblioteca
+    ? Math.min(STAGE_COUNT_MAX, Math.max(Math.round(file.stages ?? d.stages), 1))
+    : Math.min(
+        SCENARIO_COUNT_ABSOLUTE_MAX,
+        Math.max(Math.round(file.stages ?? d.stages), scenarioSeed.length, 1),
+      );
 
   // Esforco POR PAPEL. ⚠️ O juiz cai para o esforco do modelo de REFERENCIA
   // quando nao tem o proprio: no motor, juiz e gabarito compartilham
@@ -175,6 +231,13 @@ export function arenaConfigToRunConfig(
           ...(file.prompt.promptId ? { promptId: file.prompt.promptId } : {}),
         }
       : {}),
+    // ── F2: campos RESERVADOS (recusados pelo gate antes do zod; mapeados aqui
+    // para a task dona só precisar liberar schema + apagar a linha) ──────────
+    ...(file.rigor !== undefined ? { rigor: file.rigor } : {}),
+    ...(file.sampling !== undefined ? { sampling: file.sampling } : {}),
+    ...(!Array.isArray(file.scenarios) && file.scenarios?.sample !== undefined
+      ? { scenarioSample: file.scenarios.sample }
+      : {}),
   };
 
   let candidate: Record<string, unknown>;
@@ -229,6 +292,9 @@ export function arenaConfigToRunConfig(
               ? { lessonsIncludeReference: file.training.lessonsIncludeReference }
               : {}),
             ...(file.training?.minCuratedItems !== undefined ? { minCuratedItems: file.training.minCuratedItems } : {}),
+            // F2 (reservados): candidatos e holdout pinado do treino.
+            ...(file.training?.candidates !== undefined ? { candidates: file.training.candidates } : {}),
+            ...(file.training?.holdout !== undefined ? { holdout: file.training.holdout } : {}),
           }
         : {}),
     };
@@ -237,7 +303,15 @@ export function arenaConfigToRunConfig(
   // Passa pelo MESMO schema que o servidor usa — bounds, XOR do compare e a
   // regra de juiz-nao-compete valem igual para arquivo e para formulario.
   const parsed = parseRunConfig(candidate);
-  if (!parsed.ok) return { ok: false, error: parsed.error };
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      error: parsed.error,
+      ...(parsed.code ? { code: parsed.code } : {}),
+      ...(parsed.pending ? { pending: parsed.pending } : {}),
+      ...(parsed.hint ? { hint: parsed.hint } : {}),
+    };
+  }
   return { ok: true, config: parsed.config };
 }
 
