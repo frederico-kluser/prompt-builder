@@ -328,4 +328,11 @@ describe('IMPL-105 o PR "Version Packages" depende de uma permissão do reposit�
     expect(readme).toMatch(/Trusted Publisher/u);
     expect(readme).toContain('Allow GitHub');
   });
+
+  it('o ruleset de nomes de ramo permite a branch automática changeset-release/* do version-pr', () => {
+    const ruleset = JSON.parse(
+      readFileSync(path.join(ROOT, '.github', 'rulesets', 'regras-nomes-de-branch.json'), 'utf-8'),
+    ) as { conditions: { ref_name: { exclude: string[] } } };
+    expect(ruleset.conditions.ref_name.exclude).toContain('refs/heads/changeset-release/*');
+  });
 });
