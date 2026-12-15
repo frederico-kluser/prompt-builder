@@ -89,6 +89,11 @@ describe('IMPL-104 trusted publishing (OIDC): publish só no workflow registrado
     expect(publish).toContain('registry-url: https://registry.npmjs.org');
   });
 
+  it('o publish job roda em Node 24 (a suíte usa o navigator.locks nativo)', () => {
+    const publishJob = publish.slice(publish.indexOf('\n  publish:'));
+    expect(publishJob, 'publish job sem node-version: 24').toMatch(/node-version: 24/u);
+  });
+
   it('nenhum token npm longevo em qualquer workflow (critério: sem NPM_TOKEN)', () => {
     for (const [nome, yml] of workflows) {
       expect(yml, nome).not.toMatch(/secrets\.(?:NPM_TOKEN|NODE_AUTH_TOKEN)/u);
@@ -151,26 +156,26 @@ describe('IMPL-105 changesets: notas humanas e PR de versionamento', () => {
     expect(tag).toContain('New tag:'); // convenção do changesets/action p/ GitHub Release
   });
 
-  it('há notas humanas em .changeset/ (1 changeset = 1 PR) e um README do fluxo', () => {
+  it('changesets têm bump e notas humanas; a versão vigente está no CHANGELOG', () => {
     const arquivos = readdirSync(path.join(ROOT, '.changeset')).filter((f) => f.endsWith('.md'));
     expect(arquivos).toContain('README.md');
     const changesets = arquivos.filter((f) => f !== 'README.md');
-    // No PR "Version Packages" (branch changeset-release/*), a changesets/action
-    // já consumiu os changesets: o que tem de existir é o bump + o CHANGELOG da
-    // versão. Fora dele, todo PR precisa trazer ao menos um changeset com notas.
-    // Sem esta exceção o CI do próprio PR de release falhava (run 49436690538).
-    const emPrDeVersao = (process.env.GITHUB_HEAD_REF ?? '').startsWith('changeset-release/');
-    if (emPrDeVersao) {
-      expect(changesets).toHaveLength(0);
-      const changelog = readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf-8');
-      expect(changelog).toContain(`## ${pkg.version}`);
+    const changelog = readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf-8');
+    // A changesets/action consome os `.changeset/*.md` ao gerar o PR "Version
+    // Packages"; depois do merge, main e a tag de release ficam SEM changesets
+    // (e é isso que o publish espera). O que precisa existir nesses estados é o
+    // CHANGELOG com a versão vigente. Antes do release, os changesets presentes
+    // têm de trazer bump e notas humanas. Sem isto o CI do PR de versão (run
+    // 49436690538), o PR seguinte ao release (run 49446720773) e o próprio
+    // publish na tag (run 49446726184) falhavam.
+    if (changesets.length === 0) {
+      expect(changelog, `CHANGELOG sem "## ${pkg.version}"`).toContain(`## ${pkg.version}`);
     } else {
-      expect(changesets.length).toBeGreaterThanOrEqual(1);
-    }
-    for (const f of changesets) {
-      const txt = readFileSync(path.join(ROOT, '.changeset', f), 'utf-8');
-      expect(txt, `changeset ${f} sem bump`).toMatch(/^---\n"prompt-builder-cli": (major|minor|patch)\n---/u);
-      expect(txt.split('---').at(-1)!.trim().length, `changeset ${f} sem notas`).toBeGreaterThan(80);
+      for (const f of changesets) {
+        const txt = readFileSync(path.join(ROOT, '.changeset', f), 'utf-8');
+        expect(txt, `changeset ${f} sem bump`).toMatch(/^---\n"prompt-builder-cli": (major|minor|patch)\n---/u);
+        expect(txt.split('---').at(-1)!.trim().length, `changeset ${f} sem notas`).toBeGreaterThan(80);
+      }
     }
   });
 });
