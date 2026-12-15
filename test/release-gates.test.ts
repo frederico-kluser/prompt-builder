@@ -317,6 +317,10 @@ describe('IMPL-105 o PR "Version Packages" depende de uma permissão do reposit�
     expect(versionJob).toContain('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}');
     expect(versionJob).toContain('pull-requests: write');
     expect(versionJob).toContain('actions: write');
+    // O commit automático "Version Packages" não é Conventional Commit: os
+    // hooks do husky (commitlint) precisam ficar desligados neste passo, senão
+    // o job falha antes de abrir o PR (run 49420142914, 2026-12-14).
+    expect(versionJob).toContain('HUSKY: "0"');
   });
 
   it('o README dos changesets lista os pré-requisitos humanos (trusted publisher + permissão de PR)', () => {

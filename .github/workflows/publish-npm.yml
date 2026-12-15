@@ -84,6 +84,11 @@ jobs:
           version: npm run version-packages
           publish: node scripts/release-tag.mjs
         env:
+          # O commit automático da changesets/action é "Version Packages" — não é
+          # Conventional Commit e o gate local (.husky/commit-msg) o rejeitava no
+          # CI (run 49420142914: subject-empty/type-empty). HUSKY=0 desliga só os
+          # hooks neste passo; o commit é da action, não de uma pessoa.
+          HUSKY: "0"
           # PR: token próprio se existir (ver OPERAÇÃO (b) no cabeçalho), senão o do Actions.
           GITHUB_TOKEN: ${{ secrets.RELEASE_PR_TOKEN || secrets.GITHUB_TOKEN }}
           # Dispatch do publish na tag (release-tag.mjs): sempre o token do Actions (`actions: write`).
