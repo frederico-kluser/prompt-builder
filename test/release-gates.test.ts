@@ -24,6 +24,7 @@ import { WORKFLOW, isNpmNotFound, releaseTag } from '../scripts/release-tag.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
+  version: string;
   scripts: Record<string, string>;
   devDependencies: Record<string, string>;
 };
@@ -154,7 +155,18 @@ describe('IMPL-105 changesets: notas humanas e PR de versionamento', () => {
     const arquivos = readdirSync(path.join(ROOT, '.changeset')).filter((f) => f.endsWith('.md'));
     expect(arquivos).toContain('README.md');
     const changesets = arquivos.filter((f) => f !== 'README.md');
-    expect(changesets.length).toBeGreaterThanOrEqual(1);
+    // No PR "Version Packages" (branch changeset-release/*), a changesets/action
+    // já consumiu os changesets: o que tem de existir é o bump + o CHANGELOG da
+    // versão. Fora dele, todo PR precisa trazer ao menos um changeset com notas.
+    // Sem esta exceção o CI do próprio PR de release falhava (run 49436690538).
+    const emPrDeVersao = (process.env.GITHUB_HEAD_REF ?? '').startsWith('changeset-release/');
+    if (emPrDeVersao) {
+      expect(changesets).toHaveLength(0);
+      const changelog = readFileSync(path.join(ROOT, 'CHANGELOG.md'), 'utf-8');
+      expect(changelog).toContain(`## ${pkg.version}`);
+    } else {
+      expect(changesets.length).toBeGreaterThanOrEqual(1);
+    }
     for (const f of changesets) {
       const txt = readFileSync(path.join(ROOT, '.changeset', f), 'utf-8');
       expect(txt, `changeset ${f} sem bump`).toMatch(/^---\n"prompt-builder-cli": (major|minor|patch)\n---/u);
