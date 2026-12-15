@@ -1,5 +1,154 @@
 # Changelog
 
+## 0.2.0
+
+### Minor Changes
+
+- 3a95074: Benchmark de visão v0.2: dois bancos novos medem variantes do MESMO dataset,
+  com verdade do DOM e placar determinístico. `--benchmark resolution` roda a
+  mesma tela em 1080p/720p/540p/360p e reescala as coordenadas para 1920×1080;
+  `--benchmark grid` compara `plain`, grade 9×9, eixos e `mark-grid` 6×4 em duas
+  rodadas (célula → recorte ampliado). O build pina cada variante por sha256 no
+  manifesto (`vision-dataset@0.2.0`) e o record guarda banco, variante, viewport
+  enviado, rastros das rodadas e provedor fixado. `--provider` desliga o fallback
+  do OpenRouter (sem ele o roteamento pode trocar de provedor entre células e
+  confundir a medição). Relatório ganhou tabela por variante, retenção vs 1080p e
+  delta vs controle. Terceiro banco (ação executada/closed-loop) especificado no
+  `ROADMAP-VISAO.md`.
+- 3a95074: Benchmark de visão (UI grounding): o modelo lê uma captura 1080p de uma UI real
+  (Bootstrap, React95, Fluent UI, Material 3 e macOS) e devolve os elementos
+  clicáveis (`map`) ou a ação pedida com a posição (`action`). Dataset versionado
+  e pinado por sha256 em `src/data/vision/`, verdade tirada do DOM (sem juiz LLM),
+  placar determinístico (ponto na caixa + rótulo/tipo) e relatório Markdown/HTML.
+  CLI novo: `prompt-builder vision run|list|show|report|dataset`; o gateway passou
+  a suportar imagem (`ChatMessage.images`), com recusa fail-closed no modo LGPD
+  sensível. Na SPA, `/vision` escolhe N cenários do banco, mostra a tela do teste
+  no hover e o resultado em matriz cenário × modelo com mapa de calor por modelo
+  (IndexedDB v4). Roadmap completo em `ROADMAP-VISAO.md`.
+- 3a95074: Modo de decisões (o antigo modo JEV) com **mídia no estado**: `{type:'image_url', image_url:{url:'data:image/png;base64,…'}}`
+  atravessa `state` como está e a comparação de SOMs de imagem funciona de ponta a
+  ponta. O motor deixou de contar o Data URL como texto (chars/4): o Base64 sai da
+  conta e entra uma **estimativa visual por área** (~área/750, máx. 4096; 1800 sem
+  dimensões legíveis; 12 000 para vídeo), declarada como estimativa — o custo real
+  continua a vir de `usage.cost`. Consequências:
+  
+  - `budget.context` deixa de recusar imagens legítimas (um screenshot 1280×720
+    passava de ~10 mil "tokens" e derrubava a run; agora cabe);
+  - `state.blob`/`state.large` deixam de acusar um Data URL que É o contrato da API
+    (base64 fora da mídia continua avisado);
+  - validação por **perfil de adaptador** (`mediaProfileFor`): TypeSafe/jev —
+    PNG/JPEG, 280..1568 px/eixo, 16 MiB, até 64, imagem em qualquer nível; Clef
+    Omni — 4 MiB, até 4, só no topo + vídeo nativo; demais famílias com imagem no
+    catálogo — perfil genérico. Códigos novos: `state.media_axis`, `state.media_size`,
+    `state.media_mime`, `state.media_count`, `state.media_position`,
+    `state.media_unsupported`, `state.media_invalid`, `state.media_unmeasured`;
+  - doc de agente em `agent-docs/decisions.md` (posição, limites, ouro de UI do DOM e a
+    regra presença≠localização) e regressões em `test/jev-media.test.ts`.
+  
+  Motivação medida: uma comparação de sete SOMs em 28 casos de UI estimava
+  US$ 0,38–0,71 com o Base64 contado como texto; com a conta correta ficou em
+  US$ 0,046–0,087 e o custo real foi US$ 0,047.
+- d1c21d6: O **juiz** dos modos de benchmark e o **modo de decisões** passam a usar o
+  modelo de decisão **`liquid/d1.3-ultra`** (LiquidAI: `text+image->decisions`,
+  contexto 65.536, US$ 0,042/M tokens de entrada, saída grátis). O JEV
+  (TypeSafe, `typesafe/jev-1.13`) sai do produto.
+  
+  - **Juiz de decisão (default):** `judgeEngine: "decision"` (ausente = decision)
+    julga cada resposta com o `liquid/d1.3-ultra` — veredito tipado + um `noul`
+    por critério da rubrica, bandas auto/hitl e cascata para os juízes LLM. Troca
+    de modelo: `--judge-decision-model <id>` / `judging.decision.model` /
+    `decisionJudge.decisionModelId`. `--judge-engine llm` continua sendo o painel
+    puro. O contrato pinado do juiz agora inclui o modelo de decisão e as bandas
+    (trocar o modelo muda o hash e a deriva aparece).
+  - **Modo de decisões:** o comando passa a ser `prompt-builder decisions …`
+    (mesmos subcomandos e flags); `models.decision` default `liquid/d1.3-ultra`;
+    o exemplo de compare (sem variante) usa `liquid/d1.3-ultra` × `liquid/d1.2`. Os
+    identificadores de máquina continuam: formatos `jev-*@1`, eventos NDJSON
+    `jev.*`, códigos `jev.*` e as pastas `jev-runs/`/`jev-sessions/`. Os rótulos
+    do envelope (`command`) passam a `decisions.*`.
+  - **`config example`** traz o juiz explícito:
+    `"judging": { "engine": "decision", "decision": { "model": "liquid/d1.3-ultra" } }`.
+  - **`models show <id>`** também acha modelos de decisão (`kind: "decision"`),
+    para validar o juiz pelo mesmo comando; adaptador de mídia do Liquid
+    (PNG/JPEG/WebP, até 8 imagens no topo do `state`).
+  - **O que saiu falha alto, com a troca:** o comando `jev` e `docs jev`
+    (exit 2, `usage.removed_command`), `--judge-engine jev`
+    (`usage.removed_flag_value`), `--jev-judge-model` (`usage.removed_flag`),
+    `judgeEngine: "jev"` (recusa do schema, exit 3) e as chaves
+    `jevJudge`/`judging.jev` (`config.removed_key`, exit 3; na SPA, o import
+    avisa com a troca). Runs e sessões antigas continuam legíveis: os campos do
+    juiz migram na leitura.
+  
+  Bump **minor**: o JEV entrou depois da v0.1.1 e nunca saiu numa versão
+  publicada, então nenhuma API publicada quebra. Quem roda a partir do `main`
+  (ex.: laboratórios que chamam `prompt-builder jev …`) precisa trocar para
+  `decisions` e renomear `judging.jev`/`jevJudge`.
+- ca61be8: LGPD e release: retenção com TTL (90 dias por omissão, `PB_RETENTION_DAYS` para ajustar) e prune de runs vencidas pelo TTL, apagamento total sem resíduos (record, sobras `.tmp` da escrita atómica, dono, job, artefatos/cache e o índice de resumos) e wipe do armazenamento local da SPA (`indexedDB.deleteDatabase` + `storage.estimate` + instruções de limpar dados do site) — verificado de ponta a ponta num browser real (E2E Playwright `launch_persistent_context`). Empacotamento: `files` do package.json passou a allowlist positiva — `dist/agentRoutes.*` e os 72 `.d.ts.map` que apontavam para fora do tarball deixaram de embarcar. Publicação: `prepublishOnly` passou a correr os gates (testes, publint, attw, allowlist do tarball, smoke dos 3 bins) e o npm passa a publicar por trusted publishing (OIDC) a partir de tags, com notas de release via changesets.
+- 3a95074: Benchmark de visão v0.3: banco `matrix` cruza resolução × grade e mede grades
+  que NÃO cobrem o print. `frame-axis`/`frame-mark` colocam réguas e letras nas
+  margens; `sidecar-grid` manda a captura limpa + uma imagem separada de grade.
+  O dataset `vision-dataset@0.3.0` pina frames/sidecars por resolução e o runner
+  remapeia o ponto para 1920×1080 antes de pontuar. Inclui o gerador web
+  `recaps/vision-gerador/index.html` (PNG/JPEG → resoluções + grades + ZIP com
+  `manifest.json` e `INSTRUCOES.md`) e o tutorial de remapeamento. Resultado da
+  matriz de 1440 chamadas em `recaps/vision-matriz/`.
+- 267372d: **Roadmap "método definitivo" (39 tasks): rigor por ganho-alvo, juiz versionado,
+  medição do juiz, cenários ancorados em escala e resultado honesto.** Sem campo
+  novo, todas as runs/sessões seguem o comportamento de antes (ou o record é
+  idêntico ao de `main`, byte a byte). O padrão de cada eixo é o de hoje; o que
+  muda é o que você pode ligar:
+  
+  - **Rigor e tamanho da run:** perfis `rapido`/`padrao`/`rigoroso`/`exaustivo`
+    (`rigor`, `--rigor`, `sampling.targetDeltaPp`), planejador com P(validar) por
+    simulação (1.000 ensaios), custo mín–máx e `shortfall`; teto por origem
+    (sintético 50; ancorado até 5.000 com `sampling.maxScenarios`; SPA até 200),
+    `scenarios.sample` estratificado e `--max-scenarios`; ruído medido com
+    `noise` (σd + taxa de troca; ordem piloto → `measured` → `history` → tabela).
+  - **Gate sequencial, corrida e candidatos:** `sampling.looks`/`spending`
+    (`--looks`, `--spending`; FWER 5%), `training.candidates.perIteration`
+    (`--candidates`; acima de 6 liga a corrida), fontes `techniques`/`demos`/
+    `failures` e alocação `rotation`/`adaptive` (`--technique-stats`);
+    `sampling.repeats` (`--repeats`; nota = média das reps, n pares = cenários).
+  - **Resultado e incerteza:** IC95 por competidor, `tieGroup`/`separated`,
+    `P(melhor)` e `runs winner --require-separation` (exit 6 no empate
+    estatístico); sessão sem promoção fecha com "sem ganho detectável acima de
+    X pp" ou "sem poder para concluir" (`outcome`); `sessions resume` retoma
+    treino interrompido sem repagar (MCP `resume_session`).
+  - **Holdout e dados:** `training.holdout` (pinado por id ou `by: date`,
+    `maxLooks`, `strict`), livro-razão append-only; `library add` de CSV/JSONL
+    com `--map` e relatório de qualidade; `library gold sample|show|mark` e
+    `sampling.estimator: "ppi"` (PPI++); `library review --suspects` e auditoria
+    de rótulos suspeitos no `runs show`/relatório; runs grandes gravam respostas
+    em sidecar (acima de 200 etapas; IndexedDB v5).
+  - **Juiz:** definição versionada `judge-spec@1` (`judging.decision.spec`; formas
+    `choice-keymap`, `binary-pair`, `score-levels`; `judge spec show|validate|
+    export|derive`), júri de 2–5 modelos de decisão (`panel`, `aggregation`),
+    bandas calibradas com garantia (`policy`; `judge bench fit`), sombra
+    (`shadow`/`shadowRate`), banco rotulado (`judge bench build|run|show`), e
+    allowlist ZDR passando a cobrir chat **e** modelos de decisão (J9).
+  - **Modo de decisões:** operadores novos (`project_state`, `untrusted_guard`,
+    `option_order`, `rename_key`, `translate_spec`, `fit_policy`), gate
+    sequencial (`train.looks`), recusa declarada contada à parte (`nRefused`,
+    inválida e pior caso nas métricas).
+  - **Relatórios e harnesses:** `sessions report`/HTML com plano de rigor,
+    resultado, holdout, custo previsto × cobrado, ruído, juiz/sombra, rótulos
+    suspeitos, PPI++ e busca; scripts `gate:lab`, `optimizer:bench`,
+    `naive:baseline` (V5, orçamento igual contra seleção ingênua) e `real:case`
+    (V2, portão G3/G6).
+  
+  **Correções e docs:** `judge spec derive` agora aparece no `--help` do `judge`;
+  o default de `vision som` troca `nace-ai/drex-max` (sai do catálogo em
+  2026-12-19) por `baseten/bison-1`; novos tópicos embarcados (`rigor`,
+  `rigor-profiles`, `judge`, `judge-audit`, `judge-policy`, `holdout`,
+  `allocation`, `uncertainty`, `ppi`, `naive-baseline`, `session-resume`) e
+  README/GUIA/skill/docs de config atualizados (os anexos de config vivem em
+  `CONFIG_DOC_ANNEXES`; `config.md` segue no teto de 20.480 bytes).
+  
+  Bump **minor**: recursos novos, nenhum default alterado e nenhuma chave
+  publicada quebrada; `PENDING_FEATURES` (F2) fica vazio — todos os campos
+  reservados foram liberados.
+- 3a95074: Skill de agente: a skill `prompt-builder` passa a dizer onde o projeto está de verdade. O novo `where.sh` da skill, chamado pelo symlink de qualquer agente, segue o link até a pasta real e informa a raiz (checkout do repositório, pacote npm instalado ou cópia do `init`), o comando do CLI que funciona de qualquer diretório (o `prompt-builder` do PATH só quando ele leva a esta instalação), o estado do build, a origem da key (nunca o valor), o diretório de dados e o comando exato que corrige o que faltar. O guia novo `terminal.md` (`prompt-builder skill terminal`) cobre a operação completa pelo terminal: modos, opções recomendadas, MCP, modo de decisões, modo agente e o que fazer em cada código de saída. A skill parte das opções recomendadas (`config example`, `models.md`) e sempre pergunta ao usuário se ele quer sugerir outro modelo antes de gastar. Instaladores: `install-agent-skill.sh` e `agent-setup.sh`, rodados de um worktree git ligado, passam a instalar a partir da cópia principal do repositório — um link global para um worktree quebrava a skill em todos os agentes quando o worktree era removido (`PB_ALLOW_WORKTREE=1` mantém o comportamento antigo).
+
 Todas as mudanças notáveis de **prompt-builder** (pacote npm `prompt-builder-cli`) são registadas
 neste ficheiro.
 
