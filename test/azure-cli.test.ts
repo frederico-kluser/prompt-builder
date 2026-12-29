@@ -476,19 +476,19 @@ describe('CLI --azure', () => {
 
   it('aceita 22 perguntas com duas notas na mesma passagem e recusa 23 antes da rede', async () => {
     const config = { ...arena, scenarios: turingCases(6) };
-    const extras = ['escuta', 'ritmo', 'humor', 'troca'];
+    const extras = ['prazo', 'produto', 'quantidade', 'valor'];
     const maior = {
       ...turing,
       questions: {
         ...turing.questions,
         ...Object.fromEntries(extras.map(id => [id, { type: 'noul', instructions: 'Há problema de ' + id + '?' }])),
-        interesse: { ...turing.questions.natural, instructions: 'Como a resposta dá continuidade ao assunto?' },
+        precisao: { ...turing.questions.natural, instructions: 'Qual é a precisão dos dados do pedido?' },
       },
       checks: [
         ...turing.checks,
         ...extras.map(id => ({ question: id, field: 'noul', op: 'lt', value: 0.4, code: id.toUpperCase(), severity: 'editorial' })),
-        { question: 'interesse', field: 'score', op: 'gte', value: 2, code: 'INTERESSE', severity: 'editorial' },
-        { question: 'interesse', field: 'confidence', op: 'gte', value: 0.3, code: 'INTERESSE', severity: 'editorial' },
+        { question: 'precisao', field: 'score', op: 'gte', value: 2, code: 'PRECISAO', severity: 'editorial' },
+        { question: 'precisao', field: 'confidence', op: 'gte', value: 0.3, code: 'PRECISAO', severity: 'editorial' },
       ],
     };
     expect(await cmdRun('variation', [...withTuring(config, maior), '--dry-run'])).toBe(EXIT.OK);

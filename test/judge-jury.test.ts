@@ -350,6 +350,23 @@ describe('J6 — perfis de limite de perguntas por fornecedor (`questionProfileF
     expect(JUDGE_QUESTION_PROFILES.drex.maxQuestions).toBe(16);
   });
 
+  it('aplica a capacidade do Decision 1.1 somente ao perfil Azure explícito', () => {
+    const modelos = ['azure/microsoft-decision-1.1'];
+    expect(judgeQuestionLimitIssues(modelos, 22, { azure: true })).toEqual([]);
+    expect(judgeQuestionLimitIssues(modelos, 23, { azure: true })).toMatchObject([
+      { profileId: 'azure-decision-1.1', limit: 22, needed: 23 },
+    ]);
+    for (const azure of [undefined, false]) {
+      expect(judgeQuestionLimitIssues(modelos, 17, { azure })).toMatchObject([
+        { profileId: 'generic', limit: 16, needed: 17 },
+      ]);
+      expect(judgeQuestionLimitIssues([LIQUID, CLEF2, GOOGLE], 23, { azure })).toEqual([]);
+      expect(judgeQuestionLimitIssues([DREX], 17, { azure })).toMatchObject([
+        { profileId: 'drex', limit: 16, needed: 17 },
+      ]);
+    }
+  });
+
   it('`judgeQuestionLimitIssues` cita o modelo e o limite quando `veredito + critérios` excede o perfil', () => {
     // 1 veredito + 20 critérios = 21 perguntas.
     const drex = judgeQuestionLimitIssues([DREX, LIQUID], 21);
