@@ -212,8 +212,8 @@ export const JUDGE_QUESTION_PROFILES: Readonly<Record<string, JudgeQuestionProfi
   drex: { id: 'drex', maxQuestions: 16, source: 'Drex Max (16 perguntas por requisição)' },
   azureDecision11: {
     id: 'azure-decision-1.1',
-    maxQuestions: 17,
-    source: 'Microsoft Decision 1.1 (17 perguntas verificadas em uma chamada)',
+    maxQuestions: 22,
+    source: 'Microsoft Decision 1.1 (22 perguntas verificadas em uma chamada)',
   },
   generic: {
     id: 'generic',
