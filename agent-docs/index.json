@@ -20,8 +20,14 @@
   {
     "topic": "azure",
     "title": "Microsoft Foundry pelo terminal",
-    "summary": "treino e comparação de prompts com --azure, Claude Sonnet 5.6 high, Microsoft Decision 1.1, --azure-turing, custos e validação em casos sintéticos",
-    "approxTokens": 2300
+    "summary": "modo --azure com Claude Sonnet 5.6 high, Microsoft Decision 1.1, custos e cenários sintéticos em train e vary",
+    "approxTokens": 1600
+  },
+  {
+    "topic": "turing",
+    "title": "Avaliação Turing por resposta",
+    "summary": "modo --turing <arquivo> com OpenRouter ou Azure em vary e train, contrato decision-turing@1, vetos e revisão editorial",
+    "approxTokens": 1300
   },
   {
     "topic": "lifecycle",

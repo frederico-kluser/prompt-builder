@@ -69,6 +69,7 @@ function extractJson(text: string): string {
 
 export interface GenerateContestantsParams {
   apiKey: string;
+  azure?: true;
   /** O unico modelo sob teste (eixo contestant). */
   modelId: string;
   theme: string;
@@ -232,7 +233,7 @@ function targetModelBlock(p: GenerateContestantsParams): string {
   const caps = modelCaps(p.targetModel);
   const nivel = p.contestantReasoningLevel ?? 'default-do-provedor';
   const linhas = [
-    `Modelo em producao (o que vai rodar o prompt reescrito): ${p.modelId} (familia ${modelFamily(p.modelId)}).`,
+    `Modelo em producao (o que vai rodar o prompt reescrito): ${p.modelId} (familia ${modelFamily(p.modelId, p.azure)}).`,
     `Nivel de raciocinio em producao: ${nivel}.`,
   ];
   if (p.targetModel) {

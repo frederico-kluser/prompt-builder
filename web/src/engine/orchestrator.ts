@@ -23,6 +23,7 @@ import {
 } from './refJudge';
 import { blindRankMap, DUEL_HEAD, pickFinalists, runStageDuels, seedFromId, VERDICT_SCORE } from './duels';
 import { buildFinalStandings, oracleScoresFromVerdicts } from '../../../src/engine/duelCore.js';
+import { decisionOnly } from '../../../src/engine/judgeEngine.js';
 import { assessVerdictIntegrity } from '../../../src/engine/verdictIntegrity.js';
 import { lowConfidenceReviewItems, stageCountsInJudgeScore, VERDICT_AGGREGATION } from '../../../src/engine/verdictAggregate.js';
 import { humanReviewQueueFromStages } from '../../../src/engine/groundTruth.js';
@@ -916,9 +917,10 @@ async function runLoop(
   // (`decisionFallback` no record).
   const judgeEngine = record.config.judgeEngine === 'llm' ? 'llm' : 'decision';
   const decisionJudgeCfg = record.config.decisionJudge;
+  const onlyDecision = decisionOnly(record.config);
   const julgarPorReferencia = (p: Omit<JudgeStageReferenceParams, 'judgeModelIds'>) =>
     judgeEngine === 'decision'
-      ? judgeStageReferenceDecision({ ...p, judgeModelIds: record.config.judgeModelIds, decisionJudge: decisionJudgeCfg })
+      ? judgeStageReferenceDecision({ ...p, judgeModelIds: onlyDecision ? [] : record.config.judgeModelIds, decisionJudge: decisionJudgeCfg })
       : cascata
         ? judgeStageReferenceCascade({ ...p, cheapJudgeIds: cascata.cheap, strongJudgeId: cascata.strong })
         : judgeStageReference({ ...p, judgeModelIds: record.config.judgeModelIds });
@@ -2059,6 +2061,7 @@ async function runLoop(
       record.contestants.map((c) => c.modelId),
       judgingModelIds(record.config),
       autorDoGabarito,
+      record.config.azure,
     );
     // IMPL-052 (R-03b:REC-2, espelho de src/orchestrator.ts): higiene das
     // amostras — fontes segregadas, vazios/imputados/truncados excluídos e
@@ -2155,7 +2158,7 @@ async function runLoop(
       contract,
       // J3 (espelho do Node): id + hash da definição versionada; só quando
       // `judging.decision.spec` foi configurada (sem spec, record de main).
-      ...(record.config.judgeEngine !== 'llm' && record.config.decisionJudge?.spec !== undefined
+      ...(record.config.judgeEngine !== 'llm' && (record.config.decisionJudge?.spec !== undefined || record.config.decisionJudge?.turing !== undefined)
         ? { spec: decisionJudgeSpecIdentity(record.config.decisionJudge) }
         : {}),
       contractAudit: {
@@ -2608,6 +2611,7 @@ async function runLoop(
       stages: etapasContaveis,
       contestants: record.contestants,
       referenceJudging,
+      decisionOnly: onlyDecision,
     },
     record.stoppedAfterBlock !== undefined || eliminados.size > 0 ? { minJudgedScenarios: 0 } : {},
   );

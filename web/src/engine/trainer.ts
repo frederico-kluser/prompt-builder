@@ -873,6 +873,7 @@ export function variationConfigFrom(cfg: TrainingConfig): VariationConfig {
     scenarioDedup: cfg.scenarioDedup,
     judgeCascade: cfg.judgeCascade,
     // Juiz de decisão (motor + config): escolha da SESSÃO — espelho de src/trainer.ts.
+    ...(cfg.azure ? { azure: true } : {}),
     judgeEngine: cfg.judgeEngine,
     decisionJudge: cfg.decisionJudge,
     scenarioSeed: cfg.scenarioSeed,
@@ -1192,9 +1193,12 @@ async function trainingLoop(
   // e cot/fewshot eram propostas a modelos que sempre raciocinam.
   const targetModel = targetModelFor(catalogo, cfg.contestantModelId);
   // Porta de orçamento: preço desconhecido pelo pior caso (IMPL-018) — espelho do Node.
-  const estIter = estimateRunCost(estimateInputFromConfig(cfg as never), catalogo, {
-    unknownPrice: 'worst-case',
-  }).perIteration;
+  const estimateIteration = (stages?: StageSpec[]) => estimateRunCost(
+    estimateInputFromConfig((stages?.length ? { ...cfg, customStages: stages, stages: stages.length } : cfg) as never),
+    catalogo,
+    { unknownPrice: 'worst-case' },
+  ).perIteration;
+  const estIter = estimateIteration();
   const syncLedger = (): void => {
     const snap = ledger.snapshot();
     record.totalCostUsd = snap.spentUsd;
@@ -1516,7 +1520,10 @@ async function trainingLoop(
       // contra a ponta ALTA — começar uma iteração que provavelmente não
       // termina é o desperdício que esta porta existe para evitar.
       ledger.throwIfCancelled();
-      if (i > 0 && !inProgress && !ledger.canAfford(estIter)) {
+      const estimateNext = i > 0 && cfg.azure && pinnedStages?.length
+        ? estimateIteration(pinnedStages)
+        : estIter;
+      if (i > 0 && !inProgress && !ledger.canAfford(estimateNext)) {
         record.budgetExhausted = true;
         record.stoppedAtPhase = 'competitors';
         record.stoppedReason = 'budget';

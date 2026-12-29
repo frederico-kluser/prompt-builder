@@ -225,7 +225,6 @@ export const JUDGE_QUESTION_PROFILES: Readonly<Record<string, JudgeQuestionProfi
 /** Perfil de limite de perguntas do modelo (mesmo padrão de `mediaProfileFor`). */
 export function questionProfileFor(modelId?: string): JudgeQuestionProfile {
   const id = (modelId ?? '').trim().toLowerCase();
-  if (id === 'azure/microsoft-decision-1.1') return JUDGE_QUESTION_PROFILES.azureDecision11;
   if (/^liquid\//.test(id)) return JUDGE_QUESTION_PROFILES.liquid;
   if (/drex/.test(id)) return JUDGE_QUESTION_PROFILES.drex;
   if (/clef/.test(id)) return JUDGE_QUESTION_PROFILES.clef;
@@ -252,12 +251,12 @@ export interface JudgeQuestionLimitIssue {
 export function judgeQuestionLimitIssues(
   modelIds: readonly string[],
   needed: number,
-  opts: { label?: string } = {},
+  opts: { label?: string; azure?: boolean } = {},
 ): JudgeQuestionLimitIssue[] {
   const label = opts.label ?? 'júri do juiz de decisão';
   const out: JudgeQuestionLimitIssue[] = [];
   for (const modelId of [...new Set(modelIds.map((m) => m.trim()).filter(Boolean))]) {
-    const perfil = questionProfileFor(modelId);
+    const perfil = opts.azure ? JUDGE_QUESTION_PROFILES.azureDecision11 : questionProfileFor(modelId);
     if (needed <= perfil.maxQuestions) continue;
     out.push({
       modelId,

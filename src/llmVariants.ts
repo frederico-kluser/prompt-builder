@@ -177,15 +177,12 @@ export function sanitizeLlmVariants(raw: unknown): {
  * → "openai"). IMPL-066: a família viaja no payload do reescritor (consciência
  * do modelo-alvo) e alimenta os avisos de imparcialidade por família.
  */
-export function modelFamily(modelId: string): string {
-  // No Azure, o recurso hospeda modelos de fabricantes distintos.
-  if (modelId.startsWith('azure/claude-')) return 'anthropic';
-  if (modelId.startsWith('azure/microsoft-')) return 'microsoft';
+export function modelFamily(modelId: string, azure = false): string {
+  // O prefixo do id por si só não seleciona o perfil do Foundry.
+  if (azure && modelId.startsWith('azure/claude-')) return 'anthropic';
+  if (azure && modelId.startsWith('azure/microsoft-')) return 'microsoft';
   return modelId.split('/')[0];
 }
-
-/** @deprecated alias interno — use {@link modelFamily}. */
-const vendorOf = modelFamily;
 
 /**
  * Avisos NÃO-bloqueantes de imparcialidade do painel de juízes: um juiz que
@@ -203,7 +200,9 @@ export function fairnessWarnings(
   variants: LlmVariant[],
   judgeModelIds: string[],
   referenceModelId?: string,
+  azure = false,
 ): string[] {
+  const vendorOf = (id: string) => modelFamily(id, azure);
   const warnings: string[] = [];
   for (const judgeId of judgeModelIds) {
     const self = variants.filter((v) => v.modelId === judgeId);
@@ -268,11 +267,13 @@ export function fairnessWarningsForModels(
   modelIds: string[],
   judgeModelIds: string[],
   referenceModelId?: string,
+  azure = false,
 ): string[] {
   return fairnessWarnings(
     modelIds.map((m) => ({ id: m, label: m, modelId: m, reasoningLevel: null, temperature: null })),
     judgeModelIds,
     referenceModelId,
+    azure,
   );
 }
 

@@ -372,6 +372,8 @@ export interface ReasoningConfig {
 // ----------------------------------------------------------------------------
 
 export interface RunConfigBase {
+  /** Perfil interno do CLI, presente no record somente com --azure. */
+  azure?: true;
   theme: string;
   stages: number;
   datagenModelId: string;

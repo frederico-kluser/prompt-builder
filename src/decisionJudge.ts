@@ -667,16 +667,16 @@ async function judgeOneDecision(params: {
   ctx?: RunCtx;
   timeoutMs?: number;
 }): Promise<DecisionCellCall> {
+  const contract = params.dj.turing;
+  const { state, questions } = contract
+    ? { state: turingState(params.stage.question, params.candidate), questions: contract.questions }
+    : buildDecisionJudgeSpec({
+        stage: params.stage,
+        reference: params.reference,
+        candidate: params.candidate,
+        resolved: params.dj,
+      });
   try {
-    const contract = params.dj.turing;
-    const { state, questions } = contract
-      ? { state: turingState(params.stage.question, params.candidate), questions: contract.questions }
-      : buildDecisionJudgeSpec({
-          stage: params.stage,
-          reference: params.reference,
-          candidate: params.candidate,
-          resolved: params.dj,
-        });
     const res = await decide({
       apiKey: params.apiKey,
       modelId: params.dj.decisionModelId,
@@ -1007,8 +1007,7 @@ export async function judgeStageReferenceDecision(
   const { stage, responses, contestants, apiKey, ctx, maxPricePerMTok, reasoningLevel } = opts;
   const timeoutMs = opts.timeoutMs ?? 90_000;
   const dj = resolveDecisionJudge(opts.decisionJudge);
-  // O próprio modelo de decisão não é um painel de chat para escalada.
-  const judgeIds = [...new Set(opts.judgeModelIds ?? [])].filter(id => id !== dj.decisionModelId);
+  const judgeIds = [...new Set(opts.judgeModelIds ?? [])];
   const pre = applyPreRules(stage, responses, contestants.map((c) => c.id), Boolean(dj.turing));
 
   const verdictByContestant = { ...pre.verdictByContestant };

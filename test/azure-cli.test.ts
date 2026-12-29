@@ -9,10 +9,13 @@ import { CostCalibration, estimateInputFromConfig, estimateRunCost } from '../sr
 import { claimIdempotency, configHash } from '../src/cli/runLock.js';
 import { azureGateway } from '../src/cli/azureGateway.js';
 import { cmdRun } from '../src/cli/commands/run.js';
+import { cmdRuns, cmdSessions } from '../src/cli/commands/misc.js';
 import { cmdModels } from '../src/cli/commands/models.js';
 import { CliError, EXIT, resetOutputState } from '../src/cli/output.js';
-import { getDataDir, loadRun, loadSession, setDataDir } from '../src/storage.js';
-import { countTextTokens, getGateway, setDefaultGateway, type FetchLike } from '../src/openrouter.js';
+import { getDataDir, loadRun, loadSession, saveRun, saveSession, setDataDir } from '../src/storage.js';
+import { countTextTokens, createGateway, getGateway, setDefaultGateway, type FetchLike } from '../src/openrouter.js';
+import { DECISION_MODEL_DEFAULT } from '../src/engine/judgeEngine.js';
+import { catalogItem, fakeOpenRouter, noSleep } from './fakeOpenRouter.js';
 
 const endpoint = 'https://teste.services.ai.azure.com';
 const key = 'credencial-de-teste';
@@ -228,8 +231,110 @@ describe('CLI --azure', () => {
   function withTuring(config: unknown, contract: unknown = turing) {
     const path = join(dir, 'decision-turing.json');
     writeFileSync(path, JSON.stringify(contract));
-    return [...args(config), '--azure-turing', path];
+    return [...args(config), '--turing', path];
   }
+
+  const openRouterModels = {
+    contestant: 'fake/competidor', datagen: 'fake/gerador', rewriter: 'fake/reescritor',
+    reference: 'fake/referencia', judges: ['fake/painel'],
+  };
+  function routerArgs(config: unknown, contract?: unknown) {
+    const argv = contract === undefined ? args(config) : withTuring(config, contract);
+    return argv.filter(v => v !== '--azure' && v !== '--azure-texto-json');
+  }
+
+  it.each([false, true])('usa o OpenRouter sem --azure, mesmo com variáveis Azure e entrada de diálogo (Turing=%s)', async enabled => {
+    const router = fakeOpenRouter({
+      catalog: Object.values(openRouterModels).flat().map(id => catalogItem(id, 1e-6, 2e-6)),
+      chat: () => ({ text: 'Uma hora.' }),
+      decisions: (_, i) => ({ answers: enabled
+        ? turingAnswers(0.1, 2, i === 0 ? undefined : 0.76)
+        : { verdict: { type: 'choice', choice: 'resolve', probabilities: { resolve: 1, parcial: 0, nao: 0 }, confidence: 1 } },
+      }),
+    });
+    // Tanto a chave quanto um endpoint inválido devem ser ignorados fora do modo Azure.
+    vi.stubEnv('AZURE_ENDPOINT', 'https://invalido.example');
+    const previous = setDefaultGateway(createGateway({ fetch: router.fetch, sleep: noSleep }));
+    try {
+      const config = {
+        ...arena, models: openRouterModels, stages: 6, duels: false,
+        scenarios: turingCases(6).map(({ rubric: _rubric, ...s }) => s),
+        ...(enabled ? { judging: { decision: { model: 'liquid/d1.2' } } } : {}),
+      };
+      const argv = routerArgs(config, enabled ? turing : undefined);
+      expect(await cmdRun('variation', [...argv, '--dry-run'])).toBe(EXIT.OK);
+      const dry = JSON.parse(stdout).data;
+      expect(dry.config.azure).toBeUndefined();
+      expect(dry.config.contestantModelId).toBe(openRouterModels.contestant);
+      expect(dry.config.decisionJudge?.turing).toEqual(enabled ? turing : undefined);
+      expect(dry.estimate.assumptions.turing?.questions).toBe(enabled ? 17 : undefined);
+      expect(dry.checks.catalog.source).not.toBe('azure');
+      expect(router.decisionRequests()).toHaveLength(0);
+      expect(router.chatRequests()).toHaveLength(0);
+      if (enabled) {
+        expect(dry.estimate.byRole.gabarito).toBe(0);
+        expect(estimateInputFromConfig(dry.config).judgeModelIds).toEqual([]);
+      } else {
+        expect(estimateInputFromConfig(dry.config).judgeModelIds).toEqual(openRouterModels.judges);
+        expect(dry.config.scenarioSeed[0].reference).toBe('referencia-nao-visivel');
+      }
+      stdout = '';
+      resetOutputState();
+      expect(await cmdRun('variation', argv)).toBe(EXIT.OK);
+      const run = (await loadRun(JSON.parse(stdout).data.runId))!;
+      expect(run.config.azure).toBeUndefined();
+      expect(router.decisionRequests()).toHaveLength(18);
+      expect(router.chatRequests().map(r => r.model)).toEqual(Array(18).fill(openRouterModels.contestant));
+      for (const req of router.decisionRequests()) {
+        expect(req.model).toBe(enabled ? 'liquid/d1.2' : DECISION_MODEL_DEFAULT);
+        if (enabled) {
+          expect(req.questions).toEqual(turing.questions);
+          expect(JSON.parse(String(req.state)).rascunho).toBe('Uma hora.');
+          expect(JSON.stringify(req.state)).not.toMatch(/referencia-nao-visivel|texto anterior/);
+        } else {
+          expect(req.questions).toHaveProperty('verdict');
+          expect(req.state).toHaveProperty('resposta_candidato', 'Uma hora.');
+        }
+      }
+      const cells = run.stages.flatMap(s => Object.values(s.referenceJudge?.decisionByContestant ?? {}));
+      expect(cells).toHaveLength(18);
+      expect(cells.filter(c => c.turing)).toHaveLength(enabled ? 18 : 0);
+      expect(cells.filter(c => c.band === 'failed')).toHaveLength(enabled ? 1 : 0);
+      expect(posts).toHaveLength(0);
+    } finally {
+      setDefaultGateway(previous);
+    }
+  });
+
+  it('recusa opções ambíguas, perfis incompatíveis e PII no contrato antes de chamar o provedor', async () => {
+    const config = { ...arena, scenarios: turingCases(6), models: openRouterModels };
+    const argv = routerArgs(config, turing);
+    await expect(cmdRun('variation', [...argv, '--azure-texto-json'])).rejects.toMatchObject({ code: EXIT.USAGE });
+    await expect(cmdRun('variation', argv.map(v => v === '--turing' ? '--azure-turing' : v))).rejects.toMatchObject({ code: EXIT.USAGE });
+    await expect(cmdRun('variation', [...argv, '--azure', '--azure-turing', 'outro.json'])).rejects.toMatchObject({ code: EXIT.USAGE });
+    await expect(cmdRun('compare', argv)).rejects.toMatchObject({ code: EXIT.USAGE });
+    await expect(cmdRun('variation', ['--turing', 'arquivo.json'])).rejects.toMatchObject({ code: EXIT.USAGE });
+    for (const extra of [{ duels: true }, { judging: { engine: 'llm' } }, { judging: { decision: { autoBand: 0.9 } } },
+      { scenarios: arena.scenarios }, { stages: 30 }, { piiMode: 'redact' }]) {
+      await expect(cmdRun('variation', routerArgs({ ...config, ...extra }, turing))).rejects.toMatchObject({ code: EXIT.CONFIG });
+    }
+    const bad = { ...turing, questions: { ...turing.questions, risco0: { type: 'noul', instructions: 'CPF 529.982.247-25' } } };
+    await expect(cmdRun('variation', routerArgs(config, bad))).rejects.toMatchObject({ code: EXIT.CONFIG });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('compatibilidade com --azure-turing exige --azure e conserva a identidade do contrato', async () => {
+    const argv = [...withTuring({ ...arena, scenarios: turingCases(6) }), '--dry-run'];
+    expect(await cmdRun('variation', argv)).toBe(0);
+    const config = JSON.parse(stdout).data.config;
+    expect(config.azure).toBe(true);
+    expect(config.decisionJudge.turing).toEqual(turing);
+    resetOutputState();
+    stdout = '';
+    expect(await cmdRun('variation', argv.map(v => v === '--turing' ? '--azure-turing' : v))).toBe(0);
+    expect(configHash(JSON.parse(stdout).data.config)).toBe(configHash(config));
+    expect(fetch).not.toHaveBeenCalled();
+  });
 
   it.each(['variation', 'training'] as const)('Turing em %s usa uma chamada por resposta e nunca envia gabarito, rubrica ou saída anterior ao juiz', async mode => {
     const config = mode === 'variation' ? { ...arena, scenarios: turingCases(6) } : {
@@ -254,6 +359,7 @@ describe('CLI --azure', () => {
     expect(ids).toHaveLength(mode === 'variation' ? 1 : 2);
     for (const id of ids) {
       const run = await loadRun(id);
+      expect(run?.config.azure).toBe(true);
       const cells = run!.stages.flatMap(stage => Object.values(stage.referenceJudge?.decisionByContestant ?? {}));
       expect(cells.length).toBeGreaterThan(0);
       expect(cells.every(c => c.turing?.id === turing.id && Object.keys(c.turing.answers).length === 17)).toBe(true);
@@ -263,6 +369,49 @@ describe('CLI --azure', () => {
         turing: { id: turing.id, answers: { natural: { type: 'score', score: 2.5, confidence: 0.76 } }, vetoes: [], editorials: [] },
       });
     }
+  });
+
+  it.each(['variation', 'training'] as const)('retomada de %s exige os mesmos modos e contrato antes de qualquer chamada', async mode => {
+    const config = mode === 'variation' ? { ...arena, scenarios: turingCases(6) } : {
+      ...arena, mode, training: { iterations: 2 }, variation: { techniques: ['concise'] }, scenarios: turingCases(10),
+    };
+    vi.stubEnv('OPENROUTER_API_KEY', undefined);
+    const argv = withTuring(config);
+    const path = argv.at(-1)!;
+    expect(await cmdRun(mode, argv)).toBe(0);
+    const data = JSON.parse(stdout).data;
+    const id = data.runId ?? data.sessionId;
+    const cmd = mode === 'variation' ? cmdRuns : cmdSessions;
+    if (mode === 'variation') {
+      const run = (await loadRun(id))!;
+      // O perfil original de b8cfb2c gravava os modelos sem a marca azure.
+      delete run.config.azure;
+      await saveRun({ ...run, status: 'aborted', finishedAt: undefined, stages: [] });
+    } else {
+      const session = (await loadSession(id))!;
+      await saveSession({ ...session, status: 'aborted', finishedAt: undefined });
+    }
+    posts.length = 0;
+    const before = getGateway();
+    const resume = (...flags: string[]) => {
+      stdout = '';
+      resetOutputState();
+      return cmd(['resume', id, '--data-dir', dir, '--json', ...flags]);
+    };
+    for (const flags of [[], ['--turing', path], ['--azure'], ['--azure', '--turing', path, '--budget', 'none']]) {
+      await expect(resume(...flags)).rejects.toMatchObject({ errorCode: 'usage.resume_modes' });
+    }
+    writeFileSync(path, JSON.stringify({ ...turing, id: 'mudou' }));
+    await expect(resume('--azure', '--turing', path)).rejects.toMatchObject({ errorCode: 'usage.resume_modes' });
+    expect(posts).toHaveLength(0);
+    writeFileSync(path, JSON.stringify(turing));
+    expect(await resume('--azure', '--turing', path)).toBe(0);
+    expect(getGateway()).toBe(before);
+    if (mode === 'variation') {
+      expect((await loadRun(id))?.config.azure).toBe(true);
+      expect(posts.filter(p => p.body.model === 'Decision-1.1')).toHaveLength(18);
+    }
+    expect(posts.every(p => p.url.startsWith(endpoint + '/'))).toBe(true);
   });
 
   it.each([true, false])('mantém truncamento (%s) ou resposta vazia fora de promoções, mesmo sem referência', async truncated => {
@@ -349,6 +498,9 @@ describe('CLI --azure', () => {
     expect(await cmdRun('variation', [...args(), '--dry-run'])).toBe(EXIT.OK);
     const r = JSON.parse(stdout).data;
     expect(r.config).toMatchObject({ contestantModelId: SONNET_TEXTO, reasoning: { competitor: 'high', rewriter: 'high' } });
+    expect(r.config.azure).toBe(true);
+    expect(r.config.decisionJudge.turing).toBeUndefined();
+    expect(r.estimate.assumptions.turing).toBeUndefined();
     expect(r.config.customStages[0].origin).toBe('ai');
     expect(r.requires).toMatchObject([{ code: 'auth.azure_missing' }]);
     expect(r.estimate.assumptions.decisionCalls).toBe(18);
@@ -384,8 +536,8 @@ describe('CLI --azure', () => {
   });
 
   it('valida os exemplos de contrato e entrada Turing da documentação em pré-voo', async () => {
-    const doc = readFileSync(new URL('../agent-docs/azure.md', import.meta.url), 'utf8');
-    const [contract, scenario] = doc.split('## Avaliação Turing')[1].split('```json snippet').slice(1).map(v => JSON.parse(v.split('```')[0]));
+    const doc = readFileSync(new URL('../agent-docs/turing.md', import.meta.url), 'utf8');
+    const [contract, scenario] = doc.split('```json snippet').slice(1).map(v => JSON.parse(v.split('```')[0]));
     const scenarios = arena.scenarios.map(({ id }) => ({
       id, productContext: scenario.contexto, question: JSON.stringify({ ...scenario, historico: [id] }),
     }));

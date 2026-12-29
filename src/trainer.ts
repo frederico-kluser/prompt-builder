@@ -887,6 +887,7 @@ export function variationConfigFrom(cfg: TrainingConfig): VariationConfig {
     judgeCascade: cfg.judgeCascade,
     // Juiz de decisão (motor + config): escolha da SESSÃO — sem repassar, cada
     // iteração e o holdout cairiam no juiz default em silêncio.
+    ...(cfg.azure ? { azure: true } : {}),
     judgeEngine: cfg.judgeEngine,
     decisionJudge: cfg.decisionJudge,
     scenarioSeed: cfg.scenarioSeed,
@@ -1734,7 +1735,7 @@ async function trainingLoop(
       // barramos aqui com a estimativa cheia.
       // No perfil com teto de raciocínio integrado, projetar os casos que
       // realmente rodam após o split. O holdout já tem porta própria.
-      const estimateNext = i > 0 && cfg.contestantModelId?.startsWith('azure/') && pinnedStages?.length
+      const estimateNext = i > 0 && cfg.azure && pinnedStages?.length
         ? estimateIteration(pinnedStages)
         : estIter;
       if (i > 0 && !inProgress && !ledger.canAfford(estimateNext)) {

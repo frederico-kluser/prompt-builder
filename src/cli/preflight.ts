@@ -190,7 +190,7 @@ export function modelIdsCalledBy(config: RunConfig): string[] {
     ...inp.contestantModelIds,
     ...inp.judgeModelIds,
     ...(inp.datagenModelId ? [inp.datagenModelId] : []),
-    ...(inp.referenceJudging && inp.referenceModelId ? [inp.referenceModelId] : []),
+    ...(inp.referenceJudging && !inp.turing && inp.referenceModelId ? [inp.referenceModelId] : []),
     ...(config.mode !== 'compare' && inp.optimizerModelId ? [inp.optimizerModelId] : []),
   ];
   return [...new Set(ids.filter(Boolean))];
@@ -366,6 +366,7 @@ function decisionJudgePreflight(config: RunConfig): DecisionJudgePreflight {
   // 4. Limite de perguntas por fornecedor: recusa citando modelo/limite.
   const limitIssues = judgeQuestionLimitIssues(effectiveModels, plan.neededQuestions, {
     label: plan.panel ? 'júri do juiz de decisão' : 'juiz de decisão',
+    azure: config.azure,
   });
   if (limitIssues.length > 0) {
     refusals.push(
@@ -382,7 +383,7 @@ function decisionJudgePreflight(config: RunConfig): DecisionJudgePreflight {
         {
           code: 'config.judge_question_limit',
           hint: cfg.turing
-            ? 'Reduza o número de perguntas no contrato --azure-turing. Todas seguem na mesma chamada.'
+            ? 'Reduza o número de perguntas no contrato --turing. Todas seguem na mesma chamada.'
             : 'Cada requisição envia `veredito + critérios`: reduza `judging.decision.spec.criteria.max`, ' +
               'desligue o checklist (`rubricQuestions: false`) ou troque o(s) membro(s) do painel.',
         },

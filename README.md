@@ -58,6 +58,18 @@ Sem TTY, `--budget` é obrigatório (exit `2`, nada gasto). Se o pré-voo recusa
 (`usage.budget_below_estimate`), `error.details.estimate.high` diz o teto que passa. A key vai por
 `OPENROUTER_API_KEY` ou `prompt-builder key set --stdin` — nunca como argumento.
 
+Em `vary` e `train`, escolha o provedor e a avaliação de forma independente.
+Sem essas opções, o CLI mantém o OpenRouter e o julgamento da arena.
+
+| Opções do CLI | Provedor | Avaliação |
+| --- | --- | --- |
+| [`--azure`](agent-docs/azure.md) | Microsoft Foundry | Decision 1.1 com a referência do cenário |
+| [`--turing contrato.json`](agent-docs/turing.md) | OpenRouter | Critérios do contrato Turing |
+| `--azure --turing contrato.json` | Microsoft Foundry | Decision 1.1 com os critérios Turing |
+
+Consulte `prompt-builder docs azure` e `prompt-builder docs turing` para preparar os arquivos.
+Use as mesmas opções no pré-voo e na execução.
+
 ### Para agentes de código (Claude Code, Codex, Cursor, …)
 
 No checkout do repositório, **um comando** deixa esta cópia pronta para os agentes da máquina:

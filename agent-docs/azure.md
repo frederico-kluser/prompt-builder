@@ -108,73 +108,21 @@ controle nessa parcela se houver promoção. Acompanhe `holdout`,
 sintéticos não contam como revisão humana. Uma nota alta isolada não
 demonstra ganho estatístico ou naturalidade percebida por pessoas.
 
-## Avaliação Turing por candidato
+## Combinar com Turing
 
-Para usar um contrato externo, acrescente `--azure-turing contrato.json`
-ao `vary` ou `train`. O modelo de decisão recebe todas as perguntas em
-uma única chamada por resposta avaliável. O contrato admite até 17
-perguntas. Cada uma exige pelo menos uma regra. Exemplo de `contrato.json`
-
-```json snippet
-{
-  "format": "decision-turing@1",
-  "id": "atendimento@1",
-  "questions": {
-    "invencao": { "type": "noul", "instructions": "O rascunho afirma algum dado sem apoio no contexto?" },
-    "tom": { "type": "score", "instructions": "O texto soa natural neste diálogo?", "criteria": ["mecânico", "rígido", "natural", "fluente"] }
-  },
-  "checks": [
-    { "question": "invencao", "op": "lt", "value": 0.4, "field": "noul", "code": "FATO", "severity": "veto" },
-    { "question": "tom", "op": "gte", "value": 2, "field": "score", "code": "TOM", "severity": "editorial" },
-    { "question": "tom", "op": "gte", "value": 0.5, "field": "confidence", "code": "INCERTO", "severity": "veto" }
-  ]
-}
-```
-
-Em cada cenário, grave em `question` a **string JSON** de um objeto
-com os oito campos abaixo. Inclua também um `productContext` de texto
-no cenário, por exemplo o valor de `contexto`. Use diálogos sintéticos
-distintos.
-
-```json snippet
-{
-  "convitePermitido": false,
-  "objetivo": "Informar o prazo",
-  "estilo": "Breve e cordial",
-  "fatosMeus": [],
-  "contexto": "O pedido fica pronto em uma hora.",
-  "limites": ["Não inventar horários"],
-  "historico": ["Quanto tempo demora?"],
-  "ato": "responder"
-}
-```
-
-O CLI monta `state` como uma string JSON com esses campos na ordem
-mostrada e `rascunho` com o texto produzido pelo competidor. O juiz
-não recebe `anterior`, `correcoes`, identificadores de cenário nem
-nomes das variantes. O perfil ignora `reference` e `rubric` do
-cenário mesmo no feedback do treino. Não inclua o gabarito nos oito
-campos nem nas instruções das perguntas.
+Com `--azure` sozinho, o juiz usa a referência de cada cenário. Para avaliar
+por critérios externos use também `--turing contrato.json`. Prepare os
+diálogos e o contrato conforme `prompt-builder docs turing`. O Decision 1.1
+aceita até 17 perguntas no perfil Azure. A opção `--azure-texto-json`
+continua independente da avaliação.
 
 ```bash
-node dist/cli/index.js train --azure --azure-texto-json --azure-turing contrato.json -c treino.json --budget 20 --dry-run --json
+node dist/cli/index.js train --azure --turing contrato.json -c treino.json --budget 20 --dry-run --json
 ```
 
-O pré-voo mostra em `data.estimate.assumptions.turing` o número de
-perguntas, o tamanho estimado do contrato enviado e a reserva por
-chamada. Ao mudar o contrato, use uma nova chave de idempotência.
-
-`lt` exige valor estritamente menor e `gte` aceita igualdade. Todas
-as regras devem passar para `resolve`. Uma falha de veto resulta em
-`nao`. Apenas falhas editoriais resultam em `parcial`. Uma resposta vazia
-recebe `nao` sem consultar o juiz. Se uma resposta fica truncada, o
-motor marca a etapa como incompleta, sem julgamento ou pontuação
-para os candidatos dessa etapa. Uma avaliação inválida fica sem
-veredito. Toda nota `score` exige confiança e probabilidades para
-os quatro níveis, com tolerância de 0,035 na soma
-e de 0,10 na média ponderada. Consulte
-`stage.referenceJudge.decisionByContestant[id].turing` para ver as
-respostas por pergunta, os vetos e os códigos editoriais.
+Ao retomar com `runs resume` ou `sessions resume`, repita `--azure` e,
+se aplicável, `--turing contrato.json`. O formato de saída fica no registro.
+O teto padrão da retomada é o saldo do orçamento original.
 
 ## Limites e custos
 

@@ -178,7 +178,8 @@ const USO: Record<string, string> = {
   vary --config <arq>      usa um arena-config@1 (ver: docs config)
   --azure                  Sonnet 5.6 high e Decision 1.1, exige --config e --budget numérico
   --azure-texto-json       exige JSON com campo texto do competidor (docs azure)
-  --azure-turing <arq>     avalia com decision-turing@1 em uma chamada por resposta
+  --turing <arq>           avalia com decision-turing@1 no OpenRouter ou com --azure (docs turing)
+  --azure-turing <arq>     nome anterior de --turing, exige --azure
   Comuns: --theme --stages --judge --techniques --budget --dry-run --detach
   --max-scenarios <N>      teto de cenários ancorados (51..5000): lista inline
                            acima de 50 exige o campo; o teto sintético segue 50
@@ -205,7 +206,8 @@ const USO: Record<string, string> = {
   train --config <arq>     usa um arena-config@1 (ver: docs config)
   --azure                  Sonnet 5.6 high e Decision 1.1, exige --config e --budget numérico
   --azure-texto-json       exige JSON com campo texto do competidor (docs azure)
-  --azure-turing <arq>     avalia com decision-turing@1 em uma chamada por resposta
+  --turing <arq>           avalia com decision-turing@1 no OpenRouter ou com --azure (docs turing)
+  --azure-turing <arq>     nome anterior de --turing, exige --azure
   Comuns: --iterations --holdout-ratio --budget --dry-run --detach
   --max-scenarios <N>      teto de cenários ancorados (51..5000): lista inline
                            acima de 50 exige o campo; o teto sintético segue 50
@@ -283,7 +285,7 @@ const USO: Record<string, string> = {
                            TTL agora; o TTL (90 dias, PB_RETENTION_DAYS; 0 desliga)
                            também roda sozinho no \`runs list\` e antes de cada run
   runs status|wait|cancel <id>  job (--detach), run ou sessão
-  runs resume <id> [--budget <usd>|none]
+  runs resume <id> [--budget <usd>|none] [--azure] [--turing <arq>]
                            retoma a run parada (órfã/cancelada/orçamento/erro): as
                            chamadas já pagas voltam do journal a US$ 0; teto = o
                            que sobrou do original (--budget = teto da continuação)`,
@@ -308,7 +310,7 @@ const USO: Record<string, string> = {
            relatório de ciclos: quanto melhorou (original × campeão, por ciclo
            e no holdout) e quanto a mudança muda o custo por chamada; --html
            grava a página no tema do Plannotator, --annotate abre na UI dele
-  sessions resume <id> [--budget <usd>|none]
+  sessions resume <id> [--budget <usd>|none] [--azure] [--turing <arq>]
            retoma a sessão interrompida/cancelada/sem orçamento/com erro: a run
            filha incompleta volta do journal a US$ 0 e o laço continua do ponto
            gravado; --budget é o teto SÓ do que falta (o gasto anterior é somado,

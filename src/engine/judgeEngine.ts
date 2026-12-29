@@ -14,6 +14,11 @@
  */
 export const DECISION_MODEL_DEFAULT = 'liquid/d1.3-ultra';
 
+/** Azure e Turing avaliam cada resposta com uma única decisão, sem painel de chat. */
+export function decisionOnly(config: { azure?: boolean; decisionJudge?: { turing?: unknown } }): boolean {
+  return config.azure === true || config.decisionJudge?.turing !== undefined;
+}
+
 /** Motores aceitos. `decision` (DEFAULT) = modelo de decisão + cascata ao painel; `llm` = painel puro. */
 export const JUDGE_ENGINES = ['decision', 'llm'] as const;
 

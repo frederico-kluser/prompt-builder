@@ -25,9 +25,9 @@ import type { ExpectedSpec, ReferenceValidation } from './engine/groundTruth.js'
 import type { PromptContracts, ResponseSecurity, SecuritySummary } from './engine/contracts.js';
 import type { PromptGroup } from './engine/promptGroup.js';
 import type { ModelLifecycleSnapshot } from './engine/modelLifecycle.js';
+import type { DecisionTuringContract, DecisionTuringResult } from './engine/decisionTuring.js';
 // E1 — plano de rigor resolvido (`src/engine/rigor.ts`). Import type-only: o
 // canônico é puro e não cria dependência de runtime com os tipos.
-import type { DecisionTuringContract, DecisionTuringResult } from './engine/decisionTuring.js';
 import type { RigorPlan } from './engine/rigor.js';
 // E4 — plano de repetições por cenário (`src/engine/repeats.ts`).
 import type { RepeatsPlan } from './engine/repeats.js';
@@ -832,6 +832,8 @@ export type {
 } from './engine/judgeSpec/index.js';
 
 export interface RunConfigBase {
+  /** Perfil interno do CLI, presente no record somente com --azure. */
+  azure?: true;
   theme: string;
   stages: number;
   datagenModelId: string;
@@ -1656,7 +1658,7 @@ export type DecisionJudgeBand = 'auto' | 'hitl' | 'abstain' | 'failed';
 
 /** Config do juiz de decisão (só quando `judgeEngine` !== 'llm'). */
 export interface DecisionJudgeConfig {
-  /** Contrato interno do CLI --azure-turing, validado no pré-voo. */
+  /** Contrato interno do CLI --turing, validado no pré-voo. */
   turing?: DecisionTuringContract;
   /** Modelo de decisão (default `liquid/d1.3-ultra` — SNAPSHOT fixado, nunca um alias `~…-latest`). */
   decisionModelId?: string;

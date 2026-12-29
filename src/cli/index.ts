@@ -85,7 +85,8 @@ RUNS
   compare --models a,b     compara modelos no mesmo desafio
   vary    --model <id>     testa variações de prompt num modelo
   train   --model <id>     treina um prompt ao longo de iterações
-  vary|train --azure -c <arq> --budget <usd> [--azure-texto-json] [--azure-turing <arq>]  (docs azure)
+  vary|train -c <arq> --budget <usd> [--azure] [--turing <arq>]
+                           provedor e avaliação independentes (docs azure, docs turing)
   <cmd> --config <arq>     usa um arena-config@1 (ver: docs config)
   <cmd> --dry-run          pré-voo inteiro SEM gastar: recusa com o MESMO
                            error.code/exit da run real (wouldRefuse/requires)

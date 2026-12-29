@@ -1,6 +1,6 @@
 // Adaptador do contrato do gateway para os dois endpoints nativos de Foundry.
 // Só recebe corpos que já passaram pelo gateway (PII, reserva, AIMD e timeout).
-import { createGateway, type FetchLike } from '../openrouter.js';
+import { createGateway, setDefaultGateway, type FetchLike } from '../openrouter.js';
 import { validateDecisionsResponse } from '../engine/jev/wire.js';
 import type { DecisionsRequest } from '../engine/jev/types.js';
 import { AZURE_EFFORT, AZURE_SCOPE, azureCatalog, DECISION, SONNET, SONNET_TEXTO, type AzureCredentials } from './azure.js';
@@ -168,4 +168,19 @@ export function azureGateway(credentials: AzureCredentials, concurrency: number,
   });
   gateway.primeModelsCache(AZURE_SCOPE, azureCatalog(true).models);
   return gateway;
+}
+
+/** O CLI troca o transporte só durante a operação que pediu Azure. */
+export async function withRunGateway<T>(
+  credentials: AzureCredentials | undefined,
+  concurrency: number | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  if (!credentials) return run();
+  const previous = setDefaultGateway(azureGateway(credentials, concurrency ?? 8));
+  try {
+    return await run();
+  } finally {
+    setDefaultGateway(previous);
+  }
 }

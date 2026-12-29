@@ -105,6 +105,8 @@ type VerdictBearer = Pick<
 >;
 
 export interface IntegrityInput {
+  /** Sem painel de chat, a decisão é o único julgamento esperado. */
+  decisionOnly?: boolean;
   stages: StageRecord[];
   contestants: Pick<Contestant, 'id' | 'runner'>[];
   /** A run pediu gabarito por cenário (julgamento por referência efetivo). */
@@ -182,9 +184,7 @@ export function assessVerdictIntegrity(
       const src: VerdictSource | undefined = vr?.verdictSourceByContestant?.[c.id];
       const err: VerdictError | undefined = vr?.verdictErrorByContestant?.[c.id];
       if (v !== undefined) {
-        // Uma decisão válida também ocupa o slot do juiz. As falhas
-        // tipadas já eram contadas abaixo, o que distorcia o denominador.
-        if (src === 'judge' || src === 'decision' || src === 'degraded') bump(expected, 'judge');
+        if (src === 'judge' || src === 'degraded' || (input.decisionOnly && src === 'decision')) bump(expected, 'judge');
         if (src === 'degraded') bump(degraded, 'judge');
         const conta = primaryIsReference ? s.referenceJudge?.verdictByContestant?.[c.id] : v;
         if (conta !== undefined) judged.get(c.id)?.add(scenarioKey);

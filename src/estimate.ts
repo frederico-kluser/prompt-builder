@@ -63,7 +63,7 @@ import {
   type PriceCapPerMTok,
 } from './engine/pricing.js';
 import { selectionMinibatchSize, variantsCapFor } from './engine/trainingPolicy.js';
-import { DECISION_MODEL_DEFAULT } from './engine/judgeEngine.js';
+import { DECISION_MODEL_DEFAULT, decisionOnly } from './engine/judgeEngine.js';
 import {
   planRepeats,
   type RepeatsNoiseInput,
@@ -1813,7 +1813,7 @@ export function estimateInputFromConfig(
 
   const pinned = config.customStages?.length ?? 0;
   const seed = config.scenarioSeed?.length ?? 0;
-  const foundry = config.mode !== 'compare' && config.contestantModelId?.startsWith('azure/');
+  const foundry = config.mode !== 'compare' && config.azure === true;
   const plannedStages = pinned > 0 ? (foundry ? Math.min(pinned, config.stages) : pinned) : Math.max(config.stages, seed);
   // Foundry exige cenários fixos. Dimensione pela maior entrada conhecida
   // (contexto + pergunta e system), com a margem usada na reserva por chamada.
@@ -1909,9 +1909,7 @@ export function estimateInputFromConfig(
     contestantReasoningLevels: opts.contestantReasoningLevels ?? contestantReasoningLevels,
     datagenModelId: precisaGerar ? config.datagenModelId : undefined,
     referenceModelId: config.referenceModelId ?? judgeModelIds[0],
-    judgeModelIds: judgeEngine === 'decision' && referenceJudging
-      ? judgeModelIds.filter(id => id !== decisionModelIdFinal)
-      : judgeModelIds,
+    judgeModelIds: decisionOnly(config) ? [] : judgeModelIds,
     referenceJudging,
     duels: config.duels !== false,
     finalists: config.finalists ?? 3,
@@ -1927,7 +1925,7 @@ export function estimateInputFromConfig(
     optimizerReasoningLevel: config.reasoning?.rewriter,
     ...(reevalStages > 0 ? { reevalStages } : {}),
     ...(config.agent ? { agentRuns, agentMaxCostUsd } : {}),
-    ...(referenceStages !== undefined ? { referenceStages } : {}),
+    ...(turing ? { referenceStages: 0 } : referenceStages !== undefined ? { referenceStages } : {}),
     ...(config.maxPricePerMTok ? { maxPricePerMTok: config.maxPricePerMTok } : {}),
     labeledStages,
     judgeEngine,

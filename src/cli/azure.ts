@@ -2,7 +2,6 @@
 // assinatura. A chave só chega ao adaptador de transporte, nunca ao record.
 import type { OpenRouterModel, RunConfig, RunMode } from '../types.js';
 import type { LoadedCatalog } from './context.js';
-import { decisionTuringSchema, turingState } from '../engine/decisionTuring.js';
 import { CliError, EXIT } from './output.js';
 
 export const AZURE_EFFORT = 'high';
@@ -12,6 +11,14 @@ export const SONNET = 'azure/claude-sonnet-5-6';
 export const SONNET_TEXTO = SONNET + ':json-texto';
 export const DECISION = 'azure/microsoft-decision-1.1';
 const PINNED = 'local/fixed-reference';
+
+// Os primeiros registros não tinham a marca azure. Só na retomada, a combinação
+// exata do perfil antigo exige que o usuário confirme o provedor com --azure.
+export function requiresAzureResume(cfg: RunConfig): boolean {
+  return cfg.azure === true || (cfg.mode !== 'compare' &&
+    (cfg.contestantModelId === SONNET || cfg.contestantModelId === SONNET_TEXTO) &&
+    cfg.referenceModelId === PINNED && cfg.decisionJudge?.decisionModelId === DECISION);
+}
 
 export function azureCatalog(includeReferences = false): LoadedCatalog {
   const models: OpenRouterModel[] = [
@@ -110,7 +117,7 @@ export function azureArena(json: unknown, jsonTexto = false): unknown {
 }
 
 /** Depois do planejador: nem o rigor pode completar a lista com casos gerados. */
-export function pinAzureConfig(cfg: RunConfig, turingInput?: unknown): RunConfig {
+export function pinAzureConfig(cfg: RunConfig): RunConfig {
   if (cfg.reasoning?.competitor !== AZURE_EFFORT || cfg.reasoning.rewriter !== AZURE_EFFORT || cfg.reasoning.datagen !== AZURE_EFFORT) {
     invalid('exige effort high para todas as chamadas ao Sonnet.');
   }
@@ -118,7 +125,7 @@ export function pinAzureConfig(cfg: RunConfig, turingInput?: unknown): RunConfig
   if (stages.length !== cfg.stages || !stages.length || stages.some(s => s.expected !== undefined)) {
     invalid('exige cenários sem expected e stages igual ao número de cenários.');
   }
-  if (turingInput === undefined && stages.some(s => !s.reference?.trim())) {
+  if (stages.some(s => !s.reference?.trim())) {
     invalid('exige reference em cada cenário na avaliação padrão.');
   }
   if (cfg.mode === 'compare' || cfg.judgeEngine !== 'decision' || !cfg.referenceJudging || cfg.duels !== false ||
@@ -132,23 +139,5 @@ export function pinAzureConfig(cfg: RunConfig, turingInput?: unknown): RunConfig
   // Casos sintéticos são úteis para seleção e holdout. Não são provas de
   // revisão humana, mesmo com reference escrita antes de iniciar o processo.
   const { scenarioSeed: _seed, ...rest } = cfg;
-  if (turingInput === undefined) return { ...rest, customStages: stages.map(s => ({ ...s, origin: 'ai' })) };
-  const parsed = decisionTuringSchema.safeParse(turingInput);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    invalid('recusou o contrato --azure-turing em ' + issue.path.join('.') + '. Verifique o formato decision-turing@1.');
-  }
-  stages.forEach((stage, i) => {
-    try { turingState(stage.question, ''); }
-    catch (err) { invalid('recusou scenarios[' + i + ']. ' + (err as Error).message); }
-  });
-  // A régua pointwise exige referência não vazia. Um marcador constante
-  // ocupa o slot local e impede que gabaritos entrem nas lições do treino.
-  return {
-    ...rest,
-    customStages: stages.map(({ rubric: _rubric, ...stage }) => ({
-      ...stage, origin: 'ai', reference: 'Avaliação pelo contrato Turing.',
-    })),
-    decisionJudge: { decisionModelId: DECISION, rubricQuestions: false, turing: parsed.data },
-  };
+  return { ...rest, azure: true, customStages: stages.map(s => ({ ...s, origin: 'ai' })) };
 }

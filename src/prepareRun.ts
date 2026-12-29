@@ -46,6 +46,7 @@ export function prepareOptsFor(
         // variation com agente também rodam como 'agent' — sem isso o variator
         // geraria contestants sem runner (= chat). O trainer ja passa o mesmo.
         runner: cfg.agent ? 'agent' : undefined,
+        ...(cfg.azure ? { azure: true } : {}),
         modelId: cfg.contestantModelId,
         theme: cfg.theme,
         basePrompt: cfg.basePrompt,
