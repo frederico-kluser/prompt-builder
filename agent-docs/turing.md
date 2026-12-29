@@ -13,9 +13,10 @@ fica registrada sem enviar o diálogo a um painel de chat.
   `models.reference`. O modo Turing dispensa a escalada e a geração de
   gabaritos. O limite de perguntas depende do modelo de decisão.
 - **Azure** precisa de `--azure`. Use a arena de `prompt-builder docs azure`
-  sem `models` e sem `effort`. O Microsoft Decision 1.1 recebe até 17
-  perguntas. A forma antiga `--azure --azure-turing contrato.json` continua
-  válida. Informe o contrato uma vez.
+  sem `models` e sem `effort`. O perfil do CLI permite até 22 perguntas por
+  chamada do Microsoft Decision 1.1. A forma antiga
+  `--azure --azure-turing contrato.json` continua válida. Informe o contrato
+  uma vez.
 
 Faça o pré-voo com a arena do provedor escolhido. Para executar, remova
 `--dry-run` e mantenha as demais opções.

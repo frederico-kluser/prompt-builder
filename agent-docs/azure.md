@@ -112,9 +112,11 @@ demonstra ganho estatístico ou naturalidade percebida por pessoas.
 
 Com `--azure` sozinho, o juiz usa a referência de cada cenário. Para avaliar
 por critérios externos use também `--turing contrato.json`. Prepare os
-diálogos e o contrato conforme `prompt-builder docs turing`. O Decision 1.1
-aceita até 17 perguntas no perfil Azure. A opção `--azure-texto-json`
-continua independente da avaliação.
+diálogos e o contrato conforme `prompt-builder docs turing`. O perfil Azure
+admite até 22 perguntas em uma chamada do Decision 1.1. Cada projeto fornece
+as perguntas e os critérios de seu contrato. Os limites das outras rotas
+permanecem iguais. A opção `--azure-texto-json` continua independente da
+avaliação.
 
 ```bash
 node dist/cli/index.js train --azure --turing contrato.json -c treino.json --budget 20 --dry-run --json
