@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.0
+
+### Minor Changes
+
+- b666c32: O perfil `--azure` do Microsoft Decision 1.1 aceita contratos com até 22 perguntas em uma chamada. O pré-voo avisa quando o contrato excede o limite. Os demais provedores mantêm seus próprios limites.
+- c3675d9: Adiciona o perfil `--azure` a `train` e `vary` para gerar e reescrever prompts com Claude Sonnet 5.6 em esforço alto. O Microsoft Decision 1.1 avalia cada resposta completa. O modo independente `--turing <arquivo>` aplica um contrato de critérios com o OpenRouter ou com `--azure`, em uma chamada por resposta. A forma `--azure --azure-turing <arquivo>` continua válida.
+
 ## 0.2.1
 
 ### Patch Changes
