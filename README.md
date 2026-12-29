@@ -811,17 +811,21 @@ prompt-builder/
 
 O conhecimento do projeto vive na **memória CoALA local**
 ([`.agents/prompt-builder-coala-agent-skill/`](./.agents/prompt-builder-coala-agent-skill/)):
-uma base SQLite com busca híbrida (FTS5 + vetor, fusão RRF), memória **episódica, semântica e
-procedimental**, working memory orçamentada, proveniência (`owner`/`agent`/`untrusted`) e supersessão.
-As antigas *knowledge skills* (`knowledge-*`), o `project-router` e as meta-skills foram
-**destiladas para essa memória** (chaves `skill:<nome>:<tema>`) e apagadas em 2026-09-27; o
-conteúdo das 32 deep researches técnicas e dos documentos do projeto também está lá (chaves
-`R-xx:DEC-n`, `R-xx:REC-n`, `docs:Q-xx`, `docs:pivo-P-x`, …).
+uma base SQLite com índice FTS5/BM25F. A v4 recupera decisões, documentos e símbolos do
+código conforme a tarefa. Cada checkout mantém sua própria base e seus backups fora do Git.
+O histórico das antigas skills e pesquisas depende da memória disponível na máquina.
+Veja a recuperação de documentos em [AGENTS.md](./AGENTS.md).
 
-**Como usar (agentes de código):** no início de cada tarefa,
-`python3 .agents/prompt-builder-coala-agent-skill/scripts/coala.py recall "<tarefa>" --budget 1500`;
-para dúvidas pontuais, `coala.py search "<termos>"`; no fim, registar o durável com `coala.py add`
-(a supersessão por `--key` faz o papel do antigo GC de skills).
+Na raiz do projeto, consulte o contexto antes de editar.
+
+```bash
+python3 .agents/prompt-builder-coala-agent-skill/scripts/coala.py recall "Turing Azure" --phase analyze --budget 1500
+python3 .agents/prompt-builder-coala-agent-skill/scripts/coala.py symbols turingState
+```
+
+Refine a consulta com `--phase edit` ou `--phase verify`, `--path` e `--symbol`.
+Confira a fonte com `get <id> --provenance` e abra o código correspondente. Use
+`propose` e `review` para revisar novos procedimentos antes de promovê-los.
 
 ```
 .agents/skills/                              (fonte única; .claude/skills é symlink)
@@ -832,12 +836,9 @@ para dúvidas pontuais, `coala.py search "<termos>"`; no fim, registar o duráve
 └─ catalog.md                                índice · skill-template.md  modelo
 ```
 
-**Memória evolutiva com salvaguardas:** skills de tarefa terminam com um passo que destila
-aprendizados em `LEARNINGS.md` e na memória. Inspirado em Voyager (persistir só após verificação) e
-Reflexion (feedback verbal). **Gate humano inegociável:** toda atualização de skill (ou registro
-durável na memória) é um *commit* separado para revisão pelo diff — pesquisa da ETH Zurich
-(arXiv:2602.11988) mostra que contexto auto-gerado *sem curadoria* piora o desempenho do agente.
-As skills aqui são **rascunhos curados**: trate-as como tal e revise antes de confiar.
+**Revisão das skills** — registre mudanças da skill em commit separado para revisão pelo
+diff. Os arquivos `LEARNINGS.md` preservam o histórico anterior. A memória v4 registra
+as evidências das propostas e o resultado da verificação feita antes de `promote`.
 
 **Portabilidade:** fonte única em `.agents/skills/`, frontmatter mínimo (`name` + `description`),
 symlinks versionados. Começo: [`AGENTS.md`](./AGENTS.md) (comandos exatos + regras não-óbvias),
