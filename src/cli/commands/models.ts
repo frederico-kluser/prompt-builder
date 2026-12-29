@@ -39,7 +39,10 @@ import { daysUntil, describeSuccessor, lifecycleAlertFor } from '../../engine/mo
 import type { OpenRouterModel, ReasoningLevel } from '../../types.js';
 import { getGateway } from '../../openrouter.js';
 
+import { azureCatalog, DECISION } from '../azure.js';
+
 const OPTIONS = {
+  azure: { type: 'boolean' },
   search: { type: 'string' },
   provider: { type: 'string', multiple: true },
   effort: { type: 'string' },
@@ -345,11 +348,17 @@ export async function cmdModels(argv: string[]): Promise<number> {
   });
   const rest = sub === argv[0] ? argv.slice(1) : argv;
   const parsed: ParsedArgs = parse(rest, OPTIONS);
+  const azure = parsed.values.azure === true;
+  if (azure && (sub === 'allowlist' || parsed.values.key !== undefined || parsed.values['refresh-models'])) {
+    throw new CliError('O catálogo --azure é local e aceita list, show e export sem --key ou --refresh-models.', EXIT.USAGE);
+  }
   // `allowlist` lê o snapshot do pacote: sem key, sem rede.
   if (sub === 'allowlist') return cmdAllowlist(parsed);
   // Catalogo e dado PUBLICO (GET /models responde sem Authorization): sem key,
   // usa o cache em disco ou busca o publico — nunca exit 4 (IMPL-029).
-  const ctx = await buildCatalogContext(parsed);
+  const ctx = azure
+    ? { ...buildContext(parsed), ...azureCatalog(), apiKey: null }
+    : await buildCatalogContext(parsed);
   const { out, values } = ctx;
 
   // `show <id>` — tudo o que se pode ajustar naquele modelo.
@@ -360,9 +369,9 @@ export async function cmdModels(argv: string[]): Promise<number> {
     // Modelos de DECISÃO (ex.: `liquid/d1.3-ultra`, o juiz default) não saem no
     // `/models` de chat: o `show` também procura no catálogo público de
     // decisões, para o agente validar o juiz/`models.decision` pelo MESMO comando.
-    let kind: 'chat' | 'decision' = 'chat';
+    let kind: 'chat' | 'decision' = azure && id === DECISION ? 'decision' : 'chat';
     let universo = ctx.models;
-    if (!model) {
+    if (!model && !azure) {
       const decisoes = await getGateway()
         .listDecisionModels(ctx.apiKey ?? '')
         .catch(() => [] as OpenRouterModel[]);
@@ -385,7 +394,7 @@ export async function cmdModels(argv: string[]): Promise<number> {
       out.line(`${row.id}  —  ${row.name}`);
       if (kind === 'decision') {
         out.line('  tipo            modelo de DECISÃO (endpoint de decisões; saída tipada noul/choice/score)');
-        out.line('  onde usar       juiz de decisão (--judge-decision-model / judging.decision.model) ou models.decision');
+        out.line(azure ? '  onde usar       fixo em vary e train com --azure' : '  onde usar       juiz de decisão (--judge-decision-model / judging.decision.model) ou models.decision');
       }
       out.line(`  contexto        ${row.contextLength ?? '?'} tokens`);
       out.line(

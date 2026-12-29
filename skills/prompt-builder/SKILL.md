@@ -1,24 +1,23 @@
 ---
 name: prompt-builder
-description: "Benchmark de LLMs e evolução de system prompts pelo terminal (CLI/MCP), com orçamento controlado (--dry-run, --budget): comparar modelos, treinar e avaliar prompts, decisões tipadas (liquid/d1.3-ultra), modo agente, reproduzir ou exportar runs, promover o vencedor e gerar o relatório de ciclos. Diz onde o prompt-builder está no disco e como rodá-lo de qualquer pasta, e sempre pergunta se o usuário quer sugerir outro modelo. É para USAR o prompt-builder, não para desenvolver o código dele."
+description: "Benchmark de LLMs e evolução de system prompts pelo terminal (CLI/MCP), com orçamento controlado (--dry-run, --budget): comparar modelos, treinar e avaliar prompts, decisões tipadas (liquid/d1.3-ultra), modos opcionais Azure e Turing, modo agente, reproduzir ou exportar runs, promover o vencedor e gerar o relatório de ciclos. Diz onde o prompt-builder está no disco e como rodá-lo de qualquer pasta, e sempre pergunta se o usuário quer sugerir outro modelo. É para USAR o prompt-builder, não para desenvolver o código dele."
 license: MIT
 metadata:
   homepage: https://www.npmjs.com/package/prompt-builder-cli
 ---
-Benchmark sem UI: cenários → respostas → juiz de decisão (liquid/d1.3-ultra) contra gabarito → duelos.
 `compare`=modelos · `vary`/`train`=prompts · `decisions`=decisões · `agents run`=agentes.
 
 ## 1. Onde está (sempre primeiro)
 
 `bash "${CLAUDE_SKILL_DIR}/where.sh"` (fora do Claude Code: `bash <pasta desta skill>/where.sh`)
-segue o symlink até a pasta REAL: raiz, CLI, build, key, dados e o que corrigir. Use o comando
-que ele der no lugar de `prompt-builder`.
+resolve a pasta real. Use o CLI indicado no lugar de `prompt-builder`.
 
 ## 2. Opções recomendadas
 
-Parta do `config example` (modelos de `models.md`, juiz de decisão, esforços, finais); mude só
-tema, prompt e cenários. Think level: `models show <id> --json`. Não troque um modelo
-recomendado por conta própria.
+Use `config example` e `models.md`. Mude só tema, prompt e cenários. Confira `models show <id> --json`.
+Preserve os modelos recomendados, salvo escolha explícita do usuário.
+Em `vary`/`train`, ative cada modo só a pedido. Azure usa `--azure` (docs `azure`).
+Turing usa `--turing <arquivo>` (docs `turing`). Combine se pedirem ambos. Padrão OpenRouter.
 
 ## 3. Outro modelo: pergunte SEMPRE, antes de gastar
 

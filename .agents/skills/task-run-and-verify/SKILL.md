@@ -79,6 +79,6 @@ honestamente o que foi (e o que não foi) verificado.
 ## registo de aprendizado (memória CoALA local)
 Ao concluir, só se a verificação passou: registe o passo novo/útil ou a armadilha de ambiente
 (porta ocupada, cwd errado, cache) com
-`python3 .agents/prompt-builder-coala-memory-agent-skill/scripts/coala.py add --type procedural --content "…"`
-(o `LEARNINGS.md` está aposentado). Padrão estável → destile no corpo e incremente `version`.
+`python3 .agents/prompt-builder-coala-agent-skill/scripts/coala.py propose --type procedural --key "<assunto>" --content "…" --evidence "<arquivo>" --check "<teste>"`.
+Confira a proposta em `review` e verifique o teste antes de `promote <id> --result "…"`. Padrão estável → destile no corpo e incremente `version`.
 Não faça merge sozinho: a mudança fica como diff para revisão humana.

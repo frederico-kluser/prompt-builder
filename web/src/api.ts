@@ -345,6 +345,8 @@ export interface Technique {
 }
 
 export interface RunConfig {
+  /** Perfil interno do CLI, presente no record somente com --azure. */
+  azure?: true;
   mode?: RunMode;
   /** compare: repeticoes por cenario (1–3) p/ medir instabilidade (F2 §7.9). */
   repeats?: 1 | 2 | 3;
@@ -1298,6 +1300,7 @@ async function engineOptsFor(config: RunConfig, apiKey: string): Promise<Record<
     opts.prepare = (runCtx: RunCtx) =>
       generateContestants({
         apiKey,
+        ...(cfg.azure ? { azure: true } : {}),
         modelId: cfg.contestantModelId,
         theme: cfg.theme,
         basePrompt: cfg.basePrompt,

@@ -13,6 +13,9 @@
 //   • o ledger da máquina (teto diário) e o lock da config valem como numa run.
 
 import os from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
+import { AZURE_SCOPE, azureCredentials, requiresAzureResume, type AzureCredentials } from '../azure.js';
+import { installAzureGateway } from '../azureGateway.js';
 import { planResume, resumeToCompletion } from '../../orchestrator.js';
 import { prepareOptsFor } from '../../prepareRun.js';
 import { subscribe, subscribeSession } from '../../events.js';
@@ -26,9 +29,9 @@ import {
   sessionResumeRefusal,
 } from '../../engine/sessionResume.js';
 import { resumeTraining } from '../../trainer.js';
-import type { OpenRouterModel, SessionRecord } from '../../types.js';
+import type { OpenRouterModel, RunConfig, SessionRecord } from '../../types.js';
 import { CliError, EXIT, failAndExit, fmtUsd } from '../output.js';
-import { isAgentContext, loadCatalog, resolveKey, type CliContext } from '../context.js';
+import { isAgentContext, loadCatalog, readJsonFile, resolveKey, type CliContext } from '../context.js';
 import { budgetRequiredError } from '../preflight.js';
 import { acquireRunLock, acquireSessionLock, configHash, type RunLock } from '../runLock.js';
 import { openMachineLedger, resolveDailyCap } from '../spendLedger.js';
@@ -36,6 +39,39 @@ import { pruneSpendState } from '../spendGuards.js';
 import { emitRunEvent, emitSessionEventNdjson } from '../ndjson.js';
 import { forceExitNow, installGracefulStop } from '../runControl.js';
 import { relatorioFinal, runOutcome, sessionOutcome } from './run.js';
+
+export const RESUME_MODES = {
+  azure: { type: 'boolean' },
+  turing: { type: 'string' },
+} as const;
+
+/** Um record importado não pode escolher o provedor ou o contrato por conta própria.
+ * Confira a solicitação antes de carregar o catálogo ou fazer qualquer chamada. */
+async function resumeModes(config: RunConfig, values: Record<string, unknown> = {}): Promise<AzureCredentials | undefined> {
+  const mismatch = (hint: string): never => {
+    throw new CliError('A retomada exige os mesmos modos da execução original. ' + hint, EXIT.USAGE, undefined, {
+      code: 'usage.resume_modes', hint,
+    });
+  };
+  const azure = requiresAzureResume(config);
+  if (azure !== (values.azure === true)) {
+    mismatch(azure ? 'Repita --azure.' : 'Remova --azure.');
+  }
+  const contract = config.decisionJudge?.turing;
+  if (contract) {
+    if (typeof values.turing !== 'string' || !isDeepStrictEqual(contract, await readJsonFile(values.turing))) {
+      mismatch('Repita --turing <arquivo> com o contrato original.');
+    }
+  } else if (values.turing !== undefined) mismatch('Remova --turing.');
+  if (!azure) return;
+  if (values.key !== undefined || String(values.budget).trim().toLowerCase() === 'none') {
+    mismatch('Azure usa a chave do ambiente e exige teto numérico.');
+  }
+  const credentials = azureCredentials();
+  if (credentials instanceof CliError) throw credentials;
+  config.azure = true; // Persiste a confirmação também nos registros antigos.
+  return credentials;
+}
 
 /** `--budget` da retomada: número > 0 (teto só da continuação) ou `none`. */
 function budgetFlag(v: unknown): { kind: 'usd'; usd: number } | { kind: 'none' } | undefined {
@@ -105,7 +141,8 @@ export async function runsResume(ctx: CliContext): Promise<number> {
   }
   if (budgetUsd === undefined) out.warn('Retomada SEM teto de gasto.');
 
-  const apiKey = await resolveKey(values);
+  const credentials = await resumeModes(previous.config, values);
+  const apiKey = credentials ? AZURE_SCOPE : await resolveKey(values);
   const cat = await loadCatalog(ctx, apiKey);
 
   // Mesma trava de uma run: dois `runs resume` (ou a config rodando de novo)
@@ -155,7 +192,9 @@ export async function runsResume(ctx: CliContext): Promise<number> {
       `${entries.length} chamada(s) no journal voltam a US$ 0; teto desta tentativa: ` +
       `${budgetUsd === undefined ? 'nenhum' : fmtUsd(budgetUsd)} (host ${os.hostname()})`,
   );
+  let restoreGateway: (() => void) | undefined;
   try {
+    if (credentials) restoreGateway = installAzureGateway(credentials, previous.config.concurrency);
     const record = await resumeToCompletion(plano.plan, apiKey, {
       ...prepareOptsFor(previous.config, apiKey, { runId: id, ctx: { signal: ac.signal } }),
       parentLedger: root,
@@ -170,6 +209,7 @@ export async function runsResume(ctx: CliContext): Promise<number> {
     }
     return runOutcome(out, record, { dailyCapReached: machine.capHit });
   } finally {
+    restoreGateway?.();
     unsub();
     process.off('SIGINT', onSigint);
     stopGraceful();
@@ -186,6 +226,23 @@ export async function runsResume(ctx: CliContext): Promise<number> {
 // reaproveitado (sem nova linha no livro-razão), teto novo vale para o que
 // falta e o gasto anterior é somado (nunca recobrado).
 // ===========================================================================
+
+/** CLI e MCP validam os modos do mesmo registro que o treino vai consumir. */
+async function sessionForResume(id: string): Promise<SessionRecord> {
+  if (!isValidRecordId(id)) {
+    throw new CliError('Id de sessão inválido: use o id listado em `prompt-builder sessions list`.', EXIT.USAGE);
+  }
+  // Dono morto (SIGKILL/queda) => 'aborted' agora, sem esperar timeout.
+  await sweepOrphanRecords({ only: { kind: 'session', id }, locklessAfterMs: LOCKLESS_ORPHAN_AFTER_MS });
+  const carregada = await loadSession(id);
+  if (!carregada) {
+    throw new CliError(`Sessão "${id}" não encontrada no diretório de dados.`, EXIT.USAGE, { sessionId: id }, {
+      code: 'session.not_found',
+      hint: 'Confira `prompt-builder sessions list` e o --data-dir.',
+    });
+  }
+  return carregada;
+}
 
 export interface SessionResumeRunOpts {
   dataDir: string;
@@ -210,22 +267,21 @@ export interface SessionResumeRunResult {
   dailyCapReached: boolean;
 }
 
-/** Núcleo da retomada de sessão (CLI e MCP): trava, recusas, orçamento e ledger. */
+/** O MCP não escolhe perfis a partir de registros importados. */
 export async function resumeSessionRun(opts: SessionResumeRunOpts): Promise<SessionResumeRunResult> {
+  const session = await sessionForResume(opts.sessionId);
+  await resumeModes(session.config);
+  return resumeLoadedSession(session, opts);
+}
+
+/** Núcleo da retomada de sessão (CLI e MCP): trava, recusas, orçamento e ledger. */
+async function resumeLoadedSession(
+  carregada: SessionRecord,
+  opts: SessionResumeRunOpts,
+  credentials?: AzureCredentials,
+): Promise<SessionResumeRunResult> {
   const { dataDir, apiKey } = opts;
   const id = opts.sessionId;
-  if (!isValidRecordId(id)) {
-    throw new CliError('Id de sessão inválido: use o id listado em `prompt-builder sessions list`.', EXIT.USAGE);
-  }
-  // Dono morto (SIGKILL/queda) => 'aborted' agora, sem esperar timeout.
-  await sweepOrphanRecords({ only: { kind: 'session', id }, locklessAfterMs: LOCKLESS_ORPHAN_AFTER_MS });
-  const carregada = await loadSession(id);
-  if (!carregada) {
-    throw new CliError(`Sessão "${id}" não encontrada no diretório de dados.`, EXIT.USAGE, { sessionId: id }, {
-      code: 'session.not_found',
-      hint: 'Confira `prompt-builder sessions list` e o --data-dir.',
-    });
-  }
   // Runs filhas órfãs (processo morto no meio de uma iteração/reeval/holdout)
   // viram 'aborted' antes da retomada ler o record delas.
   const filhas = new Set<string>([
@@ -250,6 +306,7 @@ export async function resumeSessionRun(opts: SessionResumeRunOpts): Promise<Sess
     configHash: configHash(carregada.config),
   });
   let machine: ReturnType<typeof openMachineLedger>['machine'] | undefined;
+  let restoreGateway: (() => void) | undefined;
   try {
     const refusal = sessionResumeRefusal(carregada);
     if (refusal) {
@@ -305,6 +362,7 @@ export async function resumeSessionRun(opts: SessionResumeRunOpts): Promise<Sess
       cap: resolveDailyCap(dataDir),
     });
     machine = aberto.machine;
+    if (credentials) restoreGateway = installAzureGateway(credentials, carregada.config.concurrency);
     const record = await resumeTraining(carregada, apiKey, {
       signal: opts.signal,
       parentLedger: aberto.root,
@@ -312,6 +370,7 @@ export async function resumeSessionRun(opts: SessionResumeRunOpts): Promise<Sess
     });
     return { record, dailyCapReached: aberto.machine.capHit };
   } finally {
+    restoreGateway?.();
     machine?.close();
     lock.release();
   }
@@ -338,7 +397,9 @@ export async function sessionsResume(ctx: CliContext): Promise<number> {
   const flag = budgetFlag(values.budget);
   const budgetUsd = flag?.kind === 'usd' ? flag.usd : undefined;
   const budgetNone = flag?.kind === 'none';
-  const apiKey = await resolveKey(values);
+  const session = await sessionForResume(id);
+  const credentials = await resumeModes(session.config, values);
+  const apiKey = credentials ? AZURE_SCOPE : await resolveKey(values);
 
   const ac = new AbortController();
   const sairInterrompido = (code: number): void =>
@@ -380,7 +441,7 @@ export async function sessionsResume(ctx: CliContext): Promise<number> {
         budgetNone ? 'nenhum' : budgetUsd !== undefined ? fmtUsd(budgetUsd) : 'o que sobrou do original'
       }`,
     );
-    const { record, dailyCapReached } = await resumeSessionRun({
+    const { record, dailyCapReached } = await resumeLoadedSession(session, {
       dataDir,
       sessionId: id,
       apiKey,
@@ -390,7 +451,7 @@ export async function sessionsResume(ctx: CliContext): Promise<number> {
       label: `sessions resume ${id}`,
       loadCatalogModels: async () => (await loadCatalog(ctx, apiKey)).models,
       warn: (m) => out.warn(m),
-    });
+    }, credentials);
     return sessionOutcome(out, record, id, { dailyCapReached });
   } finally {
     unsubSession();

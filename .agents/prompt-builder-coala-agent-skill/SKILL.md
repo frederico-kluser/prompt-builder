@@ -1,11 +1,11 @@
 ---
 name: prompt-builder-coala-agent-skill
-description: "Memória e catálogo CoALA/SQLite LOCAIS do projeto prompt-builder — o que já se decidiu, como se faz aqui e ONDE está cada coisa: notas (decisões, factos, procedimentos), documentos ingeridos e mapa do código (símbolos com ficheiro:linha), puxados por níveis (map → recall → search/symbols → get) em vez de despejados no contexto. Use SEMPRE que trabalhar em prompt-builder: no início de uma tarefa não trivial para recuperar contexto, quando precisar de 'o que sabemos sobre…', 'porque decidimos…', 'como se faz isto aqui', 'onde está definido…', 'que ficheiros usam…', e no fim para registar o que for durável e verificado. Não usar para segredos nem para estado volátil da tarefa."
+description: "Memória CoALA local de prompt-builder. Consulta por tarefa, etapa, caminho e símbolo. Recupera decisões, documentos e código, confere fontes e regista propostas verificáveis. Usa no início de tarefas não triviais e ao consolidar conhecimento deste projeto."
 metadata:
   type: coala-project-memory
   technique: coala
   project: prompt-builder
-  engine: "coala.py v3.0.0 (Python 3 stdlib)"
+  engine: "coala.py v4.0.0 (Python 3 stdlib)"
   managed-by: coala-agent-skill
 ---
 
@@ -27,35 +27,81 @@ sobre o código só com o que a memória diz.
 | Nível | Comando | O que devolve |
 |---|---|---|
 | 0 · mapa | `$COALA map [pasta]` | que código (o mais referenciado primeiro), documentos e notas existem |
-| 1 · pacote | `$COALA recall "<tarefa>" --budget 1500` | notas relevantes por extenso + PONTEIROS para documentos e código |
+| 1 · pacote | `$COALA recall "<tarefa>" --phase analyze --budget 1500` | notas aplicáveis e ponteiros para documentos e código |
 | 2 · procurar | `$COALA search "<termos>" [--kind note\|doc\|code] [--path src/]` | ponteiros: id · título · excerto · `ficheiro` |
 | 2 · definições | `$COALA symbols <nome>` · `$COALA refs <ficheiro\|símbolo>` | `ficheiro:linha` da definição · quem usa / o que usa (1 salto) |
 | 3 · ler | `$COALA get <id> [--neighbors 1]` | o texto completo do registo (e os segmentos à volta) |
 | 4 · fonte | abrir o ficheiro apontado, na linha | a verdade |
 
-- O orçamento do `recall` é um TETO: o que for pouco relevante não entra. Sobe de nível só se precisares.
-- Consultas boas são concretas: nomes, ficheiros, identificadores, a frase da tarefa. Reformula e repete —
-  procurar várias vezes é o método, não um sinal de falha.
-- O `recall` e o `map` re-sincronizam sozinhos quando o projeto muda (`$COALA sync` força).
-
-## Aprender (no fim da tarefa)
-
-Regista SÓ o que for **durável**, **verificado** e **não estiver já no código nem nos documentos**: a
-decisão e o porquê, a armadilha que custou a descobrir, o comando que funcionou, uma restrição do dono.
-Repetir o que o README ou o código já dizem só gasta contexto.
+Começa com `--phase analyze` para decisões e interfaces. Usa `reproduce` para reproduzir um sintoma,
+`edit` para conferir o contrato e os chamadores, `verify` para testes e obrigações. Quando souberes o
+módulo e a definição, delimita a busca. Por exemplo, num projeto com uma API de pedidos, usa
 
 ```bash
-$COALA add --type semantic   --key "<assunto-estável>" --content "…facto e porquê… (ver src/x.py)" --tags a,b
-$COALA add --type procedural --key "<procedimento>"    --content "Como se faz: …comandos exatos…"
-$COALA add --type episodic   --content "AAAA-MM-DD: …o que aconteceu e o que se decidiu…" --source "<PR|commit|sessão>"
+$COALA recall "pedido duplicado no retry" --phase reproduce --path packages/api --symbol createOrder --budget 800 --explain
 ```
 
-- **`--key` sempre** em factos e procedimentos: o mesmo `add` com a MESMA chave suplanta a versão anterior
-  (ou `$COALA supersede <id> --content "…"`). O histórico fica; nada se apaga.
-- **Cita os ficheiros** de que a nota fala (`src/x.py`): ficam ligados a ela, e se mudarem a nota passa a
-  avisar `⚠ … mudou desde que esta nota foi escrita` — aí confirma no código e corrige-a com `supersede`.
-- Se o `add` disser «parecida com #N», era uma atualização: usa `supersede N` em vez de duplicar.
-- `$COALA review` lista o que consolidar (notas desatualizadas, duplicadas, sem chave, longas).
+- O teto inclui o pacote final, inclusive em `--json`. Uma resposta vazia é possível. Reformula com o
+  sintoma real e aprofunda com `search` ou `symbols`. `--budget 0` desliga o contexto.
+- `recall` e `map` verificam a revisão e as alterações locais. Confirma as fontes antes de agir.
+  Se a evidência mudou, verifica o aviso em `review`. Uma decisão `owner` em conflito continua visível.
+  Usa `get <id> --provenance` para ver as fontes e o histórico de verificações.
+- Uma pista histórica, um índice parcial ou uma nota sem evidência local pedem leitura da fonte atual.
+
+## Mais comandos do motor (fora dos níveis)
+
+| Comando | Para quê |
+|---|---|
+| `$COALA where` | que base local é usada e porquê |
+| `$COALA init` | cria/migra o esquema (idempotente, aditivo) |
+| `$COALA sync [--only code] [--dry-run]` | re-ingere os documentos do `ingest.json` + catálogo de código (idempotente) |
+| `$COALA ingest` | alias do `sync` |
+| `$COALA reindex [--vacuum]` | reconstrói o índice BM25F (e compacta a base) |
+| `$COALA review` | fila de consolidação: âncoras desatualizadas, quase-duplicadas, sem chave, longas |
+| `$COALA graph <entidade> [--depth 2]` | travessia do grafo de entidades (CTE recursiva) |
+| `$COALA link <src> <rel> <dst>` | cria uma aresta explícita entre entidades |
+| `$COALA export [--format md\|json\|jsonl] [--out F]` | dump completo (segredos mascarados); usa `--out` acima de 48 KB |
+| `$COALA import --from <db> \| --jsonl <f> [--dry-run]` | copia registos de outra base/JSONL (idempotente, preserva histórico) |
+| `$COALA backup [--out F]` · `$COALA restore --from F --yes` | snapshot consistente e reposição (guarda a base atual antes) |
+| `$COALA forget --tag T [--dry-run]` | APAGA de verdade os registos da tag (irreversível; ensaia com `--dry-run`) |
+| `$COALA supersede <id> --content "…" --source "…" --result "…"` | substitui a versão indicada após verificação |
+| `$COALA --selftest` | testes determinísticos OFFLINE em base temporária (não toca na memória real) |
+
+- Flags globais em qualquer posição: `--db <ficheiro>` e `--json`; `--db`/`COALA_DB` exige uma pasta que
+  já exista (um caminho errado falha em vez de criar uma memória vazia).
+- `search` intercala documentos (no máximo 2 segmentos por ficheiro) para um documento gigante não
+  esconder os restantes; `--limit` controla o total.
+- Números negativos (`--budget`, `--limit`, `--top`, `--depth`, …) são erro de uso (exit 2), não «vazio».
+
+## Aprender no fim da tarefa
+
+Regista apenas conhecimento durável, verificado e ausente das fontes do projeto. Para um episódio,
+guarda o ambiente e o resultado observado. Uma falha isolada vale para as condições em que ocorreu.
+
+```bash
+$COALA add --type episodic --content "…" --source "<sessão ou PR>" --environment "…" --result "…"
+$COALA propose --type procedural --key orders/api/retry --phase reproduce --scope packages/api \
+  --symbol createOrder --when "timeout" --applies-if "mesma chave e mesmo corpo" \
+  --contrast "No consumidor, verificar eventId" --check "sameKeySameBody" \
+  --evidence "packages/api/orders.py#createOrder" --evidence "tests/retry.py#sameKeySameBody" \
+  --content "Repetir o pedido no mesmo tenant" --expected "O segundo envio devolve o pedido existente"
+$COALA review --json
+$COALA promote <id-do-candidato> --result "<teste e resultado observados>"
+$COALA reject <id-do-candidato>
+```
+
+- Adapta o exemplo aos ficheiros reais. Antes de `promote`, confirma a condição e realiza o teste
+  específico da revisão atual. Se a hipótese falhar, usa `reject`. Confere os comandos no projeto.
+  O motor regista a verificação declarada e nunca executa o conteúdo de uma nota.
+- `propose` isola o candidato nesta árvore. `add` de procedimento do agente ou de uma mudança na mesma
+  `--key` também entra em revisão. `candidate_id` identifica a proposta. `id` identifica a nota ativa.
+  Uma chave estável identifica um único assunto e escopo. Se a fonte ou a versão esperada mudou,
+  revê a nota corrente e formula nova proposta. Preserva o histórico com `supersede` quando já validaste.
+- `add --type semantic --key <assunto> --content "…" --source "…"` serve para um facto novo já confirmado.
+  Atribui `--origin owner` só a instruções explícitas do responsável e cita a decisão em `--source`.
+  Somente uma nova decisão do responsável pode alterar uma regra dele.
+- `--evidence` é repetível. Usa `caminho#nome` para uma definição Python ou secção Markdown inequívoca.
+  Para outras linguagens prefere o ficheiro inteiro. `review` também lista âncoras alteradas e duplicados.
 
 ## Regras de ouro
 

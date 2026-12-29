@@ -887,6 +887,7 @@ export function variationConfigFrom(cfg: TrainingConfig): VariationConfig {
     judgeCascade: cfg.judgeCascade,
     // Juiz de decisão (motor + config): escolha da SESSÃO — sem repassar, cada
     // iteração e o holdout cairiam no juiz default em silêncio.
+    ...(cfg.azure ? { azure: true } : {}),
     judgeEngine: cfg.judgeEngine,
     decisionJudge: cfg.decisionJudge,
     scenarioSeed: cfg.scenarioSeed,
@@ -1253,8 +1254,12 @@ async function trainingLoop(
   const targetModel = targetModelFor(catalogo, cfg.contestantModelId);
 
   // Porta de orcamento: preco desconhecido pelo pior caso (IMPL-018).
-  const estIter = estimateRunCost(estimateInputFromConfig(cfg), catalogo, { unknownPrice: 'worst-case' })
-    .perIteration;
+  const estimateIteration = (stages?: StageSpec[]) => estimateRunCost(
+    estimateInputFromConfig(stages?.length ? { ...cfg, customStages: stages, stages: stages.length } : cfg),
+    catalogo,
+    { unknownPrice: 'worst-case' },
+  ).perIteration;
+  const estIter = estimateIteration();
 
   const syncLedger = (): void => {
     const snap = ledger.snapshot();
@@ -1728,7 +1733,12 @@ async function trainingLoop(
       // D6: iteração em andamento na retomada já teve parte paga no journal —
       // a porta dura do ledger (teto da continuação) decide o resto; não a
       // barramos aqui com a estimativa cheia.
-      if (i > 0 && !inProgress && !ledger.canAfford(estIter)) {
+      // No perfil com teto de raciocínio integrado, projetar os casos que
+      // realmente rodam após o split. O holdout já tem porta própria.
+      const estimateNext = i > 0 && cfg.azure && pinnedStages?.length
+        ? estimateIteration(pinnedStages)
+        : estIter;
+      if (i > 0 && !inProgress && !ledger.canAfford(estimateNext)) {
         record.budgetExhausted = true;
         record.stoppedAtPhase = 'competitors';
         record.stoppedReason = 'budget';

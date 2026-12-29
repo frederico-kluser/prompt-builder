@@ -65,6 +65,7 @@ export const techniquesSource: CandidateSource = {
         : {};
     const contestants = await generateContestants({
       apiKey: input.apiKey,
+      ...(cfg.azure ? { azure: true } : {}),
       modelId: cfg.contestantModelId,
       theme: cfg.theme,
       basePrompt: input.basePrompt,

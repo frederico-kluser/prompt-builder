@@ -268,6 +268,8 @@ export interface OpenRouterModel {
  * (medido: 20 conjuntos distintos de `supported_efforts` no catalogo).
  */
 export interface ModelReasoningMeta {
+  /** Perfil do provedor com teto TOTAL explícito (raciocínio + resposta) no competidor. */
+  limitIncludesReasoning?: boolean;
   /** true = raciocinio nao pode ser desligado (o degrau 'none' e rejeitado). */
   mandatory?: boolean;
   /** Raciocinio ja vem ligado por default neste modelo. */
@@ -370,6 +372,8 @@ export interface ReasoningConfig {
 // ----------------------------------------------------------------------------
 
 export interface RunConfigBase {
+  /** Perfil interno do CLI, presente no record somente com --azure. */
+  azure?: true;
   theme: string;
   stages: number;
   datagenModelId: string;

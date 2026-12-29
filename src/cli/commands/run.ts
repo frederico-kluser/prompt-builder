@@ -83,6 +83,9 @@ import {
 } from '../../engine/featureGate.js';
 import { CliError, DEFAULT_HINT, EXIT, failAndExit, fmtUsd, renderSpend, toCliError, type Output } from '../output.js';
 import { fatalGatewayErrorFromRecord } from '../../openrouter.js';
+import { AZURE_SCOPE, azureArena, azureCredentials, checkAzureFlags, pinAzureConfig } from '../azure.js';
+import { installAzureGateway } from '../azureGateway.js';
+import { pinTuringConfig, turingArena, turingFile } from '../turing.js';
 import { effectiveRoleTimeouts } from '../../roleLimits.js';
 import {
   assertNoUnknownConfigKeys,
@@ -152,6 +155,10 @@ import type {
 } from '../../types.js';
 
 const OPTIONS = {
+  azure: { type: 'boolean' },
+  'azure-texto-json': { type: 'boolean' },
+  turing: { type: 'string' },
+  'azure-turing': { type: 'string' },
   config: { type: 'string', short: 'c' },
   theme: { type: 'string' },
   models: { type: 'string' },
@@ -928,10 +935,16 @@ export async function readConfigFile(
   opts: ConfigFromJsonOptions = {},
 ): Promise<RunConfig> {
   // J3: `{ path }` de `judging.decision.spec` é relativo ao ARQUIVO de config.
-  return configFromJson(await readJsonFile(file), pii, { ...opts, baseDir: path.dirname(path.resolve(file)) });
+  let input = await readJsonFile(file);
+  if (opts.azure) input = azureArena(input, opts.azureTextoJson);
+  if (opts.turing) input = turingArena(input);
+  return configFromJson(input, pii, { ...opts, baseDir: path.dirname(path.resolve(file)) });
 }
 
 export interface ConfigFromJsonOptions {
+  azure?: boolean;
+  azureTextoJson?: boolean;
+  turing?: boolean;
   /**
    * Só LÊ/estima (nada executa): aceita config de modo agente. Default false —
    * quem vai RODAR a config recusa `agent`/`agentTask` (ver `agentExecFields`).
@@ -1569,7 +1582,7 @@ function renderDryRun(
   out.line(
     'Pré-voo:        ' +
       (c.catalog ? `catálogo ${c.catalog.models} modelos (${c.catalog.source}, ${c.catalog.scope})` : 'catálogo indisponível') +
-      ` · key ${c.key === 'ok' ? 'ok' : c.key === 'missing' ? 'ausente' : c.key === 'unchecked' ? 'não verificada (rede)' : 'inválida'}` +
+      ` · key ${c.key === 'ok' ? 'ok' : c.key === 'missing' ? 'ausente' : c.key === 'unchecked' ? (c.catalog?.source === 'azure' ? 'não verificada' : 'não verificada (rede)') : 'inválida'}` +
       (typeof c.creditRemainingUsd === 'number' ? ` · saldo ${fmtUsd(c.creditRemainingUsd)}` : ''),
   );
   if (c.daily) {
@@ -2111,6 +2124,12 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   // publico antes e so exige a key no fim — e o dry-run roda sem ela.
   const base = buildContext(parsed);
   const { out, values, dataDir } = base;
+  const azure = values.azure === true;
+  if (azure) checkAzureFlags(values, mode);
+  else if (values['azure-texto-json']) {
+    throw new CliError('--azure-texto-json exige --azure.', EXIT.USAGE);
+  }
+  const turing = turingFile(values, mode);
   // F2: flag RESERVADA recusa ANTES de ler config ou gastar — vale também com
   // `--config` (onde `buildFromFlags` não roda) e no `--dry-run`.
   const flagIssues = pendingFeatureIssues(pendingFlagFields(values), { dialect: 'run' });
@@ -2204,6 +2223,9 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
             piiMode: piiModeFlag(values['pii-mode']),
           },
           {
+            azure,
+            turing: turing !== undefined,
+            azureTextoJson: values['azure-texto-json'] === true,
             library: { requireApproved, onCuration: (c) => (curation = c) },
             ...(maxScenariosFlag !== undefined ? { maxScenarios: maxScenariosFlag } : {}),
             ...(looksOverride !== undefined ? { looks: looksOverride } : {}),
@@ -2315,6 +2337,11 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
     }
     config = applyRigorPlan(config, rigorPlan);
   }
+  if (turing !== undefined) {
+    config = pinTuringConfig(config, await readJsonFile(turing));
+    out.info('Turing · uma decisão por resposta completa.');
+  }
+  if (azure) config = pinAzureConfig(config);
   if (curation) {
     // Aviso AGREGADO (um só): stderr + uma linha `run.warning` no NDJSON.
     for (const w of curation.warnings) out.warn(w);
@@ -2435,7 +2462,9 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
         }),
     daily: () => readDailySnapshot(dataDir, cap),
   };
-  const apiKey = await tryResolveKey(values);
+  const credentials = azure ? azureCredentials() : undefined;
+  // O motor só usa o marcador para particionar o cache e o limitador.
+  const apiKey = azure ? (credentials instanceof CliError ? null : AZURE_SCOPE) : await tryResolveKey(values);
   const input = {
     config: configComOrcamento,
     ...(repeatsNoise !== undefined ? { repeatsNoise } : {}),
@@ -2449,6 +2478,10 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
     agentContext: isAgentContext(),
   };
   const deps: PreflightDeps = { ...preflightDeps(base), guard };
+  if (azure) {
+    deps.localCredentials = credentials instanceof CliError ? { missing: credentials } : {};
+    out.info('Azure · Sonnet 5.6 high e Decision 1.1. Custo estimado pelo catálogo Global Standard. Saldo não consultado.');
+  }
 
   // --dry-run: o pre-voo INTEIRO, sem gastar (so leituras gratuitas: catalogo
   // publico e, com key, GET /key; lock e teto diario so leem o disco). Recusa
@@ -2644,8 +2677,10 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
     cap,
   });
   const guards: SpendGuards = { root, machine, lock, claim, dataDir };
-
+  let restoreGateway: (() => void) | undefined;
   try {
+    if (credentials instanceof CliError) throw credentials;
+    if (credentials) restoreGateway = installAzureGateway(credentials, configComOrcamento.concurrency);
     // E1 — o plano resolvido vai para o record (custo anexado com o catálogo do
     // pré-voo); sem rigor, `planFinal` é undefined e o record é o de `main`.
     const planFinal = rigorPlan
@@ -2655,6 +2690,7 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
     if (runId === null) return await runTraining(ctx, configComOrcamento, ac.signal, guards, curation, detached, planFinal);
     return await runSingle(ctx, configComOrcamento, ac.signal, runId, guards, curation, detached, planFinal);
   } finally {
+    restoreGateway?.();
     process.off('SIGINT', onSigint);
     stopGraceful();
     stopClaimHeartbeat();

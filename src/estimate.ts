@@ -53,7 +53,7 @@ import {
   MAX_TOKENS_GABARITO,
   MAX_TOKENS_JUDGE_LISTWISE,
   MAX_TOKENS_REF_JUDGE,
-  MAX_TOKENS_REWRITER,
+  rewriterMaxTokens,
   REWRITER_PROMPT_TOKENS,
 } from './engine/callCaps.js';
 import {
@@ -63,16 +63,21 @@ import {
   type PriceCapPerMTok,
 } from './engine/pricing.js';
 import { selectionMinibatchSize, variantsCapFor } from './engine/trainingPolicy.js';
-import { DECISION_MODEL_DEFAULT } from './engine/judgeEngine.js';
+import { DECISION_MODEL_DEFAULT, decisionOnly } from './engine/judgeEngine.js';
 import {
   planRepeats,
   type RepeatsNoiseInput,
   type RepeatsPlan,
 } from './engine/repeats.js';
+import { turingState } from './engine/decisionTuring.js';
+import { buildCaseInput } from './engine/caseInput.js';
 import { competitorModelHint } from './competitor.js';
 import { competitorMaxTokens } from './roleLimits.js';
 import {
   DECISION_REQUEST_OVERHEAD_TOKENS,
+  countTextTokens,
+  guessPromptTokens,
+  RESERVE_TOKEN_MARGIN,
   modelFamilyOf,
   takeCostSamples,
   type CostCalibrationSample,
@@ -178,6 +183,9 @@ export interface EstimateInput {
   variantsPerIteration?: number;
   /** Cenarios reservados para o holdout (training). */
   holdoutStages?: number;
+  /** Participantes na rodada inicial, anterior ao congelamento do holdout.
+   * Usado se a seleção já tiver sido descontada de plannedStages. */
+  initialHoldoutContestants?: number;
   /**
    * Contrato never-break (IMPL-011): verificar cada variante custa chamadas
    * alem da reescrita — correcao, juiz do diff e canarios, todas lancadas no
@@ -209,6 +217,10 @@ export interface EstimateInput {
    */
   reevalStages?: number;
   ctxInTokens?: number;
+  /** Tamanho do prompt original quando a reescrita tem teto adaptativo. */
+  rewriterBaseTokens?: number;
+  /** Tamanho da entrada serializada do juiz Turing, sem o texto candidato. */
+  turing?: { questions: number; questionTokens: number; envelopeTokens: number };
   /**
    * Modo agente — numero de execucoes de agente planejadas
    * (= contestants x stages x repetitions). >0 liga o papel `agent`.
@@ -395,6 +407,7 @@ export interface CostEstimate {
     /** Politica aplicada a `unknownPriceModelIds` (IMPL-018). */
     unknownPrice: UnknownPricePolicy;
     ctxInTokens: number;
+    turing?: NonNullable<EstimateInput['turing']> & { perCallTokens: number };
     maxOutputTokens: number;
     stages: number;
     /**
@@ -1063,6 +1076,9 @@ function estimateRunCostCore(
   // Pior caso so e calculado quando a politica pede (varre o catalogo inteiro).
   const pior = politica === 'worst-case' ? worstCasePricing(models, input.maxPricePerMTok) : null;
   const ctxIn = input.ctxInTokens ?? DEFAULT_CTX_IN;
+  const primary = idx.get(input.contestantModelIds[0]);
+  const integrated = primary?.reasoning?.limitIncludesReasoning === true;
+  const rewriterCap = rewriterMaxTokens(input.rewriterBaseTokens ?? 0, integrated);
   const stages = Math.max(0, input.plannedStages);
   // REPEATS (F2 §7.9): o orchestrator roda alvo x repeats etapas (so compare,
   // clamp 1..3). Sem isto a estimativa (e o portao de confirmacao de custo)
@@ -1153,12 +1169,10 @@ function estimateRunCostCore(
   const refInputTokens = ctxIn + maxOut + REFERENCE_TEXT_TOKENS;
   // Estado do juiz: tarefa+contexto, candidato, referência (quando houver) e as
   // perguntas tipadas; o overhead de request é o mesmo do `decide()`.
-  const decisionJudgeInputTokens =
-    ctxIn +
-    maxOut +
-    (input.referenceJudging ? REFERENCE_TEXT_TOKENS : 0) +
-    DECISION_JUDGE_QUESTIONS_TOKENS +
-    DECISION_REQUEST_OVERHEAD_TOKENS;
+  const decisionJudgeInputTokens = input.turing
+    ? Math.ceil((input.turing.envelopeTokens + maxOut + DECISION_REQUEST_OVERHEAD_TOKENS) * RESERVE_TOKEN_MARGIN)
+    : ctxIn + maxOut + (input.referenceJudging ? REFERENCE_TEXT_TOKENS : 0) +
+      DECISION_JUDGE_QUESTIONS_TOKENS + DECISION_REQUEST_OVERHEAD_TOKENS;
   // Duelo: estado com as DUAS respostas + pergunta `vencedor`.
   const decisionDuelInputTokens =
     ctxIn +
@@ -1226,7 +1240,9 @@ function estimateRunCostCore(
   const variantes = input.variantsPerIteration ?? 0;
   if (variantes > 0 && input.optimizerModelId) {
     const m = model(input.optimizerModelId);
-    byRole.rewriter += variantes * price(m, REWRITER_PROMPT_TOKENS, MAX_TOKENS_REWRITER);
+    byRole.rewriter += variantes * price(m, REWRITER_PROMPT_TOKENS + (integrated ? ctxIn : 0), rewriterCap);
+    // Mesmo sem contrato explícito o gate local pode pedir uma correção.
+    if (integrated) byRole.rewriter += variantes * price(m, REWRITER_PROMPT_TOKENS + 2 * ctxIn, rewriterCap);
   }
 
   // --- contrato never-break: verificar cada variante (IMPL-011) ---
@@ -1237,7 +1253,7 @@ function estimateRunCostCore(
   const contrato = input.contract;
   if (contrato && variantes > 0 && input.optimizerModelId) {
     const checagens = 2;
-    byRole.rewriter += variantes * price(model(input.optimizerModelId), 2600, 1200);
+    if (!integrated) byRole.rewriter += variantes * price(model(input.optimizerModelId), 2600, 1200);
     if (contrato.judgeDiff) {
       const mJuiz = model(contrato.judgeModelId ?? input.optimizerModelId);
       byRole.rewriter +=
@@ -1436,19 +1452,22 @@ function estimateRunCostCore(
   // --- holdout (training): uma run extra, 2 contestants, sem finais ---
   const holdoutStages = input.mode === 'training' ? (input.holdoutStages ?? 0) : 0;
   if (holdoutStages > 0) {
+    // A rodada 0 pode executar os itens antes do split. Sua nota não
+    // entra na seleção, mas as chamadas também são cobradas.
+    const holdoutCandidates = 2 + (input.initialHoldoutContestants ?? 0);
     // F6: cenários rotulados do holdout também não chamam juiz/decisão.
     const holdoutUnlabeled = Math.round(holdoutStages * unlabeledFraction);
     const mComp = model(input.contestantModelIds[0]);
     // E4: holdout do treino roda com o mesmo m de repetições por cenário.
-    const holdoutComp = holdoutStages * 2 * samplingM * price(mComp, ctxIn, competitorCap(mComp, 0));
+    const holdoutComp = holdoutStages * holdoutCandidates * samplingM * price(mComp, ctxIn, competitorCap(mComp, 0));
     let holdoutPanel = 0;
     for (const jid of input.judgeModelIds) {
       holdoutPanel +=
-        holdoutUnlabeled * 2 * samplingM * price(model(jid), refInputTokens, MAX_TOKENS_REF_JUDGE);
+        holdoutUnlabeled * holdoutCandidates * samplingM * price(model(jid), refInputTokens, MAX_TOKENS_REF_JUDGE);
     }
     if (decisionMode && holdoutUnlabeled > 0) {
-      judgeDecisionCallsHoldout += holdoutUnlabeled * 2 * samplingM * jurySize;
-      judgeDecisionHoldoutUsd = holdoutUnlabeled * 2 * samplingM * decisionJudgeUnit;
+      judgeDecisionCallsHoldout += holdoutUnlabeled * holdoutCandidates * samplingM * jurySize;
+      judgeDecisionHoldoutUsd = holdoutUnlabeled * holdoutCandidates * samplingM * decisionJudgeUnit;
     }
     const holdoutJudge = judgeDecisionHoldoutUsd + holdoutPanel;
     byRole.competitor += holdoutComp;
@@ -1465,7 +1484,10 @@ function estimateRunCostCore(
   // entrada (CLI: amostras persistidas no diretório de dados; SPA: no
   // navegador) — antes nenhum chamador passava `calibration` e a faixa
   // publicada era SEMPRE o prior. Sem provedor/amostras = prior (como antes).
-  const cal = opts.calibration ?? defaultCostCalibration() ?? new CostCalibration();
+  // O histórico comum inclui saídas de outros provedores com folga de
+  // raciocínio à parte. Misturá-las com um teto total derruba a faixa toda.
+  // Neste perfil, publique o custo por catálogo sem a calibração cruzada.
+  const cal = integrated ? new CostCalibration() : opts.calibration ?? defaultCostCalibration() ?? new CostCalibration();
   const familiaDe = (id?: string): string | undefined => (id && id.trim() ? modelFamilyOf(id) : undefined);
   const compId = input.contestantModelIds[0];
   const juizId = input.judgeModelIds[0];
@@ -1499,7 +1521,7 @@ function estimateRunCostCore(
     rewriter: {
       ...(input.optimizerReasoningLevel ? { effort: input.optimizerReasoningLevel } : {}),
       family: familiaDe(input.optimizerModelId),
-      capTokens: MAX_TOKENS_REWRITER,
+      capTokens: rewriterCap,
     },
     // Agente: custo declarado por construção (§20.1) — sem esforço/família a
     // prever; entra pelo prior puro.
@@ -1531,6 +1553,18 @@ function estimateRunCostCore(
     if (!(total > 0)) continue;
     const celula = celulas[role];
     const band = cal.bandFor(role, celula);
+    if (integrated && (role === 'competitor' || role === 'rewriter')) {
+      // Raciocínio adaptativo pode consumir de zero ao teto inteiro. Na
+      // estimativa inferior só conte a entrada. A superior inclui a saída
+      // inteira uma única vez, mesmo com histórico de respostas breves.
+      const modelRole = role === 'competitor' ? primary : model(input.optimizerModelId);
+      const tokensIn = ctxIn + (role === 'rewriter' ? REWRITER_PROMPT_TOKENS : 0);
+      const full = price(modelRole, tokensIn, celula.capTokens ?? 0);
+      band.low = full > 0 ? price(modelRole, tokensIn, 0) / full : 0;
+      celula.declaredReasoningBudget = celula.capTokens;
+    } else if (integrated && role === 'judge') {
+      celula.declaredReasoningBudget = 0;
+    }
     const decisionUsdTotal =
       (decisionUsdIterByRole[role] ?? 0) * iterations + (decisionUsdHoldoutByRole[role] ?? 0);
     const decisionCallsTotal =
@@ -1573,6 +1607,7 @@ function estimateRunCostCore(
     assumptions: {
       unknownPrice: politica,
       ctxInTokens: ctxIn,
+      ...(input.turing ? { turing: { ...input.turing, perCallTokens: decisionJudgeInputTokens } } : {}),
       maxOutputTokens: maxOut,
       stages,
       // E4: multiplicador efetivo (compare `repeats` ou `sampling.repeats` em
@@ -1778,7 +1813,31 @@ export function estimateInputFromConfig(
 
   const pinned = config.customStages?.length ?? 0;
   const seed = config.scenarioSeed?.length ?? 0;
-  const plannedStages = pinned > 0 ? pinned : Math.max(config.stages, seed);
+  const foundry = config.mode !== 'compare' && config.azure === true;
+  const plannedStages = pinned > 0 ? (foundry ? Math.min(pinned, config.stages) : pinned) : Math.max(config.stages, seed);
+  // Foundry exige cenários fixos. Dimensione pela maior entrada conhecida
+  // (contexto + pergunta e system), com a margem usada na reserva por chamada.
+  let ctxInTokens: number | undefined;
+  if (foundry && pinned > 0) {
+    const system = [config.basePrompt ?? '', ...(config.manualVariants ?? []).map(v => v.systemPrompt)]
+      .reduce((max, text) => Math.max(max, guessPromptTokens([{ role: 'system', content: text }])), 0);
+    const scenario = config.customStages!.reduce((max, stage) => Math.max(max, guessPromptTokens(buildCaseInput(stage))), 0);
+    ctxInTokens = Math.max(DEFAULT_CTX_IN, Math.ceil((system + scenario) * RESERVE_TOKEN_MARGIN));
+  }
+  let turing: EstimateInput['turing'];
+  if (config.decisionJudge?.turing) {
+    // O corpo da reserva em decide() inclui state como STRING JSON e o
+    // conjunto de perguntas uma vez, independentemente do número de checks.
+    const { questions } = config.decisionJudge.turing;
+    const blank = countTextTokens(JSON.stringify({ state: '', questions }));
+    const maxState = config.customStages?.reduce((max, stage) => Math.max(max,
+      countTextTokens(JSON.stringify(turingState(stage.question, '')))), 0) || DEFAULT_CTX_IN;
+    turing = {
+      questions: Object.keys(questions).length,
+      questionTokens: countTextTokens(JSON.stringify(questions)),
+      envelopeTokens: blank + maxState,
+    };
+  }
   // F6 — cenários com rótulo esperado (`expected`): lista pinada, seed ou
   // biblioteca já resolvida em `customStages` pelo comando. Neles o motor não
   // chama juiz nem duelo LLM (ground-truth + oráculo).
@@ -1835,6 +1894,8 @@ export function estimateInputFromConfig(
   return {
     mode: config.mode,
     plannedStages,
+    ...(turing ? { turing } : {}),
+    ...(ctxInTokens !== undefined && config.mode !== 'compare' ? { ctxInTokens, rewriterBaseTokens: countTextTokens(config.basePrompt ?? '') } : {}),
     ...(config.mode === 'compare' && config.repeats !== undefined ? { repeats: config.repeats } : {}),
     // E4 — `sampling.repeats` em train/vary (compare usa `repeats` e é recusado
     // no parser). O estimador resolve `'auto'` no plano antes de precificar.
@@ -1848,7 +1909,7 @@ export function estimateInputFromConfig(
     contestantReasoningLevels: opts.contestantReasoningLevels ?? contestantReasoningLevels,
     datagenModelId: precisaGerar ? config.datagenModelId : undefined,
     referenceModelId: config.referenceModelId ?? judgeModelIds[0],
-    judgeModelIds,
+    judgeModelIds: decisionOnly(config) ? [] : judgeModelIds,
     referenceJudging,
     duels: config.duels !== false,
     finalists: config.finalists ?? 3,
@@ -1864,7 +1925,7 @@ export function estimateInputFromConfig(
     optimizerReasoningLevel: config.reasoning?.rewriter,
     ...(reevalStages > 0 ? { reevalStages } : {}),
     ...(config.agent ? { agentRuns, agentMaxCostUsd } : {}),
-    ...(referenceStages !== undefined ? { referenceStages } : {}),
+    ...(turing ? { referenceStages: 0 } : referenceStages !== undefined ? { referenceStages } : {}),
     ...(config.maxPricePerMTok ? { maxPricePerMTok: config.maxPricePerMTok } : {}),
     labeledStages,
     judgeEngine,

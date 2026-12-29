@@ -70,7 +70,7 @@ const RESUMO: Record<string, string> = {
   docs: 'documentação embarcada nesta versão',
   skill: 'SKILL.md deste pacote',
   init: 'instala a skill no diretório de skills do seu agente',
-  models: 'catálogo do OpenRouter e capacidades de ajuste',
+  models: 'catálogo de modelos e capacidades de ajuste',
   estimate: 'estima o custo de uma run antes de gastar',
   noise: 'mede o ruído do prompt de controle (controle × controle) e calibra o planejador',
   key: 'key do OpenRouter (validar/gravar/remover)',
@@ -110,6 +110,7 @@ const USO: Record<string, string> = {
   init --global            o mesmo no HOME; não mexe em AGENTS.md/CLAUDE.md e
                            mantém pasta instalada por symlink`,
   models: `  models list [filtros]    lista o catálogo (teto 50; --all/--limit N)
+  --azure                  catálogo local de Foundry para list, show e export
   models show <id>         o que aquele modelo aceita (think levels, temperatura)
   models export -o <arq>   exporta o catálogo INTEIRO com capacidades de ajuste
                            (export e -o não levam o teto de 50; --limit vale)
@@ -175,6 +176,10 @@ const USO: Record<string, string> = {
   --semantic-dedup         dedup semântico dos cenários (embeddings, papel datagen)`,
   vary: `  vary --model <id>        testa variações de prompt num modelo
   vary --config <arq>      usa um arena-config@1 (ver: docs config)
+  --azure                  Sonnet 5.6 high e Decision 1.1, exige --config e --budget numérico
+  --azure-texto-json       exige JSON com campo texto do competidor (docs azure)
+  --turing <arq>           avalia com decision-turing@1 no OpenRouter ou com --azure (docs turing)
+  --azure-turing <arq>     nome anterior de --turing, exige --azure
   Comuns: --theme --stages --judge --techniques --budget --dry-run --detach
   --max-scenarios <N>      teto de cenários ancorados (51..5000): lista inline
                            acima de 50 exige o campo; o teto sintético segue 50
@@ -199,6 +204,10 @@ const USO: Record<string, string> = {
   --languages pt-BR,en     idiomas do datagen (opt-in; sem a flag, 100% pt-BR)`,
   train: `  train --model <id>       treina um prompt ao longo de iterações
   train --config <arq>     usa um arena-config@1 (ver: docs config)
+  --azure                  Sonnet 5.6 high e Decision 1.1, exige --config e --budget numérico
+  --azure-texto-json       exige JSON com campo texto do competidor (docs azure)
+  --turing <arq>           avalia com decision-turing@1 no OpenRouter ou com --azure (docs turing)
+  --azure-turing <arq>     nome anterior de --turing, exige --azure
   Comuns: --iterations --holdout-ratio --budget --dry-run --detach
   --max-scenarios <N>      teto de cenários ancorados (51..5000): lista inline
                            acima de 50 exige o campo; o teto sintético segue 50
@@ -276,7 +285,7 @@ const USO: Record<string, string> = {
                            TTL agora; o TTL (90 dias, PB_RETENTION_DAYS; 0 desliga)
                            também roda sozinho no \`runs list\` e antes de cada run
   runs status|wait|cancel <id>  job (--detach), run ou sessão
-  runs resume <id> [--budget <usd>|none]
+  runs resume <id> [--budget <usd>|none] [--azure] [--turing <arq>]
                            retoma a run parada (órfã/cancelada/orçamento/erro): as
                            chamadas já pagas voltam do journal a US$ 0; teto = o
                            que sobrou do original (--budget = teto da continuação)`,
@@ -301,7 +310,7 @@ const USO: Record<string, string> = {
            relatório de ciclos: quanto melhorou (original × campeão, por ciclo
            e no holdout) e quanto a mudança muda o custo por chamada; --html
            grava a página no tema do Plannotator, --annotate abre na UI dele
-  sessions resume <id> [--budget <usd>|none]
+  sessions resume <id> [--budget <usd>|none] [--azure] [--turing <arq>]
            retoma a sessão interrompida/cancelada/sem orçamento/com erro: a run
            filha incompleta volta do journal a US$ 0 e o laço continua do ponto
            gravado; --budget é o teto SÓ do que falta (o gasto anterior é somado,

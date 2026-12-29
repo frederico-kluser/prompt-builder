@@ -48,6 +48,7 @@
 import { isControlSignal } from './budget.js';
 import { DECISION_MODEL_DEFAULT } from './engine/judgeEngine.js';
 import { decide } from './openrouter.js';
+import { turingCell, turingState } from './engine/decisionTuring.js';
 import { sha256Hex } from './engine/hash.js';
 import { matchExpected } from './engine/groundTruth.js';
 import { expectedReferenceText } from './engine/judgeShadow.js';
@@ -151,6 +152,7 @@ export function decisionConfidenceOf(band: DecisionJudgeBand): JudgeConfidence {
 }
 
 export interface DecisionJudgeResolved {
+  turing?: DecisionJudgeConfig['turing'];
   /** Modelo principal: `panel[0]` quando há júri; senão o modelo único configurado. */
   decisionModelId: string;
   /** J6 — membros do júri, na ordem configurada (presente só com `panel`); primeiro = principal. */
@@ -180,7 +182,10 @@ function resolveDecisionJudge(
 ): DecisionJudgeResolved {
   const resolved = resolveJudgeSpecRef(cfg?.spec);
   if (!resolved.ok) throw new Error(`Definição do juiz inválida: ${resolved.error}`);
-  const { spec, embedded, identity } = resolved.resolved;
+  const { spec, embedded } = resolved.resolved;
+  const identity = cfg?.turing
+    ? { id: cfg.turing.id, hash: sha256Hex(JSON.stringify(cfg.turing)), embedded: false }
+    : resolved.resolved.identity;
   const jury = resolveJuryPlan({
     panel: cfg?.panel,
     aggregation: cfg?.aggregation,
@@ -207,6 +212,7 @@ function resolveDecisionJudge(
   });
   if (!policy.ok) throw new JudgePolicyResolutionError(policy.error);
   return {
+    ...(cfg?.turing ? { turing: cfg.turing } : {}),
     decisionModelId: jury.plan.primary,
     ...(jury.plan.enabled ? { panel: jury.plan.members } : {}),
     aggregation: jury.plan.aggregation,
@@ -220,7 +226,7 @@ function resolveDecisionJudge(
     // quando a spec o liga; a spec desligada também vence o default `true`.
     rubricQuestions: cfg?.rubricQuestions !== false && spec.criteria.enabled,
     judgeSpec: spec,
-    specEmbedded: embedded,
+    specEmbedded: cfg?.turing ? false : embedded,
     specIdentity: identity,
   };
 }
@@ -286,6 +292,7 @@ export function decisionJudgeShadowPolicy(
  */
 export function decisionJudgeContractText(cfg: DecisionJudgeConfig | undefined): string {
   const dj = resolveDecisionJudge(cfg);
+  if (dj.turing) return `Decision Turing ${dj.turing.id} (${dj.specIdentity.hash}) · ${dj.decisionModelId}`;
   // Com auto desligado pela política (`auto = AUTO_OFF`), o texto diz
   // "desligado" em vez do sentinela 1.01; sem política o texto é o de antes.
   const autoText = dj.policy.autoDisabled ? 'desligado' : String(dj.auto);
@@ -382,7 +389,7 @@ export function decisionJudgePlan(
     }
     if (hasGenerated) criteriaUsed = Math.max(criteriaUsed, js.criteria.max);
   }
-  const verdictQuestions = js.verdict.questions.length;
+  const verdictQuestions = dj.turing ? Object.keys(dj.turing.questions).length : js.verdict.questions.length;
   return {
     primary: dj.decisionModelId,
     ...(dj.panel ? { panel: dj.panel } : {}),
@@ -390,7 +397,7 @@ export function decisionJudgePlan(
     specId: dj.specIdentity.id,
     rubricQuestions: dj.rubricQuestions,
     verdictQuestions,
-    criteriaMax: js.criteria.max,
+    criteriaMax: dj.turing ? 0 : js.criteria.max,
     criteriaUsed,
     neededQuestions: verdictQuestions + criteriaUsed,
     policy: {
@@ -660,13 +667,15 @@ async function judgeOneDecision(params: {
   ctx?: RunCtx;
   timeoutMs?: number;
 }): Promise<DecisionCellCall> {
-  const parts = buildDecisionJudgeSpec({
-    stage: params.stage,
-    reference: params.reference,
-    candidate: params.candidate,
-    resolved: params.dj,
-  });
-  const { state, questions } = parts;
+  const contract = params.dj.turing;
+  const { state, questions } = contract
+    ? { state: turingState(params.stage.question, params.candidate), questions: contract.questions }
+    : buildDecisionJudgeSpec({
+        stage: params.stage,
+        reference: params.reference,
+        candidate: params.candidate,
+        resolved: params.dj,
+      });
   try {
     const res = await decide({
       apiKey: params.apiKey,
@@ -678,7 +687,9 @@ async function judgeOneDecision(params: {
       sink: params.ctx?.sink,
       ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}),
     });
-    const cell = decisionJudgeCellFrom(res.answers, questions, params.dj, parts.judgeSpec);
+    const cell = contract
+      ? turingCell(contract, res.answers)
+      : decisionJudgeCellFrom(res.answers, questions, params.dj, params.dj.judgeSpec);
     const finish: JudgeCallFinish = {
       ...(res.generationId ? { generationId: res.generationId } : {}),
       responseSha256: sha256Hex(JSON.stringify(res.answers ?? {})),
@@ -801,7 +812,7 @@ interface PreRules {
   groundTruth: boolean;
 }
 
-function applyPreRules(stage: StageSpec, responses: CompetitorResponse[], orderedIdsIn: string[]): PreRules {
+function applyPreRules(stage: StageSpec, responses: CompetitorResponse[], orderedIdsIn: string[], turing = false): PreRules {
   const out: PreRules = {
     verdictByContestant: {},
     explanationByContestant: {},
@@ -824,6 +835,10 @@ function applyPreRules(stage: StageSpec, responses: CompetitorResponse[], ordere
     const semVeredito = unjudgeableReason(r);
     if (semVeredito) {
       out.verdictErrorByContestant[id] = semVeredito;
+    } else if (turing && r!.truncated) {
+      out.verdictByContestant[id] = 'nao';
+      out.explanationByContestant[id] = 'Resposta truncada no limite de tokens.';
+      out.verdictSourceByContestant[id] = 'auto';
     } else if (r!.text.trim().length === 0) {
       out.verdictByContestant[id] = 'nao';
       out.explanationByContestant[id] = 'Resposta vazia (veredito automático).';
@@ -993,7 +1008,7 @@ export async function judgeStageReferenceDecision(
   const timeoutMs = opts.timeoutMs ?? 90_000;
   const dj = resolveDecisionJudge(opts.decisionJudge);
   const judgeIds = [...new Set(opts.judgeModelIds ?? [])];
-  const pre = applyPreRules(stage, responses, contestants.map((c) => c.id));
+  const pre = applyPreRules(stage, responses, contestants.map((c) => c.id), Boolean(dj.turing));
 
   const verdictByContestant = { ...pre.verdictByContestant };
   const explanationByContestant = { ...pre.explanationByContestant };

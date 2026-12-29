@@ -210,6 +210,11 @@ export const JUDGE_QUESTION_PROFILES: Readonly<Record<string, JudgeQuestionProfi
   clef: { id: 'clef', maxQuestions: 64, source: 'Clef 2 (64 perguntas por requisição)' },
   google: { id: 'google', maxQuestions: 1000, source: 'Google Gemini Decision (1.000 perguntas por requisição)' },
   drex: { id: 'drex', maxQuestions: 16, source: 'Drex Max (16 perguntas por requisição)' },
+  azureDecision11: {
+    id: 'azure-decision-1.1',
+    maxQuestions: 17,
+    source: 'Microsoft Decision 1.1 (17 perguntas verificadas em uma chamada)',
+  },
   generic: {
     id: 'generic',
     maxQuestions: 16,
@@ -246,12 +251,12 @@ export interface JudgeQuestionLimitIssue {
 export function judgeQuestionLimitIssues(
   modelIds: readonly string[],
   needed: number,
-  opts: { label?: string } = {},
+  opts: { label?: string; azure?: boolean } = {},
 ): JudgeQuestionLimitIssue[] {
   const label = opts.label ?? 'júri do juiz de decisão';
   const out: JudgeQuestionLimitIssue[] = [];
   for (const modelId of [...new Set(modelIds.map((m) => m.trim()).filter(Boolean))]) {
-    const perfil = questionProfileFor(modelId);
+    const perfil = opts.azure ? JUDGE_QUESTION_PROFILES.azureDecision11 : questionProfileFor(modelId);
     if (needed <= perfil.maxQuestions) continue;
     out.push({
       modelId,

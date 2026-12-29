@@ -647,8 +647,8 @@ describe('assessVerdictIntegrity — >10% por papel ou n efetivo < 5 => inconclu
   }
   const JF: VerdictError = { kind: 'judge_failed', message: 'x' };
   const dois = [cont('a'), cont('b')];
-  const avaliar = (stages: StageRecord[], contestants = dois, referenceJudging = false) =>
-    assessVerdictIntegrity({ stages, contestants, referenceJudging });
+  const avaliar = (stages: StageRecord[], contestants = dois, referenceJudging = false, decisionOnly = false) =>
+    assessVerdictIntegrity({ stages, contestants, referenceJudging, decisionOnly });
 
   it('limiares de projeto gravados: 10% e 5', () => {
     expect(MAX_FAILURE_RATE).toBe(0.1);
@@ -668,6 +668,28 @@ describe('assessVerdictIntegrity — >10% por papel ou n efetivo < 5 => inconclu
     const quinze = com(3); // 3 de 20 = 15%
     expect(quinze.inconclusive).toBe(true);
     expect(quinze.integrity.reasons[0]).toMatch(/^papel judge: 3 de 20/);
+  });
+
+  it('conta o veredito Decision no total de células do juiz e mantém as inconsistências como falha', () => {
+    const calcular = (falhas: number, decisionOnly = true) => avaliar(
+      Array.from({ length: 22 }, (_, i) => {
+        const s = etapa(i, { a: 'resolve', b: 'nao', c: i < falhas ? JF : 'parcial' });
+        const vr = s.referenceJudge!;
+        vr.verdictSourceByContestant = Object.fromEntries(Object.keys(vr.verdictByContestant).map(id => [id, 'decision' as const]));
+        return s;
+      }),
+      [cont('a'), cont('b'), cont('c')], true, decisionOnly,
+    );
+    // No modo padrão o denominador continua sendo o do painel de chat.
+    expect(calcular(2, false).integrity.expectedByRole.judge).toBe(2);
+    const duas = calcular(2);
+    expect(duas.integrity.expectedByRole.judge).toBe(66);
+    expect(duas.failureCountByRole.judge).toBe(2);
+    expect(duas.integrity.judgedScenariosByContestant).toEqual({ a: 22, b: 22, c: 20 });
+    expect(duas.inconclusive).toBe(false);
+    const sete = calcular(7);
+    expect(sete.inconclusive).toBe(true);
+    expect(sete.integrity.reasons).toEqual(['papel judge: 7 de 66 vereditos perdidos = 10.6% > 10%']);
   });
 
   it('julgamento degradado soma à falha na regra', () => {

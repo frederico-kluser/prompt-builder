@@ -127,7 +127,7 @@ Ao concluir:
 1. Só persista aprendizados se o type-check passou e o formulário funcionou de ponta a ponta nos
    três modos (smoke manual — inclusive com um JSON importado e no Avançado aberto).
 2. Registre gotchas (layout de grid, elemento sempre renderizado, validação de campo escondido,
-   deps órfãs de `useMemo`) em `LEARNINGS.md` com data + fonte.
+   deps órfãs de `useMemo`) na memória CoALA local com fonte e evidência.
 3. Padrão estável → destile no corpo + incremente `version`.
-4. Nova área (ex.: persistência de rascunho do formulário) → a memória CoALA local (`coala.py add`).
+4. Revise `coala.py propose` com `review` e verifique o teste em `--check` antes de promover um procedimento.
 5. Não faça merge sozinho: diff git para revisão humana.

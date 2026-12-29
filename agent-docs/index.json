@@ -18,6 +18,18 @@
     "approxTokens": 1750
   },
   {
+    "topic": "azure",
+    "title": "Microsoft Foundry pelo terminal",
+    "summary": "modo --azure com Claude Sonnet 5.6 high, Microsoft Decision 1.1, custos e cenários sintéticos em train e vary",
+    "approxTokens": 1600
+  },
+  {
+    "topic": "turing",
+    "title": "Avaliação Turing por resposta",
+    "summary": "modo --turing <arquivo> com OpenRouter ou Azure em vary e train, contrato decision-turing@1, vetos e revisão editorial",
+    "approxTokens": 1300
+  },
+  {
     "topic": "lifecycle",
     "title": "Ciclo de vida dos modelos",
     "summary": "o que a run grava do catálogo, alertas 30/14/7 dias, política de remoção, o gate `baseline check` e a regressão dos meta-prompts (`prompts regression`, exit 10)",

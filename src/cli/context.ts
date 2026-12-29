@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setDataDir, getDataDir, writePrivateDataFile } from '../storage.js';
 import { ensureCatalog } from '../modelsCache.js';
+import { azureCatalog } from './azure.js';
 import { validateKey, type KeyInfo } from '../openrouter.js';
 import { Output, CliError, DEFAULT_HINT, EXIT, type OutputFormat } from './output.js';
 import type { OpenRouterModel } from '../types.js';
@@ -591,7 +592,7 @@ export function buildContext(parsed: ParsedArgs): CliContext {
   };
 }
 
-export type CatalogSource = 'disk' | 'network' | 'stale';
+export type CatalogSource = 'disk' | 'network' | 'stale' | 'azure';
 
 export interface LoadedCatalog {
   models: OpenRouterModel[];
@@ -608,6 +609,8 @@ export interface LoadedCatalog {
  * Falha vira `network.catalog_unavailable` (exit 8).
  */
 export async function loadCatalog(ctx: CliContext, apiKey: string | null): Promise<LoadedCatalog> {
+  // O perfil vem da opção explícita do CLI. Não consulte o cache de outra conta.
+  if (ctx.values.azure === true) return azureCatalog(true);
   const cat = await ensureCatalog(apiKey ?? '', {
     force: ctx.values['refresh-models'] === true,
     onWarn: (msg) => ctx.out.warn(msg),

@@ -17,9 +17,11 @@ web/tsconfig.tsbuildinfo
 
 .deep-orchestrator/
 
-# Memória CoALA local v3 (motor BM25F): base SQLite e backups são estado da
-# máquina (182 MB), não código. A versão versionada é a `-memory-agent-skill`.
-.agents/prompt-builder-coala-agent-skill/
+# CoALA v4. O motor e o manifesto são versionados. Dados e cópias ficam locais.
+.agents/prompt-builder-coala-agent-skill/memory/*
+!.agents/prompt-builder-coala-agent-skill/memory/.gitignore
+.agents/prompt-builder-coala-agent-skill/**/__pycache__/
+.agents/prompt-builder-coala-agent-skill/**/*.bak-*
 
 # Dataset de visão sincronizado para a SPA (fonte: src/data/vision)
 web/public/vision/

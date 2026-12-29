@@ -58,6 +58,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   resetOutputState();
   setDataDir(dataDirAnterior);
@@ -597,6 +598,7 @@ describe('judge bench run — pré-voo, --dry-run e orçamento', () => {
   });
 
   it('--dry-run sem key: exit 0, estimate + requires key, zero POST', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', undefined);
     const bench = await buildBench(rows, { name: 'bench-nokey' });
     const fake = useFake({ decisionCatalog: [decisionCatalogItem(MODEL)] });
     const r = await judgeRun(runArgs(bench, ['--split', 'train', '--dry-run'], { key: false }));

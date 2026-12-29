@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { chatCompletion, isFatalGatewayError, peekModelsCache } from './openrouter.js';
+import { chatCompletion, countTextTokens, isFatalGatewayError, peekModelsCache } from './openrouter.js';
 import { roleTimeoutMs } from './roleLimits.js';
 import { isControlSignal } from './budget.js';
 import {
@@ -21,7 +21,7 @@ import { modelCaps } from './modelCaps.js';
 import { extractPlaceholders, isInfraViolation, redactGuardSpans, stripFences } from './engine/contracts.js';
 import { createContractGate } from './contractGate.js';
 import type { ContractGate } from './contractGate.js';
-import { MAX_TOKENS_REWRITER } from './engine/callCaps.js';
+import { MAX_TOKENS_REWRITER, rewriterMaxTokens } from './engine/callCaps.js';
 import { composePrompt, siblingsContext, targetFragment } from './engine/promptGroup.js';
 import type { PromptGroup } from './engine/promptGroup.js';
 import type { PromptContracts } from './engine/contracts.js';
@@ -69,6 +69,7 @@ function extractJson(text: string): string {
 
 export interface GenerateContestantsParams {
   apiKey: string;
+  azure?: true;
   /** O unico modelo sob teste (eixo contestant). */
   modelId: string;
   theme: string;
@@ -232,7 +233,7 @@ function targetModelBlock(p: GenerateContestantsParams): string {
   const caps = modelCaps(p.targetModel);
   const nivel = p.contestantReasoningLevel ?? 'default-do-provedor';
   const linhas = [
-    `Modelo em producao (o que vai rodar o prompt reescrito): ${p.modelId} (familia ${modelFamily(p.modelId)}).`,
+    `Modelo em producao (o que vai rodar o prompt reescrito): ${p.modelId} (familia ${modelFamily(p.modelId, p.azure)}).`,
     `Nivel de raciocinio em producao: ${nivel}.`,
   ];
   if (p.targetModel) {
@@ -336,6 +337,18 @@ async function generateOneVariant(
     );
   }
 
+  const integrated = peekModelsCache(p.apiKey)?.data
+    .find(m => m.id === p.optimizerModelId)?.reasoning?.limitIncludesReasoning === true;
+  const maxTokens = rewriterMaxTokens(integrated
+    ? Math.max(countTextTokens(p.originalPrompt ?? ''), countTextTokens(baseText))
+    : 0, integrated);
+  const checkComplete = (r: Awaited<ReturnType<typeof chatCompletion>>) => {
+    if (integrated && (r.truncated || !r.text.trim())) {
+      // Não enviar texto vazio como mensagem assistant ao pedir correção.
+      const reason = r.truncated ? 'truncada' : 'vazia';
+      throw new Error(`reescrita ${reason} (${r.nativeFinishReason ?? r.finishReason ?? '?'}, ${r.tokensOut}/${maxTokens} tokens, raciocínio ${r.reasoningTokens ?? '?'})`);
+    }
+  };
   try {
     const result = await chatCompletion({
       apiKey: p.apiKey,
@@ -349,13 +362,14 @@ async function generateOneVariant(
       timeoutMs: roleTimeoutMs('rewriter', p.timeoutMs, p.reasoningLevel),
       // IMPL-017: teto explicito — sem ele a saida era ilimitada. Constante
       // unica: a porta suave (estimate.ts) projeta com o MESMO teto.
-      maxTokens: MAX_TOKENS_REWRITER,
+      maxTokens,
       reasoningLevel: p.reasoningLevel,
       role: 'rewriter',
       signal: p.ctx?.signal,
       sink: p.ctx?.sink,
       maxPricePerMTok: p.maxPricePerMTok,
     });
+    checkComplete(result);
     let texto = comDemos(stripFences(result.text));
     // Gate de CONTRATO em 3 camadas (F2/P0.3 + IMPL-011): regras locais →
     // juiz LLM do diff (neverBreak) → canários no modelo sob teste. Antes era
@@ -390,13 +404,14 @@ async function generateOneVariant(
         ],
         temperature: 0.3,
         timeoutMs: roleTimeoutMs('rewriter', p.timeoutMs, p.reasoningLevel),
-        maxTokens: MAX_TOKENS_REWRITER, // IMPL-017
+        maxTokens, // IMPL-017
         reasoningLevel: p.reasoningLevel,
         role: 'rewriter',
         signal: p.ctx?.signal,
         sink: p.ctx?.sink,
         maxPricePerMTok: p.maxPricePerMTok,
       });
+      checkComplete(retry);
       texto = comDemos(stripFences(retry.text));
       check = await gate.check(texto);
       if (!check.ok) {

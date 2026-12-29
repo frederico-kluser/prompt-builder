@@ -19,6 +19,8 @@ import { fitEffort } from './engine/reasoning';
 
 /** Metadados de raciocínio declarados pelo modelo (campo `reasoning` de /models). */
 export interface ModelReasoningMeta {
+  /** O limite do modelo inclui o raciocínio e a resposta. */
+  limitIncludesReasoning?: boolean;
   /** true = raciocínio não pode ser desligado (o degrau 'none' é rejeitado). */
   mandatory?: boolean;
   defaultEnabled?: boolean;

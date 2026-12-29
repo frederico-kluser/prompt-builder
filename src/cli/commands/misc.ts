@@ -20,7 +20,7 @@ import {
 import { LOCKLESS_ORPHAN_AFTER_MS } from '../../jobs.js';
 import { recordTelemetryEvent } from './telemetry.js';
 import { runsCancel, runsStatus, runsWait } from './runsJobs.js';
-import { runsResume, sessionsResume } from './runsResume.js';
+import { RESUME_MODES, runsResume, sessionsResume } from './runsResume.js';
 import { isValidRecordId } from '../../pathSafety.js';
 import { z } from 'zod';
 import { listTechniques } from '../../techniques.js';
@@ -619,6 +619,7 @@ export async function cmdRuns(argv: string[]): Promise<number> {
     // IMPL-100: `runs prune [--older-than 30d] [--dry-run]`.
     'older-than': { type: 'string' },
     'dry-run': { type: 'boolean' },
+    ...(sub === 'resume' ? RESUME_MODES : {}),
     // IMPL-081: `runs resume <id> [--budget <usd>|none]` (teto da continuação).
     budget: { type: 'string' },
     // E6: `runs winner <id> --require-separation` (exit 6 se o líder não se separa dos rivais).
@@ -1462,6 +1463,7 @@ export async function cmdSessions(argv: string[]): Promise<number> {
     // left#9: onde gravar o registro (implica --record); default <repo>/.prompt-approvals/.
     'record-dir': { type: 'string' },
     approver: { type: 'string' },
+    ...(sub === 'resume' ? RESUME_MODES : {}),
     // D6 — `sessions resume <id> [--budget <usd>|none]` (teto da continuação).
     budget: { type: 'string' },
   });
