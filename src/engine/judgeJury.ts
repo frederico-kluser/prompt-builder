@@ -210,6 +210,11 @@ export const JUDGE_QUESTION_PROFILES: Readonly<Record<string, JudgeQuestionProfi
   clef: { id: 'clef', maxQuestions: 64, source: 'Clef 2 (64 perguntas por requisição)' },
   google: { id: 'google', maxQuestions: 1000, source: 'Google Gemini Decision (1.000 perguntas por requisição)' },
   drex: { id: 'drex', maxQuestions: 16, source: 'Drex Max (16 perguntas por requisição)' },
+  azureDecision11: {
+    id: 'azure-decision-1.1',
+    maxQuestions: 17,
+    source: 'Microsoft Decision 1.1 (17 perguntas verificadas em uma chamada)',
+  },
   generic: {
     id: 'generic',
     maxQuestions: 16,
@@ -220,6 +225,7 @@ export const JUDGE_QUESTION_PROFILES: Readonly<Record<string, JudgeQuestionProfi
 /** Perfil de limite de perguntas do modelo (mesmo padrão de `mediaProfileFor`). */
 export function questionProfileFor(modelId?: string): JudgeQuestionProfile {
   const id = (modelId ?? '').trim().toLowerCase();
+  if (id === 'azure/microsoft-decision-1.1') return JUDGE_QUESTION_PROFILES.azureDecision11;
   if (/^liquid\//.test(id)) return JUDGE_QUESTION_PROFILES.liquid;
   if (/drex/.test(id)) return JUDGE_QUESTION_PROFILES.drex;
   if (/clef/.test(id)) return JUDGE_QUESTION_PROFILES.clef;

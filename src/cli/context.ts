@@ -591,7 +591,7 @@ export function buildContext(parsed: ParsedArgs): CliContext {
   };
 }
 
-export type CatalogSource = 'disk' | 'network' | 'stale';
+export type CatalogSource = 'disk' | 'network' | 'stale' | 'azure';
 
 export interface LoadedCatalog {
   models: OpenRouterModel[];

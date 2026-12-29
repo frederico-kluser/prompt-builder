@@ -178,6 +178,9 @@ export function sanitizeLlmVariants(raw: unknown): {
  * do modelo-alvo) e alimenta os avisos de imparcialidade por família.
  */
 export function modelFamily(modelId: string): string {
+  // No Azure, o recurso hospeda modelos de fabricantes distintos.
+  if (modelId.startsWith('azure/claude-')) return 'anthropic';
+  if (modelId.startsWith('azure/microsoft-')) return 'microsoft';
   return modelId.split('/')[0];
 }
 

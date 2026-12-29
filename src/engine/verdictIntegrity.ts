@@ -182,7 +182,9 @@ export function assessVerdictIntegrity(
       const src: VerdictSource | undefined = vr?.verdictSourceByContestant?.[c.id];
       const err: VerdictError | undefined = vr?.verdictErrorByContestant?.[c.id];
       if (v !== undefined) {
-        if (src === 'judge' || src === 'degraded') bump(expected, 'judge');
+        // Uma decisão válida também ocupa o slot do juiz. As falhas
+        // tipadas já eram contadas abaixo, o que distorcia o denominador.
+        if (src === 'judge' || src === 'decision' || src === 'degraded') bump(expected, 'judge');
         if (src === 'degraded') bump(degraded, 'judge');
         const conta = primaryIsReference ? s.referenceJudge?.verdictByContestant?.[c.id] : v;
         if (conta !== undefined) judged.get(c.id)?.add(scenarioKey);

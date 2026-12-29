@@ -27,6 +27,14 @@ export const MAX_TOKENS_DUEL = ROLE_MAX_TOKENS.duel;
 export const MAX_TOKENS_JUDGE_LISTWISE = ROLE_MAX_TOKENS.judge;
 /** Reescritor/otimizador: devolve um system prompt inteiro (ou licoes). */
 export const MAX_TOKENS_REWRITER = 8192;
+
+/** Em modelos com raciocínio adaptativo dentro de max_tokens, reservar espaço
+ * para o prompt inteiro (mais 50% para expansão) e para pensar. O competidor
+ * continua obedecendo ao teto independente de limits.maxOutputTokens. */
+export function rewriterMaxTokens(baseTokens: number, integrated: boolean): number {
+  if (!integrated) return MAX_TOKENS_REWRITER;
+  return Math.min(32_768, 20_480 + Math.max(4096, Math.ceil(baseTokens * 1.5)));
+}
 /** Datagen de UM cenario (`generateStage`). */
 export const MAX_TOKENS_DATAGEN_STAGE = 4096;
 /** Datagen em LOTE (`generateStages`): varios cenarios no mesmo JSON. */

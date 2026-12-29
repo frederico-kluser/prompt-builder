@@ -21,10 +21,11 @@
 // público (`GET /models`) e, com key, `GET /key` (validade + saldo).
 
 import { estimateInputFromConfig, estimateRunCost, toPerMTok, type CostEstimate } from '../estimate.js';
+import { plannedHoldoutStages } from '../engine/costConfirmation.js';
 import type { RepeatsNoiseInput } from '../engine/repeats.js';
 import { isKnownPrice } from '../engine/pricing.js';
 import { ignoredReasoningLevels } from '../modelCaps.js';
-import { plannedTrainingStages, trainingPromotionPower } from '../engine/trainingPolicy.js';
+import { plannedTrainingStages, selectionMinibatchSize, trainingPromotionPower } from '../engine/trainingPolicy.js';
 import { decisionJudgePlan, type DecisionJudgePlan } from '../decisionJudge.js';
 import {
   effectiveJuryFor,
@@ -133,6 +134,8 @@ export interface PreflightGuard {
 
 /** I/O do pré-voo — injetado para os testes rodarem sem rede. */
 export interface PreflightDeps {
+  /** Perfil sem validação remota gratuita. A presença da chave não comprova autorização. */
+  localCredentials?: { missing?: CliError };
   loadCatalog(apiKey: string | null): Promise<LoadedCatalog>;
   /** Lança CliError `auth.key_invalid` quando o OpenRouter recusa a key. */
   checkKey(apiKey: string): Promise<KeyInfo>;
@@ -378,9 +381,10 @@ function decisionJudgePreflight(config: RunConfig): DecisionJudgePreflight {
         },
         {
           code: 'config.judge_question_limit',
-          hint:
-            'Cada requisição envia `veredito + critérios`: reduza `judging.decision.spec.criteria.max`, ' +
-            'desligue o checklist (`rubricQuestions: false`) ou troque o(s) membro(s) do painel.',
+          hint: cfg.turing
+            ? 'Reduza o número de perguntas no contrato --azure-turing. Todas seguem na mesma chamada.'
+            : 'Cada requisição envia `veredito + critérios`: reduza `judging.decision.spec.criteria.max`, ' +
+              'desligue o checklist (`rubricQuestions: false`) ou troque o(s) membro(s) do painel.',
         },
       ),
     );
@@ -472,6 +476,19 @@ export async function runPreflight(
     ...(djPreflight.decisionPanel !== undefined ? { decisionPanel: djPreflight.decisionPanel } : {}),
     ...(input.repeatsNoise !== undefined ? { repeatsNoise: input.repeatsNoise } : {}),
   });
+  if (catalog?.catalogSource === 'azure') {
+    // Iteração inicial com todos os casos, demais só com a seleção.
+    // Na validação final, apenas candidato e controle rodam o holdout.
+    const holdout = plannedHoldoutStages(config);
+    estInput.plannedStages -= holdout;
+    estInput.holdoutStages = holdout;
+    if (holdout > 0) {
+      estInput.initialHoldoutContestants = Math.max(1, estInput.contestantModelIds.length - 1);
+      estInput.reevalStages = selectionMinibatchSize(estInput.plannedStages);
+      deps.info(`Treino com até ${estInput.plannedStages} cenários de seleção e ${holdout} reservados. A estimativa inclui a rodada inicial completa e a possível validação final.`);
+    }
+    warn('Azure usa preços estimados de catálogo e o tamanho dos prompts conhecidos. O topo da faixa inclui todo o limite de saída, inclusive raciocínio. Novas tentativas e mudanças de prompt podem elevar o custo.');
+  }
   const est = estimateRunCost(estInput, models);
   // Estimativa do ORÇAMENTO: igual à reportada, salvo preço variável com teto
   // de preço nos dois lados — aí vai pelo pior caso (IMPL-018, passo 4).
@@ -610,7 +627,14 @@ export async function runPreflight(
   }
 
   // 7. Key — por ÚLTIMO, para toda recusa de config sair igual com e sem key.
-  if (!apiKey) {
+  if (deps.localCredentials) {
+    const missing = deps.localCredentials.missing;
+    checks.key = missing ? 'missing' : 'unchecked';
+    if (missing) {
+      if (mode === 'real') throw missing;
+      requires.push({ code: missing.errorCode, what: 'key', message: missing.message, hint: missing.hint ?? null, details: null });
+    }
+  } else if (!apiKey) {
     if (mode === 'real') throw keyMissingError();
     requires.push(keyRequirement());
     if (catalog && est.low > 0) {

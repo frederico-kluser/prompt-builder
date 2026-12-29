@@ -670,6 +670,26 @@ describe('assessVerdictIntegrity — >10% por papel ou n efetivo < 5 => inconclu
     expect(quinze.integrity.reasons[0]).toMatch(/^papel judge: 3 de 20/);
   });
 
+  it('conta o veredito Decision no total de células do juiz e mantém as inconsistências como falha', () => {
+    const calcular = (falhas: number) => avaliar(
+      Array.from({ length: 22 }, (_, i) => {
+        const s = etapa(i, { a: 'resolve', b: 'nao', c: i < falhas ? JF : 'parcial' });
+        const vr = s.referenceJudge!;
+        vr.verdictSourceByContestant = Object.fromEntries(Object.keys(vr.verdictByContestant).map(id => [id, 'decision' as const]));
+        return s;
+      }),
+      [cont('a'), cont('b'), cont('c')], true,
+    );
+    const duas = calcular(2);
+    expect(duas.integrity.expectedByRole.judge).toBe(66);
+    expect(duas.failureCountByRole.judge).toBe(2);
+    expect(duas.integrity.judgedScenariosByContestant).toEqual({ a: 22, b: 22, c: 20 });
+    expect(duas.inconclusive).toBe(false);
+    const sete = calcular(7);
+    expect(sete.inconclusive).toBe(true);
+    expect(sete.integrity.reasons).toEqual(['papel judge: 7 de 66 vereditos perdidos = 10.6% > 10%']);
+  });
+
   it('julgamento degradado soma à falha na regra', () => {
     const r = avaliar(
       Array.from({ length: 10 }, (_, i) => etapa(i, { a: 'resolve', b: i < 3 ? 'degraded-resolve' : 'resolve' })),

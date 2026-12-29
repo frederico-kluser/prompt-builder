@@ -64,7 +64,7 @@ CONHECIMENTO (comece aqui)
   init --agent <nome>      instala a skill em .claude/skills, .agents/skills, …
 
 MODELOS (catálogo público: não exigem key)
-  models list [filtros]    lista o catálogo do OpenRouter
+  models list [filtros]    catálogo do OpenRouter ou local com --azure
   models show <id>         o que aquele modelo aceita (think levels, temperatura)
   models export -o <arq>   exporta o catálogo com capacidades de ajuste
   models allowlist --check idade/contagem da allowlist LGPD por endpoint (sem key)
@@ -85,6 +85,7 @@ RUNS
   compare --models a,b     compara modelos no mesmo desafio
   vary    --model <id>     testa variações de prompt num modelo
   train   --model <id>     treina um prompt ao longo de iterações
+  vary|train --azure -c <arq> --budget <usd> [--azure-texto-json] [--azure-turing <arq>]  (docs azure)
   <cmd> --config <arq>     usa um arena-config@1 (ver: docs config)
   <cmd> --dry-run          pré-voo inteiro SEM gastar: recusa com o MESMO
                            error.code/exit da run real (wouldRefuse/requires)

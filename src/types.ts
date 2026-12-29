@@ -27,6 +27,7 @@ import type { PromptGroup } from './engine/promptGroup.js';
 import type { ModelLifecycleSnapshot } from './engine/modelLifecycle.js';
 // E1 — plano de rigor resolvido (`src/engine/rigor.ts`). Import type-only: o
 // canônico é puro e não cria dependência de runtime com os tipos.
+import type { DecisionTuringContract, DecisionTuringResult } from './engine/decisionTuring.js';
 import type { RigorPlan } from './engine/rigor.js';
 // E4 — plano de repetições por cenário (`src/engine/repeats.ts`).
 import type { RepeatsPlan } from './engine/repeats.js';
@@ -579,6 +580,8 @@ export interface OpenRouterModel {
  * (medido: 20 conjuntos distintos de `supported_efforts` no catalogo).
  */
 export interface ModelReasoningMeta {
+  /** Perfil do provedor com teto TOTAL explícito (raciocínio + resposta) no competidor. */
+  limitIncludesReasoning?: boolean;
   /** true = raciocinio nao pode ser desligado (o degrau 'none' e rejeitado). */
   mandatory?: boolean;
   /** Raciocinio ja vem ligado por default neste modelo. */
@@ -1653,6 +1656,8 @@ export type DecisionJudgeBand = 'auto' | 'hitl' | 'abstain' | 'failed';
 
 /** Config do juiz de decisão (só quando `judgeEngine` !== 'llm'). */
 export interface DecisionJudgeConfig {
+  /** Contrato interno do CLI --azure-turing, validado no pré-voo. */
+  turing?: DecisionTuringContract;
   /** Modelo de decisão (default `liquid/d1.3-ultra` — SNAPSHOT fixado, nunca um alias `~…-latest`). */
   decisionModelId?: string;
   /** Limiar da banda `auto` (sinal ≥ → decide sozinho). Default 0,90. */
@@ -1965,6 +1970,8 @@ export interface DecisionJudgeMember {
 
 /** Célula de julgamento do juiz de decisão (UMA resposta de candidato). */
 export interface DecisionJudgeCell {
+  /** Sinais do contrato Turing e falhas observadas, sem texto de entrada. */
+  turing?: DecisionTuringResult;
   /** Veredito DECLARADO pela pergunta `verdict` (nunca o argmax das probabilidades). */
   verdict?: Verdict;
   /** Distribuição declarada (2 casas) por veredito — score suave e diagnóstico. */

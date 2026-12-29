@@ -183,7 +183,7 @@ export async function runCompetitor(params: RunCompetitorParams): Promise<Compet
       // Bloqueio tem desfecho proprio (IMPL-010): o texto parcial nao e
       // "resposta truncada", e repetir nao desbloqueia.
       const truncated = status !== 'blocked' && res.truncated === true;
-      if (truncated && !truncationRetried) {
+      if (truncated && !truncationRetried && !hint.reasoning?.limitIncludesReasoning) {
         truncationRetried = true;
         spentOnTruncated += res.cost.usd;
         firstAttempt = finishSignalsOf(res, maxTokens);

@@ -18,6 +18,12 @@
     "approxTokens": 1750
   },
   {
+    "topic": "azure",
+    "title": "Microsoft Foundry pelo terminal",
+    "summary": "treino e comparação de prompts com --azure, Claude Sonnet 5.6 high, Microsoft Decision 1.1, --azure-turing, custos e validação em casos sintéticos",
+    "approxTokens": 2300
+  },
+  {
     "topic": "lifecycle",
     "title": "Ciclo de vida dos modelos",
     "summary": "o que a run grava do catálogo, alertas 30/14/7 dias, política de remoção, o gate `baseline check` e a regressão dos meta-prompts (`prompts regression`, exit 10)",

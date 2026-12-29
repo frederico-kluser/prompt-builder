@@ -106,7 +106,7 @@ function headroomOfEffort(effort: string | undefined): number {
  * Sem `hint` = só o degrau pedido (ausente => padrão do modelo).
  */
 export function competitorReasoningHeadroom(level?: ReasoningLevel, hint: CompetitorModelHint = {}): number {
-  if (hint.deniesReasoning) return 0;
+  if (hint.deniesReasoning || hint.reasoning?.limitIncludesReasoning) return 0;
   const meta = hint.reasoning;
   // Nada enviado => o modelo usa o próprio padrão.
   if (!level) return headroomOfEffort(meta?.defaultEffort);

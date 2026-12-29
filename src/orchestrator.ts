@@ -2680,7 +2680,7 @@ async function runLoop(
       // foi configurada (e o motor é `decision`); sem spec, o record é o de
       // `main` byte a byte (cenário 1). O CORPO da spec não-embutida vive em
       // `config.decisionJudge.spec` (o que `runs reproduce` reconstrói).
-      ...(judgeEngineDiag === 'decision' && record.config.decisionJudge?.spec !== undefined
+      ...(judgeEngineDiag === 'decision' && (record.config.decisionJudge?.spec !== undefined || record.config.decisionJudge?.turing !== undefined)
         ? { spec: decisionJudgeSpecIdentity(record.config.decisionJudge) }
         : {}),
       contractAudit: {
