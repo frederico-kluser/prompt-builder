@@ -48,6 +48,13 @@ código do próprio prompt-builder é outro trabalho, com as regras do repositó
    | Classificação/roteamento/triagem em alto volume (decisão tipada) | `decisions` (docs `decisions`) |
    | Agente que mexe em arquivos (diff + trajetória) | `agents run` (docs `agents`) |
 
+   Em `vary` e `train`, ative cada modo **só se o usuário pedir**. O padrão é OpenRouter.
+   - Para Azure, consulte `prompt-builder docs azure` e use `--azure`. A arena omite `models`
+     e `effort`. Confira o catálogo com `models list --azure`. O perfil fixa os modelos.
+   - Para Turing, consulte `prompt-builder docs turing` e use `--turing <contrato.json>`.
+     Se faltar o contrato, solicite o arquivo. Mantenha o provedor escolhido.
+   - Para os dois, combine as flags. Preserve as escolhas no pré-voo e na execução.
+
 2. **Config com os defaults** (§2): `prompt-builder config example --mode <compare|vary|train> -o arena.json`
    e edite SÓ `theme`, `scenarioBrief`, `prompt` e, se o usuário pedir, `stages`.
 3. **Pergunta obrigatória** (§3): outro modelo para rodar?
