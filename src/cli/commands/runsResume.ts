@@ -15,7 +15,7 @@
 import os from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { AZURE_SCOPE, azureCatalog, azureCredentials, requiresAzureResume, type AzureCredentials } from '../azure.js';
-import { withRunGateway } from '../azureGateway.js';
+import { installAzureGateway } from '../azureGateway.js';
 import { planResume, resumeToCompletion } from '../../orchestrator.js';
 import { prepareOptsFor } from '../../prepareRun.js';
 import { subscribe, subscribeSession } from '../../events.js';
@@ -31,7 +31,7 @@ import {
 import { resumeTraining } from '../../trainer.js';
 import type { OpenRouterModel, RunConfig, SessionRecord } from '../../types.js';
 import { CliError, EXIT, failAndExit, fmtUsd } from '../output.js';
-import { isAgentContext, keyMissingError, loadCatalog, readJsonFile, resolveKey, tryResolveKey, type CliContext } from '../context.js';
+import { isAgentContext, networkContextFor, readJsonFile, type CliContext } from '../context.js';
 import { budgetRequiredError } from '../preflight.js';
 import { acquireRunLock, acquireSessionLock, configHash, type RunLock } from '../runLock.js';
 import { openMachineLedger, resolveDailyCap } from '../spendLedger.js';
@@ -45,12 +45,24 @@ export const RESUME_MODES = {
   turing: { type: 'string' },
 } as const;
 
+/** O CLI escolhe o provedor após as validações. O MCP já chega com o
+ * OpenRouter configurado e não pode ativar perfis gravados no disco. */
+type ResumeSource = { cli: CliContext } | {
+  apiKey: string;
+  loadCatalogModels?: () => Promise<readonly OpenRouterModel[]>;
+  catalogModels?: readonly OpenRouterModel[];
+};
+
+interface ResumeProvider {
+  apiKey: string;
+  models: readonly OpenRouterModel[];
+  credentials?: AzureCredentials;
+}
+
 /** Um record importado não pode escolher o provedor ou o contrato por conta própria.
  * Confira a solicitação antes de carregar o catálogo ou fazer qualquer chamada. */
-async function resumeModes(
-  config: RunConfig,
-  values: Record<string, unknown> = {},
-): Promise<AzureCredentials | undefined> {
+async function resumeProvider(config: RunConfig, source: ResumeSource): Promise<ResumeProvider> {
+  const values = 'cli' in source ? source.cli.values : {};
   const mismatch = (hint: string): never => {
     throw new CliError('A retomada exige os mesmos modos da execução original. ' + hint, EXIT.USAGE, undefined, {
       code: 'usage.resume_modes', hint,
@@ -66,14 +78,18 @@ async function resumeModes(
       mismatch('Repita --turing <arquivo> com o contrato original.');
     }
   } else if (values.turing !== undefined) mismatch('Remova --turing.');
-  if (!azure) return;
+  if (!azure) {
+    if ('cli' in source) return networkContextFor(source.cli);
+    const models = source.catalogModels ?? (source.loadCatalogModels ? await source.loadCatalogModels() : []);
+    return { ...source, models };
+  }
   if (values.key !== undefined || String(values.budget).trim().toLowerCase() === 'none') {
     mismatch('Azure usa a chave do ambiente e exige teto numérico.');
   }
   const credentials = azureCredentials();
   if (credentials instanceof CliError) throw credentials;
   config.azure = true; // Persiste a confirmação também nos registros antigos.
-  return credentials;
+  return { apiKey: AZURE_SCOPE, models: azureCatalog(true).models, credentials };
 }
 
 /** `--budget` da retomada: número > 0 (teto só da continuação) ou `none`. */
@@ -144,9 +160,7 @@ export async function runsResume(ctx: CliContext): Promise<number> {
   }
   if (budgetUsd === undefined) out.warn('Retomada SEM teto de gasto.');
 
-  const credentials = await resumeModes(previous.config, values);
-  const apiKey = credentials ? AZURE_SCOPE : await resolveKey(values);
-  const cat = credentials ? azureCatalog(true) : await loadCatalog(ctx, apiKey);
+  const { apiKey, models, credentials } = await resumeProvider(previous.config, { cli: ctx });
 
   // Mesma trava de uma run: dois `runs resume` (ou a config rodando de novo)
   // em paralelo pagariam em dobro o que não está no journal.
@@ -183,7 +197,7 @@ export async function runsResume(ctx: CliContext): Promise<number> {
     label: `resume run ${id}`,
     budgetUsd,
     signal: ac.signal,
-    estimateCall: makeCallEstimator(cat.models, { maxPricePerMTok: previous.config.maxPricePerMTok }),
+    estimateCall: makeCallEstimator([...models], { maxPricePerMTok: previous.config.maxPricePerMTok }),
     warn: (m) => out.warn(m),
     cap: resolveDailyCap(dataDir),
   });
@@ -195,12 +209,13 @@ export async function runsResume(ctx: CliContext): Promise<number> {
       `${entries.length} chamada(s) no journal voltam a US$ 0; teto desta tentativa: ` +
       `${budgetUsd === undefined ? 'nenhum' : fmtUsd(budgetUsd)} (host ${os.hostname()})`,
   );
+  let restoreGateway: (() => void) | undefined;
   try {
-    const record = await withRunGateway(credentials, previous.config.concurrency, () =>
-      resumeToCompletion(plano.plan, apiKey, {
-        ...prepareOptsFor(previous.config, apiKey, { runId: id, ctx: { signal: ac.signal } }),
-        parentLedger: root,
-      }));
+    if (credentials) restoreGateway = installAzureGateway(credentials, previous.config.concurrency);
+    const record = await resumeToCompletion(plano.plan, apiKey, {
+      ...prepareOptsFor(previous.config, apiKey, { runId: id, ctx: { signal: ac.signal } }),
+      parentLedger: root,
+    });
     relatorioFinal(out, record);
     if (out.isText && record.resume) {
       const r = record.resume;
@@ -211,6 +226,7 @@ export async function runsResume(ctx: CliContext): Promise<number> {
     }
     return runOutcome(out, record, { dailyCapReached: machine.capHit });
   } finally {
+    restoreGateway?.();
     unsub();
     process.off('SIGINT', onSigint);
     stopGraceful();
@@ -228,12 +244,9 @@ export async function runsResume(ctx: CliContext): Promise<number> {
 // falta e o gasto anterior é somado (nunca recobrado).
 // ===========================================================================
 
-export interface SessionResumeRunOpts {
+export type SessionResumeRunOpts = ResumeSource & {
   dataDir: string;
   sessionId: string;
-  apiKey: string | null;
-  /** Modos solicitados no terminal. O MCP só retoma o perfil comum. */
-  cliValues?: Record<string, unknown>;
   /** Teto da continuação (o que falta); `undefined` = o que sobrou do original. */
   budgetUsd?: number;
   /** `true` = `--budget none`: continua sem teto próprio (mesmo com teto original). */
@@ -242,11 +255,8 @@ export interface SessionResumeRunOpts {
   requireBudget?: boolean;
   signal?: AbortSignal;
   label?: string;
-  /** Catálogo para a reserva otimista do ledger da máquina (lido só depois do lock/recusa). */
-  loadCatalogModels?: (apiKey: string) => Promise<readonly OpenRouterModel[]>;
-  catalogModels?: readonly OpenRouterModel[];
   warn?: (msg: string) => void;
-}
+};
 
 export interface SessionResumeRunResult {
   record: SessionRecord;
@@ -293,6 +303,7 @@ export async function resumeSessionRun(opts: SessionResumeRunOpts): Promise<Sess
     configHash: configHash(carregada.config),
   });
   let machine: ReturnType<typeof openMachineLedger>['machine'] | undefined;
+  let restoreGateway: (() => void) | undefined;
   try {
     const refusal = sessionResumeRefusal(carregada);
     if (refusal) {
@@ -301,9 +312,6 @@ export async function resumeSessionRun(opts: SessionResumeRunOpts): Promise<Sess
         hint: refusal.hint,
       });
     }
-    const credentials = await resumeModes(carregada.config, opts.cliValues);
-    const apiKey = credentials ? AZURE_SCOPE : opts.apiKey;
-    if (!apiKey) throw keyMissingError();
     const teveTeto = typeof carregada.config.budgetUsd === 'number';
     const continuationCap = opts.budgetNone
       ? undefined
@@ -337,9 +345,7 @@ export async function resumeSessionRun(opts: SessionResumeRunOpts): Promise<Sess
       );
     }
     if (continuationCap === undefined) opts.warn?.('Retomada SEM teto de gasto.');
-    const models = credentials
-      ? azureCatalog(true).models
-      : opts.catalogModels ?? (opts.loadCatalogModels ? await opts.loadCatalogModels(apiKey) : []);
+    const { apiKey, models, credentials } = await resumeProvider(carregada.config, opts);
     pruneSpendState(dataDir);
     const aberto = openMachineLedger({
       dataDir,
@@ -351,14 +357,15 @@ export async function resumeSessionRun(opts: SessionResumeRunOpts): Promise<Sess
       cap: resolveDailyCap(dataDir),
     });
     machine = aberto.machine;
-    const record = await withRunGateway(credentials, carregada.config.concurrency, () =>
-      resumeTraining(carregada, apiKey, {
-        signal: opts.signal,
-        parentLedger: aberto.root,
-        ...(continuationCap !== undefined ? { budgetUsd: continuationCap } : {}),
-      }));
+    if (credentials) restoreGateway = installAzureGateway(credentials, carregada.config.concurrency);
+    const record = await resumeTraining(carregada, apiKey, {
+      signal: opts.signal,
+      parentLedger: aberto.root,
+      ...(continuationCap !== undefined ? { budgetUsd: continuationCap } : {}),
+    });
     return { record, dailyCapReached: aberto.machine.capHit };
   } finally {
+    restoreGateway?.();
     machine?.close();
     lock.release();
   }
@@ -385,7 +392,6 @@ export async function sessionsResume(ctx: CliContext): Promise<number> {
   const flag = budgetFlag(values.budget);
   const budgetUsd = flag?.kind === 'usd' ? flag.usd : undefined;
   const budgetNone = flag?.kind === 'none';
-  const apiKey = values.azure ? null : await tryResolveKey(values);
 
   const ac = new AbortController();
   const sairInterrompido = (code: number): void =>
@@ -430,13 +436,11 @@ export async function sessionsResume(ctx: CliContext): Promise<number> {
     const { record, dailyCapReached } = await resumeSessionRun({
       dataDir,
       sessionId: id,
-      apiKey,
+      cli: ctx,
       budgetUsd,
       budgetNone,
       signal: ac.signal,
       label: `sessions resume ${id}`,
-      cliValues: values,
-      loadCatalogModels: async key => (await loadCatalog(ctx, key)).models,
       warn: (m) => out.warn(m),
     });
     return sessionOutcome(out, record, id, { dailyCapReached });

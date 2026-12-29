@@ -11,6 +11,7 @@ import { azureGateway } from '../src/cli/azureGateway.js';
 import { cmdRun } from '../src/cli/commands/run.js';
 import { cmdRuns, cmdSessions } from '../src/cli/commands/misc.js';
 import { cmdModels } from '../src/cli/commands/models.js';
+import * as cliContext from '../src/cli/context.js';
 import { CliError, EXIT, resetOutputState } from '../src/cli/output.js';
 import { getDataDir, loadRun, loadSession, saveRun, saveSession, setDataDir } from '../src/storage.js';
 import { countTextTokens, createGateway, getGateway, setDefaultGateway, type FetchLike } from '../src/openrouter.js';
@@ -393,6 +394,7 @@ describe('CLI --azure', () => {
     }
     posts.length = 0;
     const before = getGateway();
+    const openRouter = vi.spyOn(cliContext, 'networkContextFor');
     const resume = (...flags: string[]) => {
       stdout = '';
       resetOutputState();
@@ -406,6 +408,7 @@ describe('CLI --azure', () => {
     expect(posts).toHaveLength(0);
     writeFileSync(path, JSON.stringify(turing));
     expect(await resume('--azure', '--turing', path)).toBe(0);
+    expect(openRouter).not.toHaveBeenCalled();
     expect(getGateway()).toBe(before);
     if (mode === 'variation') {
       expect((await loadRun(id))?.config.azure).toBe(true);
@@ -471,14 +474,39 @@ describe('CLI --azure', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('aceita 22 perguntas com duas notas na mesma passagem e recusa 23 antes da rede', async () => {
+    const config = { ...arena, scenarios: turingCases(6) };
+    const extras = ['escuta', 'ritmo', 'humor', 'troca'];
+    const maior = {
+      ...turing,
+      questions: {
+        ...turing.questions,
+        ...Object.fromEntries(extras.map(id => [id, { type: 'noul', instructions: 'Há problema de ' + id + '?' }])),
+        interesse: { ...turing.questions.natural, instructions: 'Como a resposta dá continuidade ao assunto?' },
+      },
+      checks: [
+        ...turing.checks,
+        ...extras.map(id => ({ question: id, field: 'noul', op: 'lt', value: 0.4, code: id.toUpperCase(), severity: 'editorial' })),
+        { question: 'interesse', field: 'score', op: 'gte', value: 2, code: 'INTERESSE', severity: 'editorial' },
+        { question: 'interesse', field: 'confidence', op: 'gte', value: 0.3, code: 'INTERESSE', severity: 'editorial' },
+      ],
+    };
+    expect(await cmdRun('variation', [...withTuring(config, maior), '--dry-run'])).toBe(EXIT.OK);
+    const preflight = JSON.parse(stdout).data;
+    expect(preflight.estimate.assumptions.turing.questions).toBe(22);
+    expect(preflight.estimate.assumptions.decisionCalls).toBe(18);
+    const extra = {
+      ...maior,
+      questions: { ...maior.questions, extra: { type: 'noul', instructions: 'Há outro risco?' } },
+      checks: [...maior.checks, { ...turing.checks[0], question: 'extra', code: 'EXTRA' }],
+    };
+    await expect(cmdRun('variation', withTuring(config, extra))).rejects.toMatchObject({ code: EXIT.CONFIG });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('recusa um contrato inconsistente ou um caso sem entrada sintética antes de chamar a Azure', async () => {
     const valid = { ...arena, scenarios: turingCases(6) };
     for (const bad of [
-      {
-        ...turing,
-        questions: { ...turing.questions, extra: { type: 'noul', instructions: 'Há outro risco?' } },
-        checks: [...turing.checks, { ...turing.checks[0], question: 'extra', code: 'EXTRA' }],
-      },
       { ...turing, checks: [] },
       { ...turing, checks: turing.checks.slice(1) },
       { ...turing, checks: [{ ...turing.checks[0], question: 'inexistente' }] },

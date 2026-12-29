@@ -170,17 +170,8 @@ export function azureGateway(credentials: AzureCredentials, concurrency: number,
   return gateway;
 }
 
-/** O CLI troca o transporte só durante a operação que pediu Azure. */
-export async function withRunGateway<T>(
-  credentials: AzureCredentials | undefined,
-  concurrency: number | undefined,
-  run: () => Promise<T>,
-): Promise<T> {
-  if (!credentials) return run();
-  const previous = setDefaultGateway(azureGateway(credentials, concurrency ?? 8));
-  try {
-    return await run();
-  } finally {
-    setDefaultGateway(previous);
-  }
+/** Instale só após validar o perfil e restaure no finally da operação. */
+export function installAzureGateway(credentials: AzureCredentials, concurrency = 8): () => void {
+  const previous = setDefaultGateway(azureGateway(credentials, concurrency));
+  return () => { setDefaultGateway(previous); };
 }

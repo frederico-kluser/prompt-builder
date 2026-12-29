@@ -84,7 +84,7 @@ import {
 import { CliError, DEFAULT_HINT, EXIT, failAndExit, fmtUsd, renderSpend, toCliError, type Output } from '../output.js';
 import { fatalGatewayErrorFromRecord } from '../../openrouter.js';
 import { AZURE_SCOPE, azureArena, azureCatalog, azureCredentials, checkAzureFlags, pinAzureConfig } from '../azure.js';
-import { withRunGateway } from '../azureGateway.js';
+import { installAzureGateway } from '../azureGateway.js';
 import { pinTuringConfig, turingArena, turingFile } from '../turing.js';
 import { effectiveRoleTimeouts } from '../../roleLimits.js';
 import {
@@ -2678,18 +2678,20 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
     cap,
   });
   const guards: SpendGuards = { root, machine, lock, claim, dataDir };
+  let restoreGateway: (() => void) | undefined;
   try {
     if (credentials instanceof CliError) throw credentials;
+    if (credentials) restoreGateway = installAzureGateway(credentials, configComOrcamento.concurrency);
     // E1 — o plano resolvido vai para o record (custo anexado com o catálogo do
     // pré-voo); sem rigor, `planFinal` é undefined e o record é o de `main`.
     const planFinal = rigorPlan
       ? attachRigorCost(rigorPlan, configComOrcamento, rep.catalog?.models ?? [], { dailyCapUsd: cap.capUsd })
       : undefined;
     // `runId` nulo <=> mode efetivo 'training' (sessao: o id nasce no onSession).
-    return await withRunGateway(credentials, configComOrcamento.concurrency, () => runId === null
-      ? runTraining(ctx, configComOrcamento, ac.signal, guards, curation, detached, planFinal)
-      : runSingle(ctx, configComOrcamento, ac.signal, runId, guards, curation, detached, planFinal));
+    if (runId === null) return await runTraining(ctx, configComOrcamento, ac.signal, guards, curation, detached, planFinal);
+    return await runSingle(ctx, configComOrcamento, ac.signal, runId, guards, curation, detached, planFinal);
   } finally {
+    restoreGateway?.();
     process.off('SIGINT', onSigint);
     stopGraceful();
     stopClaimHeartbeat();

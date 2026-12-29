@@ -650,8 +650,12 @@ export interface NetworkContext extends CliContext {
  * encaixe na allowlist do modelo.
  */
 export async function buildNetworkContext(parsed: ParsedArgs): Promise<NetworkContext> {
-  const ctx = buildContext(parsed);
-  const apiKey = await resolveKey(parsed.values);
+  return networkContextFor(buildContext(parsed));
+}
+
+/** Resolve chave e catálogo do OpenRouter juntos, depois de validar o provedor. */
+export async function networkContextFor(ctx: CliContext): Promise<NetworkContext> {
+  const apiKey = await resolveKey(ctx.values);
   const cat = await loadCatalog(ctx, apiKey);
   return { ...ctx, apiKey, models: cat.models, catalogSource: cat.catalogSource };
 }
