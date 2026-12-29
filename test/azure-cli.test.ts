@@ -394,7 +394,7 @@ describe('CLI --azure', () => {
     }
     posts.length = 0;
     const before = getGateway();
-    const openRouter = vi.spyOn(cliContext, 'networkContextFor');
+    const openRouter = vi.spyOn(cliContext, 'resolveKey');
     const resume = (...flags: string[]) => {
       stdout = '';
       resetOutputState();

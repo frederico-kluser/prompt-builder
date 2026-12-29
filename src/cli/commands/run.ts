@@ -83,7 +83,7 @@ import {
 } from '../../engine/featureGate.js';
 import { CliError, DEFAULT_HINT, EXIT, failAndExit, fmtUsd, renderSpend, toCliError, type Output } from '../output.js';
 import { fatalGatewayErrorFromRecord } from '../../openrouter.js';
-import { AZURE_SCOPE, azureArena, azureCatalog, azureCredentials, checkAzureFlags, pinAzureConfig } from '../azure.js';
+import { AZURE_SCOPE, azureArena, azureCredentials, checkAzureFlags, pinAzureConfig } from '../azure.js';
 import { installAzureGateway } from '../azureGateway.js';
 import { pinTuringConfig, turingArena, turingFile } from '../turing.js';
 import { effectiveRoleTimeouts } from '../../roleLimits.js';
@@ -2479,7 +2479,6 @@ async function runCommand(mode: RunMode, argv: string[], detached?: DetachedBody
   };
   const deps: PreflightDeps = { ...preflightDeps(base), guard };
   if (azure) {
-    deps.loadCatalog = async () => azureCatalog(true);
     deps.localCredentials = credentials instanceof CliError ? { missing: credentials } : {};
     out.info('Azure · Sonnet 5.6 high e Decision 1.1. Custo estimado pelo catálogo Global Standard. Saldo não consultado.');
   }
